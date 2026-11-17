@@ -71,7 +71,7 @@ Registry::$items[] = $val;
 
 **Impact:** 🔴 Critical
 
-A persistent service keeps, in a typed property or a promoted constructor parameter, an object that belongs to one request: the HTTP `Request` (Laravel or Symfony), or the Laravel container or config repository that Octane clones for every request (without Octane they are shared by every request, and only the `Request` is reported). The service keeps the first request's copy for the whole worker life.
+A persistent service keeps, in a typed property or a promoted constructor parameter, an object that belongs to one request: the HTTP `Request` (Laravel or Symfony), or the Laravel container or config repository that Octane clones for every request. The service keeps the first request's copy for the whole worker life.
 
 ```php
 public function __construct(private Request $request) {}
