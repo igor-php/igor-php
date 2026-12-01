@@ -45,10 +45,10 @@ Like the legendary assistant, `igor` checks every connection and part of your ap
 
 - **⚡ Lightning Fast**: Scans hundreds of files in milliseconds using Go's native multi-threading.
 - **🔍 Deep Audit**: Automatically detects Symfony and Laravel projects and audits **every shared service** defined in the container (or, on Laravel, every service that persists in an Octane worker), including those in `vendor/` and external bundles.
-- **🎯 Surgical Precision**: Detects complex state mutations (`$this->prop[]`, `static::$prop`, increments) without false positives.
+- **🎯 Precise Detection**: Detects complex state mutations (`$this->prop[]`, `static::$prop`, increments) and skips the writes it can tell are safe, such as state cleaned up in a `finally` block.
 - **🧠 Intelligent**: Verifies not just the presence of `ResetInterface`, but ensures all mutated properties are correctly reset. Automatically ignores **`readonly` properties and classes** (PHP 8.1+) as they are immutable by design.
 - **🛡️ Safety First**: Catches dangerous `exit()` or `die()` calls, and warns about **PHP Superglobals** (`$_GET`, `$_POST`, etc.) or **local static variables** that could leak state between requests.
-- **🔇 Zero Noise**: Automatically ignores the `Symfony\` and `Doctrine\` namespaces, and audits only what the compiled container keeps: entities, DTOs and other data classes that Symfony never builds as services are not audited, even when a controller argument is typed with them.
+- **🔇 Less Noise**: Automatically ignores the `Symfony\` and `Doctrine\` namespaces, and audits only what the compiled container keeps: entities, DTOs and other data classes that Symfony never builds as services are not audited, even when a controller argument is typed with them.
 - **📦 Project vs. Vendor**: Clear separation between your code and third-party dependencies, with tailored recommendations for each.
 - **🎯 Reachability Ranking**: Cross-references every flagged mutator against your own call graph. Findings actually reachable from your application code are tagged `[HIGH]` and surface first; findings with no call site found are tagged `[INFO]`.
 - **🎯 Selective Ignore**: Skip specific lines using the `// @igor-ignore` comment, or target entire classes, methods, and properties using modern **PHP 8 Attributes** (`#[WorkerSafe]`).
@@ -99,7 +99,7 @@ The skill follows the open Agent Skills format, so `plugins/igor/skills/frankenp
 
 `igor-php mcp` runs Igor as an [MCP](https://modelcontextprotocol.io) server over stdio, so any agent that speaks MCP can audit the project and check its fixes. It loads the project once (the Symfony or Laravel service map, the container dump) and answers each call from it.
 
-Run it from the project root, or pass the directory: `igor-php mcp [--no-agent] [--read-only] [directory]`. With the [Claude Code plugin](#-claude-code-plugin), the server is declared already: nothing to configure. For the other agents, declare it in the project (the commands assume Igor is installed with Composer, and a client that starts the server from the project root):
+Run it from the project root, or pass the directory: `vendor/bin/igor-php mcp [--no-agent] [--read-only] [directory]`. With the [Claude Code plugin](#-claude-code-plugin), the server is declared already: nothing to configure. For the other agents, declare it in the project (the commands assume Igor is installed with Composer, and a client that starts the server from the project root):
 
 <details>
 <summary><b>Claude Code</b> (without the plugin)</summary>
@@ -297,7 +297,7 @@ Listing it in `bootstrap/providers.php` also works, as long as the dev dependenc
 ```bash
 go install github.com/igor-php/igor-php/cmd/igor@latest
 ```
-This installs the binary as `igor`.
+This installs the binary as `igor`: replace `vendor/bin/igor-php` with `igor` in the commands of this README.
 
 ---
 
@@ -308,10 +308,10 @@ Igor can automatically detect your project type Symfony and generate a default c
 
 ```bash
 # Initialize igor.json
-igor-php init
+vendor/bin/igor-php init
 
 # Initialize with a custom name/path
-igor-php init -c custom-igor.json
+vendor/bin/igor-php init -c custom-igor.json
 ```
 
 ### 🔍 Audit your project
@@ -319,27 +319,27 @@ Once initialized (or using defaults), let Igor audit your project:
 
 ```bash
 # Standard usage
-igor-php .
+vendor/bin/igor-php .
 
 # Generate a baseline to ignore existing errors
-igor-php --generate-baseline .
+vendor/bin/igor-php --generate-baseline .
 
 # Custom configuration file
-igor-php --config custom-igor.json .
+vendor/bin/igor-php --config custom-igor.json .
 # or shorthand
-igor-php -c custom-igor.json .
+vendor/bin/igor-php -c custom-igor.json .
 
 # Custom console path, environment and verbose mode
-igor-php --console app/console --env stage --verbose .
+vendor/bin/igor-php --console app/console --env stage --verbose .
 
 # Non-Symfony project or skip Symfony discovery
-igor-php --no-agent .
+vendor/bin/igor-php --no-agent .
 
 # Audit a single file
-igor-php src/Service/MyService.php
+vendor/bin/igor-php src/Service/MyService.php
 
 # Display the installed version
-igor-php --version
+vendor/bin/igor-php --version
 ```
 
 ### 🔌 Editor & IDE Integration
@@ -348,10 +348,10 @@ Igor can audit a single file, including unsaved editor content, which is what th
 
 ```bash
 # Audit the unsaved buffer of a file, piped through standard input
-cat src/Service/MyService.php | igor-php --stdin-filepath src/Service/MyService.php --output json
+cat src/Service/MyService.php | vendor/bin/igor-php --stdin-filepath src/Service/MyService.php --output json
 
 # Also return baseline-exempt findings, flagged with "ignored": true and their "ignore_reason"
-igor-php --stdin-filepath src/Service/MyService.php --include-ignored --output json < src/Service/MyService.php
+vendor/bin/igor-php --stdin-filepath src/Service/MyService.php --include-ignored --output json < src/Service/MyService.php
 ```
 
 - **Single-file target**: Passing a file instead of a directory audits only that file. The project root is resolved from the nearest `composer.json`, `bin/console` or `igor.json` (or the host application for files under `vendor/`), so configuration, baselines and Symfony discovery behave as in a full audit.
@@ -364,8 +364,8 @@ igor-php --stdin-filepath src/Service/MyService.php --include-ignored --output j
 ### 📖 Rule Reference
 
 ```bash
-igor-php rule                      # list the rules
-igor-php rule UnsafeStateRestore   # why it leaks in worker mode, the Symfony and Laravel fix, the false positives
+vendor/bin/igor-php rule                      # list the rules
+vendor/bin/igor-php rule UnsafeStateRestore   # why it leaks in worker mode, the Symfony and Laravel fix, the false positives
 ```
 
 The reference is the one the [Claude Code plugin](#-claude-code-plugin) and the [MCP server](#-mcp-server) use (`plugins/igor/skills/frankenphp-worker-audit/references/rules.md`), embedded in the binary.
@@ -375,10 +375,10 @@ If you want to understand the exact semantics and diagnostic criteria that led I
 
 ```bash
 # Display diagnostic matrix for all services
-igor explain .
+vendor/bin/igor-php explain .
 
 # Filter the matrix on a specific class or file name (case-insensitive)
-igor explain . SuperService
+vendor/bin/igor-php explain . SuperService
 ```
 
 This prints a tabular matrix summarizing which rules (`Static` mutations, `Term` terminators, `Super` globals, or `Leak` closure captures) are triggered on each class, alongside a detailed diagnosis explaining why each class is either safe (`✅ OK`) or dangerous (`❌ KO`):
@@ -406,7 +406,7 @@ In legacy projects or during initial integration, you might want to ignore exist
 #### 1. Generating a baseline
 To create a baseline of all currently detected findings:
 ```bash
-igor-php --generate-baseline .
+vendor/bin/igor-php --generate-baseline .
 ```
 This generates an `igor-baseline.json` file (or writes to the file path specified by `--baseline`). Each ignored entry has a `reason` field pre-filled with a default comment. We highly encourage developers to document why an exclusion is a false positive or safe rather than just hiding alerts:
 ```json
@@ -425,7 +425,7 @@ This generates an `igor-baseline.json` file (or writes to the file path specifie
 #### 2. Checking baseline freshness (CI integration)
 Over time, files get refactored, fixed, or deleted. To ensure your baseline doesn't become a graveyard of obsolete rules, run the check command:
 ```bash
-igor-php --check-baseline .
+vendor/bin/igor-php --check-baseline .
 ```
 - If any baseline entries are **no longer detected** in the scanned files, Igor will report them as stale and exit with **code 1**.
 - If the baseline is clean and perfectly up-to-date, it exits with **code 0**.
@@ -433,7 +433,7 @@ igor-php --check-baseline .
 #### 3. Automatically pruning stale baseline entries
 To automatically clean up your baseline by removing all stale/obsolete entries:
 ```bash
-igor-php --prune-baseline .
+vendor/bin/igor-php --prune-baseline .
 ```
 This will rewrite `igor-baseline.json` (or your custom baseline path) on disk, removing any rules that are no longer active, keeping your configuration neat and relevant.
 
@@ -471,7 +471,7 @@ Export your container's graph to a framework-agnostic JSON file and pass it with
 ```
 
 ```bash
-igor-php --no-agent --container-dump igor-container.json .
+vendor/bin/igor-php --no-agent --container-dump igor-container.json .
 ```
 
 By convention, keep `igor-container.json` at the project root, side-by-side with `igor.json`. Any class listed with `"shared": false` is treated as transient and its state mutations are **skipped** — exactly as the Symfony bridge already skips non-shared (prototype) services. Classes marked `"shared": true`, or absent from the file, continue to be audited normally. The optional `"aliases"` map tells Igor which interface FQCN resolves to which concrete class, so reachability ranking can follow calls made through an interface type-hint. You can also set the path in `igor.json` via `"container_dump": "igor-container.json"`.
@@ -519,7 +519,7 @@ When a Symfony project is detected, Igor combines three layers of discovery to e
 
 1.  **Level 1: Container Services**: Igor audits the files of the shared services registered in the container, plus the parent classes and traits resolved by PHP Reflection. It does **not** blindly scan the whole project directory, to avoid false positives on transient files; that recursive scan is only the fallback when no container can be loaded. Services that Symfony "inlines" for optimization are exported by the Igor Agent (Level 3) as `inlined.*` entries.
 2.  **Level 2: Smart Filtering (Composer)**: Igor automatically parses your `composer.json`, `composer.lock`, and `installed.json` to identify all development packages (both direct in `require-dev` and transitive dependencies like `fakerphp/faker`). It automatically excludes any service originating from these packages to reduce noise and focus only on production-ready code.
-3.  **Level 3: Igor Agent (Embedded Bundle)**: By enabling the optional PHP bundle, Igor becomes "infallible". The bundle hooks into the Symfony compilation process to export the exact map of all active shared services.
+3.  **Level 3: Igor Agent (Embedded Bundle)**: By enabling the optional PHP bundle, Igor works from your real container instead of guessing. The bundle hooks into the Symfony compilation process to export the exact map of all active shared services.
 
 ---
 
@@ -535,7 +535,7 @@ The `IgorPhpBundle` includes a `CompilerPass` that runs every time you clear you
 
 - **What it does**: It iterates through the `ContainerBuilder` (including inlined definitions) and extracts, for each service, its class, its `public`/`shared` flags, whether it is resettable (tagged `kernel.reset`: `services_resetter` only resets those, so a bundle service that implements `ResetInterface` without the tag is not resettable) and its injected service dependencies, plus the container aliases (including private ones).
 - **The Cache**: It writes this information into a small JSON file: `var/cache/<env>/igor_service_map.json`.
-- **The Benefit**: The Go binary reads this file instead of executing the heavy `debug:container` command. This makes the audit launch near-instant and ensures 100% accuracy, even for services added by complex compiler passes or decorators.
+- **The Benefit**: The Go binary reads this file instead of executing the heavy `debug:container` command. This makes the audit launch near-instant, and the map reflects the compiled container, including services added by complex compiler passes or decorators.
 
 #### Example `igor_service_map.json`:
 ```json
@@ -572,7 +572,7 @@ To prevent false positives on ephemeral objects (like OpenTelemetry Spans or Tra
 - **Local Variable Type Propagation**: Igor tracks the types of local variables through assignment operations (e.g. `$span = $this->tracer->makeSpan();`).
 - **Transient vs. Shared Evaluation**: Igor then checks if the resolved return type represents a shared singleton service registered in the Symfony container.
   - If the type is **NOT** a shared service (e.g., `Span`), Igor classifies it as a **transient/ephemeral object**.
-  - Subsequent mutations on this variable (e.g., `$span->setAttribute('key', 'value')`) are deemed **100% safe** and bypassed, ensuring zero false positives on safe request-scoped data.
+  - Subsequent mutations on this variable (e.g., `$span->setAttribute('key', 'value')`) are considered **safe** and bypassed, which avoids false positives on request-scoped data.
   - If the return type is indeed a shared service (e.g., a shared `EntityManager`), mutations remain strictly protected.
   - An **interface or abstract class** counts as shared when the container aliases it to a shared service, or when a shared service implements or extends it: a registry declared to return `FactoryInterface` can hand out a shared factory. It is transient only when no shared service has that type (e.g., `AbstractUnicodeString`).
 
@@ -632,7 +632,7 @@ When you first adopt Igor, you might want to grandfather in existing technical d
 
 ```bash
 # Generate a baseline file (default name: igor-baseline.json)
-igor-php --generate-baseline .
+vendor/bin/igor-php --generate-baseline .
 ```
 
 Subsequent audits will ignore findings present in this baseline file. If no `baseline` is configured and no `--baseline` flag is passed, Igor automatically loads `igor-baseline.json` from the project root when it exists.
@@ -650,7 +650,7 @@ If your project depends on other local packages or vendor dependencies that also
 To list all discovered vendor baselines, check their type (regular file vs. symbolic link), and inspect all ignored rules along with their documented reasons, run the debug subcommand:
 
 ```bash
-igor-php debug-external-baseline [directory]
+vendor/bin/igor-php debug-external-baseline [directory]
 ```
 
 This will print a clean tree structure of all active external baselines:
@@ -674,7 +674,7 @@ If you want to disable this behavior and only apply your root project's baseline
 
 ```bash
 # Ignore baselines from vendor dependencies
-igor-php --ignore-external-baseline .
+vendor/bin/igor-php --ignore-external-baseline .
 ```
 
 You can also set this permanently in `igor.json`:
@@ -705,10 +705,10 @@ Generate a ready-to-use prompt for your favorite LLM (ChatGPT, Claude, etc.):
 
 ```bash
 # 1. Export the audit to JSON
-igor-php --output llm . > audit.json
+vendor/bin/igor-php --output llm . > audit.json
 
 # 2. Generate the review prompt
-igor-php review audit.json
+vendor/bin/igor-php review audit.json
 ```
 Igor will create `igor-review-prompt.md`. Simply copy its content into an LLM to get a detailed security analysis and remediation plan.
 
@@ -756,7 +756,7 @@ Then run:
 # For Option C, ensure the API key is set
 export OPENAI_API_KEY=your_secret_key
 
-igor-php review audit.json
+vendor/bin/igor-php review audit.json
 ```
 Igor will automatically send the audit to the LLM and save the report to `igor-review.md`.
 
