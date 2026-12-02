@@ -128,6 +128,15 @@ abstract class BaseController { use Both; }
 class SearchController extends BaseController { use OnlyController; }
 class Catalog { use OnlyService, Both; }
 class AliasedOnlyNonShared { use OnlyController; }
+trait ChainedTrait { public $d; }
+class ChainedPage { use ChainedTrait; }
+trait InlinedTrait { public $e; }
+class InlinedPage { use InlinedTrait; }
+trait RetainedTrait { public $f; }
+class RetainedHelper { use RetainedTrait; }
+class Holder {}
+trait LocatedTrait { public $g; }
+class LocatedController { use LocatedTrait; }
 `
 	if err := os.WriteFile(filepath.Join(root, "classes.php"), []byte(classes), 0o644); err != nil {
 		t.Fatal(err)
@@ -140,8 +149,21 @@ class AliasedOnlyNonShared { use OnlyController; }
 	err := b.locateFilesViaReflection(`{"definitions": {
 		"controller.App\\SearchController": {"class": "App\\SearchController", "shared": false},
 		"App\\Catalog": {"class": "App\\Catalog", "shared": true},
-		"aliased": {"class": "App\\AliasedOnlyNonShared", "shared": false}
-	}, "aliases": {"App\\AliasedOnlyNonShared": "aliased"}}`)
+		"aliased": {"class": "App\\AliasedOnlyNonShared", "shared": false},
+		"page": {"class": "App\\ChainedPage", "shared": false},
+		"inlined.App\\InlinedPage.12": {"class": "App\\InlinedPage", "shared": false},
+		"helper": {"class": "App\\RetainedHelper", "shared": false},
+		"App\\Holder": {"class": "App\\Holder", "shared": true, "arguments": [{"type": "service", "id": "helper_alias"}]},
+		"controller.App\\LocatedController": {"class": "App\\LocatedController", "shared": false},
+		".service_locator.abc": {"class": "Symfony\\Component\\DependencyInjection\\ServiceLocator", "shared": true, "arguments": [{"type": "service", "id": "controller.App\\LocatedController"}]}
+	}, "aliases": {
+		"App\\AliasedOnlyNonShared": "aliased",
+		"App\\ChainedPage": "page_alias",
+		"page_alias": {"id": "page", "public": false},
+		"App\\InlinedPage": "App\\InlinedPage.target",
+		"App\\InlinedPage.target": "App\\InlinedPage",
+		"helper_alias": "helper"
+	}}`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -159,6 +181,14 @@ class AliasedOnlyNonShared { use OnlyController; }
 		`App\BaseController`:       false,
 		`App\OnlyController`:       false,
 		`App\AliasedOnlyNonShared`: false, // its alias points to a non-shared definition
+		`App\ChainedPage`:          false, // through an alias of an alias
+		`App\ChainedTrait`:         false,
+		`App\InlinedPage`:          false, // the alias chain ends on the class of a non-shared definition
+		`App\InlinedTrait`:         false,
+		`App\RetainedHelper`:       true, // non-shared, but injected into the shared App\Holder
+		`App\RetainedTrait`:        true,
+		`App\LocatedController`:    false, // a service locator builds it on each call
+		`App\LocatedTrait`:         false,
 	} {
 		if b.SharedHierarchy[class] != want {
 			t.Errorf("SharedHierarchy[%s] = %v, want %v", class, b.SharedHierarchy[class], want)

@@ -23,23 +23,70 @@ $mapping = [];
 $classesToCheck = [];
 $sharedHierarchy = [];
 
+$definitions = $data['definitions'] ?? [];
+$aliases = $data['aliases'] ?? [];
+
+// Follows an alias chain (App\Page -> page_alias -> page) to the ids of the definitions it ends on.
+// A target that names no definition can be the class of an inlined one: every definition of that
+// class is returned. Nothing found means nothing is known about the sharing.
+$resolveDefinitionIds = static function (string $id) use ($definitions, $aliases): array {
+    $seen = [];
+    while (!isset($definitions[$id]) && isset($aliases[$id]) && !isset($seen[$id])) {
+        $seen[$id] = true;
+        $target = $aliases[$id];
+        $id = (string) (is_array($target) ? ($target['id'] ?? '') : $target);
+    }
+    if (isset($definitions[$id])) {
+        return [$id];
+    }
+    $ids = [];
+    foreach ($definitions as $defId => $def) {
+        if (isset($def['class']) && strcasecmp(ltrim((string) $def['class'], '\\'), ltrim($id, '\\')) === 0) {
+            $ids[] = (string) $defId;
+        }
+    }
+    return $ids;
+};
+
+// A non-shared service injected into a shared one lives as long as that shared service: its
+// hierarchy is shared. Service locators are left out, since they build a fresh instance on each
+// call: the non-shared controllers they hold are never retained.
+$retained = [];
+foreach ($definitions as $def) {
+    if (!($def['shared'] ?? true) || ltrim((string) ($def['class'] ?? ''), '\\') === 'Symfony\\Component\\DependencyInjection\\ServiceLocator') {
+        continue;
+    }
+    foreach ($def['arguments'] ?? [] as $argument) {
+        if (is_array($argument) && isset($argument['id'])) {
+            foreach ($resolveDefinitionIds((string) $argument['id']) as $depId) {
+                $retained[$depId] = true;
+            }
+        }
+    }
+}
+
+$isSharedDefinition = static function (string $id) use ($definitions, $retained): bool {
+    return ($definitions[$id]['shared'] ?? true) || isset($retained[$id]);
+};
+
 // 1. Classes from definitions
-foreach ($data['definitions'] ?? [] as $id => $def) {
+foreach ($definitions as $id => $def) {
     // Placeholders for references Symfony could not resolve (".errored.<id>.<type>"): they carry
     // a type, often an entity typed as a controller argument, but no service of it exists
     if (str_starts_with((string) $id, '.errored.')) {
         continue;
     }
     if (isset($def['class']) && $def['class']) {
-        $classesToCheck[$def['class']] = ($classesToCheck[$def['class']] ?? false) || ($def['shared'] ?? true);
+        $classesToCheck[$def['class']] = ($classesToCheck[$def['class']] ?? false) || $isSharedDefinition((string) $id);
     }
 }
 
 // 2. Classes from aliases
-foreach ($data['aliases'] ?? [] as $id => $target) {
+foreach ($aliases as $id => $target) {
     if (class_exists($id) || interface_exists($id) || trait_exists($id)) {
-        $targetId = is_array($target) ? ($target['id'] ?? null) : $target;
-        $shared = $data['definitions'][(string) $targetId]['shared'] ?? true;
+        $targetIds = $resolveDefinitionIds((string) $id);
+        // Shared unless every definition the alias ends on is non-shared
+        $shared = $targetIds === [] || array_filter($targetIds, $isSharedDefinition) !== [];
         $classesToCheck[$id] = ($classesToCheck[$id] ?? false) || $shared;
     }
 }
