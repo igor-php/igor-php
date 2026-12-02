@@ -94,6 +94,7 @@ func (s *mcpServer) loadOwnBaseline() (config.Baseline, error) {
 
 type baselineEntryOutput struct {
 	File    string `json:"file"`
+	RuleID  string `json:"rule_id,omitempty" jsonschema:"rule that reported the finding"`
 	Line    int    `json:"line,omitempty" jsonschema:"line of the finding when the entry was written"`
 	Message string `json:"message"`
 	Reason  string `json:"reason,omitempty"`
@@ -132,7 +133,7 @@ func countEntries(b config.Baseline) int {
 func toEntryOutputs(stale []config.StaleBaselineEntry) []baselineEntryOutput {
 	out := []baselineEntryOutput{}
 	for _, e := range stale {
-		out = append(out, baselineEntryOutput{File: filepath.ToSlash(e.FilePath), Line: e.Line, Message: e.Message})
+		out = append(out, baselineEntryOutput{File: filepath.ToSlash(e.FilePath), RuleID: e.RuleID, Line: e.Line, Message: e.Message})
 	}
 	return out
 }
@@ -283,14 +284,14 @@ func (s *mcpServer) baselineAddTool(_ context.Context, _ *mcp.CallToolRequest, i
 		}
 	}
 	reason := strings.TrimSpace(in.Reason)
-	baseline.Files[key] = append(baseline.Files[key], config.BaselineEntry{Message: finding.Message, Line: finding.Line, Reason: reason})
+	baseline.Files[key] = append(baseline.Files[key], config.BaselineEntry{RuleID: finding.Rule, Message: finding.Message, Line: finding.Line, Reason: reason})
 	if err := config.WriteBaseline(s.baselineFile(), baseline); err != nil {
 		return nil, baselineAddOutput{}, fmt.Errorf("cannot write the baseline %s: %w", s.baselineFile(), err)
 	}
 
 	out := baselineAddOutput{
 		Baseline: s.relative(s.baselineFile()),
-		Added:    baselineEntryOutput{File: filepath.ToSlash(key), Line: finding.Line, Message: finding.Message, Reason: reason},
+		Added:    baselineEntryOutput{File: filepath.ToSlash(key), RuleID: finding.Rule, Line: finding.Line, Message: finding.Message, Reason: reason},
 	}
 	for _, f := range res.Findings {
 		if f.Message == finding.Message {

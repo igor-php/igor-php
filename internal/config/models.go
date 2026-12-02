@@ -65,6 +65,8 @@ type Baseline struct {
 
 // BaselineEntry represents a single finding in the baseline.
 type BaselineEntry struct {
+	// RuleID is the rule that reported the finding. It is never used to match a finding.
+	RuleID  string `json:"rule_id,omitempty"`
 	Message string `json:"message"`
 	// Line is where the finding was when the entry was written. It is never used to match a finding.
 	Line   int    `json:"line,omitempty"`

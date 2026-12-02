@@ -53,11 +53,11 @@ func TestMCPBaselineAddHidesTheFinding(t *testing.T) {
 	reason := "Bounded list, cleared by the kernel.reset tag"
 	var added baselineAddOutput
 	callTool(t, session, "baseline_add", map[string]any{"path": "src/Cart.php", "line": finding.Line, "rule_id": finding.RuleID, "reason": reason}, &added)
-	if added.Added.File != "src/Cart.php" || added.Added.Message != finding.Message || added.Added.Reason != reason || added.Accepts != 1 {
+	if added.Added.File != "src/Cart.php" || added.Added.Message != finding.Message || added.Added.RuleID != finding.RuleID || added.Added.Reason != reason || added.Accepts != 1 {
 		t.Fatalf("added: %+v", added)
 	}
 	entries := readTestBaseline(t, root).Files[filepath.FromSlash("src/Cart.php")]
-	if len(entries) != 1 || entries[0].Message != finding.Message || entries[0].Line != finding.Line || entries[0].Reason != reason {
+	if len(entries) != 1 || entries[0].Message != finding.Message || entries[0].Line != finding.Line || entries[0].RuleID != finding.RuleID || entries[0].Reason != reason {
 		t.Fatalf("baseline file: %+v", entries)
 	}
 
@@ -96,7 +96,7 @@ func TestMCPBaselineCheckAndPrune(t *testing.T) {
 	var cart auditFileOutput
 	callTool(t, session, "audit_file", map[string]any{"path": "src/Cart.php"}, &cart)
 	baseline := config.Baseline{Files: map[string][]config.BaselineEntry{
-		filepath.FromSlash("src/Cart.php"):  {{Message: cart.Findings[0].Message, Reason: "kept"}, {Message: "Gone finding", Line: 9, Reason: "fixed since"}},
+		filepath.FromSlash("src/Cart.php"):  {{Message: cart.Findings[0].Message, Reason: "kept"}, {RuleID: symbol.RuleStaleDependency, Message: "Gone finding", Line: 9, Reason: "fixed since"}},
 		filepath.FromSlash("src/Price.php"): {{Message: "Another gone finding", Reason: "fixed since"}},
 	}}
 	if err := config.WriteBaseline(filepath.Join(root, defaultBaselineFile), baseline); err != nil {
@@ -104,7 +104,7 @@ func TestMCPBaselineCheckAndPrune(t *testing.T) {
 	}
 
 	callTool(t, session, "baseline_check", nil, &check)
-	if check.Entries != 3 || check.Clean || len(check.Stale) != 2 || check.Stale[0].Message != "Gone finding" || check.Stale[0].Line != 9 || check.Stale[1].File != "src/Price.php" {
+	if check.Entries != 3 || check.Clean || len(check.Stale) != 2 || check.Stale[0].Message != "Gone finding" || check.Stale[0].Line != 9 || check.Stale[0].RuleID != symbol.RuleStaleDependency || check.Stale[1].File != "src/Price.php" {
 		t.Fatalf("check: %+v", check)
 	}
 

@@ -58,6 +58,7 @@ class LeakyService {
 
 	var parsedBaseline struct {
 		Files map[string][]struct {
+			RuleID  string `json:"rule_id"`
 			Message string `json:"message"`
 			Line    int    `json:"line"`
 			Reason  string `json:"reason"`
@@ -80,6 +81,9 @@ class LeakyService {
 	}
 	if entries[0].Line <= 0 {
 		t.Errorf("Expected the line of the finding in the baseline, got %d", entries[0].Line)
+	}
+	if entries[0].RuleID == "" {
+		t.Errorf("Expected the rule id of the finding in the baseline, got none")
 	}
 
 	// Run --check-baseline (should pass because the leak is still present in the file)
