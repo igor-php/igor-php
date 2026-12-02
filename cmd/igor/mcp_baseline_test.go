@@ -57,7 +57,7 @@ func TestMCPBaselineAddHidesTheFinding(t *testing.T) {
 		t.Fatalf("added: %+v", added)
 	}
 	entries := readTestBaseline(t, root).Files[filepath.FromSlash("src/Cart.php")]
-	if len(entries) != 1 || entries[0].Message != finding.Message || entries[0].Reason != reason {
+	if len(entries) != 1 || entries[0].Message != finding.Message || entries[0].Line != finding.Line || entries[0].Reason != reason {
 		t.Fatalf("baseline file: %+v", entries)
 	}
 
@@ -96,7 +96,7 @@ func TestMCPBaselineCheckAndPrune(t *testing.T) {
 	var cart auditFileOutput
 	callTool(t, session, "audit_file", map[string]any{"path": "src/Cart.php"}, &cart)
 	baseline := config.Baseline{Files: map[string][]config.BaselineEntry{
-		filepath.FromSlash("src/Cart.php"):  {{Message: cart.Findings[0].Message, Reason: "kept"}, {Message: "Gone finding", Reason: "fixed since"}},
+		filepath.FromSlash("src/Cart.php"):  {{Message: cart.Findings[0].Message, Reason: "kept"}, {Message: "Gone finding", Line: 9, Reason: "fixed since"}},
 		filepath.FromSlash("src/Price.php"): {{Message: "Another gone finding", Reason: "fixed since"}},
 	}}
 	if err := config.WriteBaseline(filepath.Join(root, defaultBaselineFile), baseline); err != nil {
@@ -104,7 +104,7 @@ func TestMCPBaselineCheckAndPrune(t *testing.T) {
 	}
 
 	callTool(t, session, "baseline_check", nil, &check)
-	if check.Entries != 3 || check.Clean || len(check.Stale) != 2 || check.Stale[0].Message != "Gone finding" || check.Stale[1].File != "src/Price.php" {
+	if check.Entries != 3 || check.Clean || len(check.Stale) != 2 || check.Stale[0].Message != "Gone finding" || check.Stale[0].Line != 9 || check.Stale[1].File != "src/Price.php" {
 		t.Fatalf("check: %+v", check)
 	}
 

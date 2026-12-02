@@ -66,5 +66,7 @@ type Baseline struct {
 // BaselineEntry represents a single finding in the baseline.
 type BaselineEntry struct {
 	Message string `json:"message"`
-	Reason  string `json:"reason,omitempty"`
+	// Line is where the finding was when the entry was written. It is never used to match a finding.
+	Line   int    `json:"line,omitempty"`
+	Reason string `json:"reason,omitempty"`
 }

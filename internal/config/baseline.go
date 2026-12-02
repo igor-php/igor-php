@@ -2,6 +2,7 @@ package config
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 
@@ -39,6 +40,7 @@ func SaveBaseline(path string, results []symbol.AuditStatus, rootPath string) er
 		for _, f := range res.Findings {
 			entries = append(entries, BaselineEntry{
 				Message: f.Message,
+				Line:    f.Line,
 				Reason:  "TODO: Explain why this state mutation is a false positive or safe",
 			})
 		}
@@ -113,6 +115,15 @@ func FilterFindings(baseline Baseline, filePath string, findings []symbol.Findin
 type StaleBaselineEntry struct {
 	FilePath string
 	Message  string
+	Line     int
+}
+
+// Location is the file of the entry, followed by its line when the baseline recorded one.
+func (e StaleBaselineEntry) Location() string {
+	if e.Line <= 0 {
+		return e.FilePath
+	}
+	return fmt.Sprintf("%s:%d", e.FilePath, e.Line)
 }
 
 // IdentifyStaleEntries compares the actual raw findings with the baseline to find entries that are no longer detected.
@@ -153,6 +164,7 @@ func IdentifyStaleEntries(baseline Baseline, results []symbol.AuditStatus, rootP
 				stale = append(stale, StaleBaselineEntry{
 					FilePath: relPath,
 					Message:  entry.Message,
+					Line:     entry.Line,
 				})
 			}
 		}
