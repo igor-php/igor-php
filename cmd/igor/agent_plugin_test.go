@@ -127,9 +127,9 @@ func TestAgentPluginMarkdownFiles(t *testing.T) {
 	}
 }
 
-// TestAgentPluginCoversEveryRule keeps the skill's rule reference in sync with the rules catalog of the README.
+// TestAgentPluginCoversEveryRule keeps the skill's rule reference in sync with the rules catalog of docs/rules.md.
 func TestAgentPluginCoversEveryRule(t *testing.T) {
-	readme, err := os.ReadFile("../../README.md")
+	catalogDoc, err := os.ReadFile("../../docs/rules.md")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,13 +138,13 @@ func TestAgentPluginCoversEveryRule(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	catalog := regexp.MustCompile("(?m)^\\| \\*\\*[^|]+\\*\\* \\| `([A-Za-z]+)` \\|").FindAllStringSubmatch(string(readme), -1)
+	catalog := regexp.MustCompile("(?m)^### [^`\\n]+ \\(`([A-Za-z]+)`\\)$").FindAllStringSubmatch(string(catalogDoc), -1)
 	if len(catalog) < 10 {
-		t.Fatalf("expected the README rules catalog, found %d rules", len(catalog))
+		t.Fatalf("expected the docs/rules.md catalog, found %d rules", len(catalog))
 	}
 	for _, rule := range catalog {
 		if !regexp.MustCompile("(?m)^## " + rule[1] + "\\b").Match(rules) {
-			t.Errorf("rule %s of the README has no section in references/rules.md", rule[1])
+			t.Errorf("rule %s of docs/rules.md has no section in references/rules.md", rule[1])
 		}
 	}
 }

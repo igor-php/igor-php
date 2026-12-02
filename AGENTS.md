@@ -7,7 +7,8 @@
 ## 📖 Reference Documents & Guidelines
 
 As an AI agent, you **must** read, understand, and strictly adhere to the standards and processes defined in these key documentation files:
-- **`README.md`**: Contains the rules catalog, configuration options (`igor.json`), and comprehensive feature specifications.
+- **`README.md`**: Contains the pitch, the quick start and the index of the guides.
+- **`docs/`**: The guides, one topic per file, indexed by `docs/README.md`: `rules.md` (the rules catalog), `installation.md`, `usage.md`, `configuration.md` (`igor.json`), `baseline.md`, `how-it-works.md`, `integrations.md`, `mcp.md`, `llm-review.md`, `ci.md`.
 - **`CONTRIBUTING.md`**: Outlines the developer prerequisites, repository architecture, test suite execution steps, and local setup guidelines.
 - **`Makefile`**: Defines all standard commands for compiling (`make build`), running tests (`make test`), linting (`make lint`), and executing the full local validation pipeline (`make ci`).
 - **`.github/pull_request_template.md`**: The mandatory schema and checklist that must be used when drafting any Pull Request descriptions.
@@ -56,7 +57,7 @@ As an AI agent, you **must** read, understand, and strictly adhere to the standa
 - Create a new PHP file under `test/fixtures/` demonstrating the correct detection and ignore cases.
 - Update `internal/analyzer/visitor_test.go` or `cmd/igor/integration_test.go` with your test assertions using the new fixture.
 - Give the rule a stable identifier: a `Rule*` constant in `pkg/symbol/models.go`, added to `symbol.Rules` and passed to `addFinding` (it becomes `rule_id` in the JSON output). `TestEveryFindingHasARuleID` fails on a finding without one.
-- Add the rule to the README catalog and give it a section (`## <RuleId>`: messages, why, fix, false positives) in `plugins/igor/skills/frankenphp-worker-audit/references/rules.md`, which `igor rule <RuleId>` prints. `TestAgentPluginCoversEveryRule` and `TestEveryRuleHasADoc` fail otherwise.
+- Add the rule to the catalog in `docs/rules.md` (a row in the summary table and a `### <Name> (<RuleId>)` section, the identifier in backticks) and give it a section (`## <RuleId>`: messages, why, fix, false positives) in `plugins/igor/skills/frankenphp-worker-audit/references/rules.md`, which `igor rule <RuleId>` prints. `TestAgentPluginCoversEveryRule` and `TestEveryRuleHasADoc` fail otherwise.
 - **Ideally**, update the Docker laboratory under `examples/demo-leak/` (services, controller, and instructions) to showcase this new pattern and its impacts under persistent FrankenPHP worker runtime.
 
 ### 2. No External PHP Dependencies

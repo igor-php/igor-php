@@ -1,0 +1,135 @@
+# 🧠 How it Works
+
+## Deep Audit Mode (Symfony)
+When a Symfony project is detected, Igor combines three layers of discovery to ensure maximum reliability:
+
+1.  **Level 1: Container Services**: Igor audits the files of the shared services registered in the container, plus the parent classes and traits resolved by PHP Reflection. It does **not** blindly scan the whole project directory, to avoid false positives on transient files; that recursive scan is only the fallback when no container can be loaded. Services that Symfony "inlines" for optimization are exported by the Igor Agent (Level 3) as `inlined.*` entries.
+2.  **Level 2: Smart Filtering (Composer)**: Igor automatically parses your `composer.json`, `composer.lock`, and `installed.json` to identify all development packages (both direct in `require-dev` and transitive dependencies like `fakerphp/faker`). It automatically excludes any service originating from these packages to reduce noise and focus only on production-ready code.
+3.  **Level 3: Igor Agent (Embedded Bundle)**: By enabling the optional PHP bundle, Igor works from your real container instead of guessing. The bundle hooks into the Symfony compilation process to export the exact map of all active shared services.
+
+## 1. Smart Filtering
+Igor inspects your Composer dependencies across `composer.json`, `composer.lock` (`packages-dev`), and `vendor/composer/installed.json` (`dev-package-names`). When it audits your Symfony container, it checks the physical path of each service. If a service is located inside a `vendor/` directory belonging to a direct or transitive dev package (like `phpunit/phpunit`, `symfony/maker-bundle`, or `fakerphp/faker`), Igor will automatically skip it. Packages required by production dependencies are never excluded.
+
+## 2. Igor Agent (The PHP Bundle)
+The `IgorPhpBundle` includes a `CompilerPass` that runs every time you clear your Symfony cache (`php bin/console cache:clear`).
+
+> ⚠️ **Important**: You must run `php bin/console cache:clear` whenever you add or modify services in your Symfony project to ensure the Igor Agent map is up-to-date.
+
+- **What it does**: It iterates through the `ContainerBuilder` (including inlined definitions) and extracts, for each service, its class, its `public`/`shared` flags, whether it is resettable (tagged `kernel.reset`: `services_resetter` only resets those, so a bundle service that implements `ResetInterface` without the tag is not resettable) and its injected service dependencies, plus the container aliases (including private ones).
+- **The Cache**: It writes this information into a small JSON file: `var/cache/<env>/igor_service_map.json`.
+- **The Benefit**: The Go binary reads this file instead of executing the heavy `debug:container` command. This makes the audit launch near-instant, and the map reflects the compiled container, including services added by complex compiler passes or decorators.
+
+### Example `igor_service_map.json`:
+```json
+{
+    "definitions": {
+        "app.mail_service": {
+            "class": "App\\Service\\MailService",
+            "public": true,
+            "shared": true,
+            "resettable": false,
+            "arguments": [
+                { "type": "service", "id": "logger" }
+            ]
+        },
+        "logger": {
+            "class": "Monolog\\Logger",
+            "public": true,
+            "shared": true,
+            "resettable": true,
+            "arguments": []
+        }
+    },
+    "aliases": {
+        "Psr\\Log\\LoggerInterface": "logger"
+    }
+}
+```
+
+## 3. Semantic Return-Type Tracking (Transient Analysis)
+To prevent false positives on ephemeral objects (like OpenTelemetry Spans or Transient DTOs) returned by your shared services, Igor transitions from purely lexical checks (guessing based on method names) to **semantic type tracking**:
+
+- **Method Signature Parsing**: On the first call to any method on a service class, Igor locates the class's source file and parses its AST using Tree-Sitter to extract the declared PHP return types (including `self`, `static`, or nullable types) and resolves relative namespaces.
+- **Fast O(1) In-Memory Cache**: This extraction runs only once per class. The signatures are stored in a double-keyed in-memory map to guarantee lightning-fast diagnostics with zero disk I/O overhead on subsequent calls.
+- **Local Variable Type Propagation**: Igor tracks the types of local variables through assignment operations (e.g. `$span = $this->tracer->makeSpan();`).
+- **Transient vs. Shared Evaluation**: Igor then checks if the resolved return type represents a shared singleton service registered in the Symfony container.
+  - If the type is **NOT** a shared service (e.g., `Span`), Igor classifies it as a **transient/ephemeral object**.
+  - Subsequent mutations on this variable (e.g., `$span->setAttribute('key', 'value')`) are considered **safe** and bypassed, which avoids false positives on request-scoped data.
+  - If the return type is indeed a shared service (e.g., a shared `EntityManager`), mutations remain strictly protected.
+  - An **interface or abstract class** counts as shared when the container aliases it to a shared service, or when a shared service implements or extends it: a registry declared to return `FactoryInterface` can hand out a shared factory. It is transient only when no shared service has that type (e.g., `AbstractUnicodeString`).
+
+## 4. Call-Site Reachability Ranking
+Not every flagged mutator matters equally: a setter on a vendor class might never be called anywhere in your application, while another is hit on every request. Igor ranks findings accordingly:
+
+- **Call-Graph Construction**: While auditing each file, Igor records a call-graph edge for every method call whose receiver resolves to a known class — including `$this->service->method()` chains and internal `$this->otherMethod()` self-calls.
+- **BFS from Application Code**: Igor walks this graph starting from every method declared in your own project files (not `vendor/`), following calls transitively (e.g. `Controller::action()` → `Service::doWork()` → `VendorClass::mutate()`).
+- **Ranking**: Each finding is tagged `[HIGH]` if its method is reachable from this walk, or `[INFO]` if no call site was found anywhere in the audited codebase. `[HIGH]` findings are printed first within each file so the actionable bugs surface before the noise.
+
+```text
+📂 vendor/knp/snappy/src/Knp/Snappy/AbstractGenerator.php
+  [VENDOR] [HIGH] Mutation of state 'temporaryFiles' in AbstractGenerator::createTemporaryFile()
+  513 | $this->temporaryFiles[] = $filename;
+
+  [VENDOR] [INFO] Mutation of state 'binary' in AbstractGenerator::setBinary()
+  275 | $this->binary = $binary;
+```
+
+> 💡 **Known limitation**: reachability matching works on exact `Class::Method` pairs. Igor conservatively follows direct and multi-level `extends` chains — a subclass that inherits, but doesn't override, a flagged parent method is linked through to the parent's finding, and an override correctly stops that promotion at the overriding class. It also follows interface aliases from the Symfony agent map or `--container-dump`, so a call through an interface type-hint is linked to the concrete implementation. It does **not** follow traits or magic methods (`__call`, `__get`, etc.), so a call resolved only through one of those still won't be linked through. Treat `[INFO]` as "no call site found *with this analysis*", not an absolute guarantee of dead code.
+
+## 🔍 Understanding Deep Audit Filtering
+
+When using the **Deep Audit** mode (Symfony), Igor might analyze fewer services than your total container count. Use the `--verbose` flag to see exactly why a service was skipped. Common reasons include:
+
+- **🔄 Duplicate File**: Multiple Service IDs (aliases, locators, etc.) pointing to the same PHP file. Igor only audits each unique file once.
+- **♻️ Non-shared (Prototype)**: Services marked as `shared: false` are recreated on every request and don't persist state between workers. They are safe by design.
+- **λ Closures / Synthetic**: Services that don't map to a physical PHP class (like Closures or synthetic services) cannot be statically analyzed.
+- **🛡️ Safe Namespace**: The class belongs to a namespace defined in `safe_namespaces` (like `Symfony\`, `Doctrine\`, `Twig\`, or `ApiPlatform\`).
+
+> 💡 **Pro Tip**: Igor audits the classes the container keeps as services, with their parent classes and traits. Entities, DTOs and other data classes are not audited when Symfony does not register them as services: excluded from the `resource`, removed as unused, or only typed as a controller argument (Symfony then registers an `.errored.` placeholder, which no object is built from; Igor ignores these placeholders even in a service map written by an older bundle). If one appears in the audit anyway, run `igor-php . --verbose` to see under which service id it was collected, and exclude its directory from autowiring:
+>
+> ```yaml
+> # config/services.yaml
+> services:
+>     App\:
+>         resource: '../src/'
+>         exclude:
+>             - '../src/Entity/'
+>             - '../src/Dto/'
+>             - '../src/Kernel.php'
+> ```
+
+### 🗂️ Grouped findings: keyed caches and incomplete resets
+
+The CLI output lists two kinds of findings apart from the others. Nothing is removed: they keep their severity, count in the summary and exit code, and still get one GitHub annotation each.
+
+```
+  [VENDOR] ⚠️  Twig\Environment (resettable) — 2 properties mutated but not reset in reset():
+      globals (addGlobal, line 12), loadedTemplates (load, line 40)
+  [VENDOR] 🗄️  Cache  Symfony\Component\Serializer\Serializer::$normalizerCache  key: [$format][$type]
+```
+
+- **Incomplete reset**: the "mutated but not reset in reset()" findings of a resettable class are grouped in one block per class, with the method that mutates each property.
+- **Keyed cache**: a write to `$this->prop[$key]` or `self::$prop[$key]` whose property is named after a cache (`cache`, `memo`), or that memoizes a computed value with `??=`, is shown with its key. Such caches are usually bounded (keyed by class, format or route), but a key derived from the request (URI, user, query) makes them grow with every request: the key is there to tell them apart.
+- The JSON and LLM exports carry the same information in `category` (`cache`, `not-reset`), `property` and `cache_key`.
+
+### 📥 Folded findings: code that never runs during a request
+
+Some services are audited but never run while the worker serves a request. In the CLI output, their findings are folded into one line instead of being listed:
+
+```
+ℹ️  71 findings in code that does not run during a request (console, kernel boot, routing loader) — use --show-all to list them
+```
+
+| Reason | What is folded |
+|---|---|
+| `console` | Services tagged `console.command` |
+| `profiler` | Services tagged `data_collector` |
+| `cache warmer` / `cache clearer` | Services tagged `kernel.cache_warmer` / `kernel.cache_clearer` |
+| `routing loader` / `translation loader` | Services tagged `routing.loader` / `translation.loader` |
+| `debug` | Decorators (`container.decorator`) whose id starts with `debug.` or whose class starts with `Traceable` |
+| `kernel boot` | The Symfony `Kernel` (and `MicroKernelTrait`) methods that build or load the container. `boot()` (which resets the services between requests), `handle()`, `reboot()` and `shutdown()` run in the worker and stay reported. |
+
+- Services are classified by their container tags (exported by `IgorPhpBundle`), not by path. A class that also backs a service running during a request is never folded.
+- Folded findings do not count in the summary or the exit code. **`--show-all`** lists them, marked `[OUT OF REQUEST: <reason>]`, and counts them again.
+- The JSON and LLM exports always contain every finding, with an `out_of_request` field naming the reason. Baselines are generated from every finding too.
+- Dev-mode workers still run the profiler and the debug decorators: use `--show-all` when you audit a worker that serves the dev environment.

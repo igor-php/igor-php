@@ -75,7 +75,7 @@ const (
 	CategoryNotReset = "not-reset"
 )
 
-// Rule identifiers: stable names of the rules, as listed in the README catalog.
+// Rule identifiers: stable names of the rules, as listed in the docs/rules.md catalog.
 const (
 	RuleStateMutation        = "StateMutation"
 	RuleSingletonMutation    = "DetectSingletonMutation"
@@ -92,7 +92,7 @@ const (
 	RuleMagicMethodDestruct  = "MagicMethodDestruct"
 )
 
-// Rules lists every rule identifier, in the order of the README catalog.
+// Rules lists every rule identifier, in the order of the docs/rules.md catalog.
 var Rules = []string{
 	RuleSingletonMutation, RuleClosureStateLeak, RuleStateMutation, RuleStaleDependency,
 	RuleIncompleteReset, RuleMissingResetTag, RuleUnsafeStateRestore, RuleDoctrineFlushState,
