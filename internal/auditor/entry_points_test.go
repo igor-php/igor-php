@@ -147,6 +147,13 @@ func TestRequestEntryPoints(t *testing.T) {
 		"debug_container_controller": {"class": "App\\Controller", "tags": {"controller.service_arguments": [{}]}},
 		"excluded": {"class": "App\\Excluded", "tags": [{"name": "controller.service_arguments"}, {"name": "container.excluded"}]},
 		"command": {"class": "App\\Command", "tags": [{"name": "console.command"}]},
+		"profiler_controller": {"class": "Doctrine\\Bundle\\DoctrineBundle\\Controller\\ProfilerController", "tags": [{"name": "controller.service_arguments"}]},
+		"collector": {"class": "App\\Collector", "tags": [{"name": "data_collector"}, {"name": "kernel.event_listener", "parameters": {"event": "kernel.response"}}]},
+		"traceable": {"class": "Symfony\\Bundle\\SecurityBundle\\Debug\\TraceableFirewallListener", "tags": [{"name": "kernel.event_subscriber"}]},
+		"vote_listener": {"class": "App\\VoteListener", "tags": [{"name": "kernel.event_listener", "parameters": {"event": "debug.security.authorization.vote"}}]},
+		"idle_listener": {"class": "App\\IdleListener", "tags": [
+			{"name": "kernel.event_listener", "parameters": {"event": "Symfony\\Component\\Messenger\\Event\\WorkerStartedEvent", "method": "onStart"}},
+			{"name": "kernel.event_listener", "parameters": {"event": "Symfony\\Component\\Messenger\\Event\\WorkerStoppedEvent", "method": "onStop"}}]},
 		"worker_listener": {"class": "App\\WorkerListener", "tags": [
 			{"name": "kernel.event_listener", "parameters": {"event": "Symfony\\Component\\Messenger\\Event\\WorkerRunningEvent", "method": "onWorkerRunning"}}]}
 	}}`
@@ -262,5 +269,21 @@ func TestMarkReachability_UnknownContextComesLast(t *testing.T) {
 		if got := [3]string{f.Reachability, f.ReachedFrom, f.ReachedContext}; got != want[i] {
 			t.Errorf("%s: got %v, want %v", f.ContextClass, got, want[i])
 		}
+	}
+}
+
+// A finding in code that never runs during a request (a profiler, a debug wrapper) is never
+// promoted, even when an entry point reaches it.
+func TestMarkReachability_NeverPromotesOutOfRequest(t *testing.T) {
+	aud := NewAuditor(config.Config{})
+	aud.UseFramework(loadEntryPointContainer(t, `{"definitions": {
+		"App\\Controller": {"class": "App\\Controller", "tags": [{"name": "controller.service_arguments"}]}}}`))
+	aud.RecordMethodDeclared(`App\Controller`, "show")
+	aud.RecordMethodCall(`App\Controller`, "show", `Vendor\Collector`, "collect")
+
+	results := []symbol.AuditStatus{{Findings: []symbol.Finding{{ContextClass: `Vendor\Collector`, ContextMethod: "collect", OutOfRequest: "profiler"}}}}
+	aud.MarkReachability(results)
+	if f := results[0].Findings[0]; f.Reachability != "" || f.ReachedFrom != "" {
+		t.Errorf("an out-of-request finding must not be promoted, got %q from %q", f.Reachability, f.ReachedFrom)
 	}
 }

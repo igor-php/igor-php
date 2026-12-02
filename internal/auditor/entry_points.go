@@ -53,9 +53,9 @@ func (a *Auditor) requestEntryPoints() []EntryPoint {
 	}
 
 	var entries []EntryPoint
-	for _, def := range a.Symfony.Container.Definitions {
+	for id, def := range a.Symfony.Container.Definitions {
 		class := normalizeClassName(def.Class)
-		if class == "" || def.IsExcluded() {
+		if class == "" || def.IsExcluded() || OutOfRequestCategory(id, def) != "" || isDevOnlyClass(class) {
 			continue
 		}
 		if def.HasTag(entryTagController) {
@@ -93,7 +93,7 @@ func listenerEntryPoints(class string, def symbol.SymfonyService) []EntryPoint {
 			entries = append(entries, EntryPoint{Class: class, Via: "kernel.event_listener"})
 			continue
 		}
-		if isConsoleEvent(event) {
+		if !isEntryEvent(event) {
 			continue
 		}
 		methods := []string{"__invoke"}
@@ -125,7 +125,7 @@ func subscriberEntryPoints(class string, def symbol.SymfonyService) []EntryPoint
 		}
 		sort.Strings(names)
 		for _, event := range names {
-			if isConsoleEvent(event) {
+			if !isEntryEvent(event) {
 				continue
 			}
 			list, _ := events[event].([]any)
@@ -143,11 +143,34 @@ func subscriberEntryPoints(class string, def symbol.SymfonyService) []EntryPoint
 	return entries
 }
 
-// isConsoleEvent tells whether an event is only dispatched by the console application, by its name
-// (console.command...) or by its class.
-func isConsoleEvent(event string) bool {
-	return strings.HasPrefix(event, "console.") ||
-		strings.HasPrefix(normalizeClassName(event), `Symfony\Component\Console\Event\`)
+// isEntryEvent tells whether the listeners of an event run for every request or message. It
+// leaves out the console events (console.command...), the debug events only the dev container
+// dispatches (debug.security.authorization.vote), and the Messenger events dispatched once per
+// worker run (WorkerStartedEvent, WorkerStoppedEvent): a listener setting its state there sets it
+// once, not per message.
+func isEntryEvent(event string) bool {
+	class := normalizeClassName(event)
+	switch {
+	case strings.HasPrefix(event, "console."), strings.HasPrefix(class, `Symfony\Component\Console\Event\`):
+		return false
+	case strings.HasPrefix(event, "debug."):
+		return false
+	case class == messengerEventPrefix+"WorkerStartedEvent", class == messengerEventPrefix+"WorkerStoppedEvent":
+		return false
+	}
+	return true
+}
+
+// isDevOnlyClass tells whether a class only runs in the dev container: the profiler and its
+// controllers, the Traceable* debug wrappers, the debug and web profiler bundles, and the asset
+// dev server. Their request listeners must not promote what they call.
+func isDevOnlyClass(class string) bool {
+	short := shortClass(class)
+	return strings.HasPrefix(short, "Traceable") ||
+		strings.Contains(short, "Profiler") ||
+		strings.Contains(short, "DevServer") ||
+		strings.HasPrefix(class, `Symfony\Bundle\WebProfilerBundle\`) ||
+		strings.HasPrefix(class, `Symfony\Bundle\DebugBundle\`)
 }
 
 // defaultListenerMethod is the method RegisterListenersPass calls on a listener tagged without one:
@@ -258,6 +281,11 @@ func markReachable(results []symbol.AuditStatus, reached map[string]reach) {
 		for j := range results[i].Findings {
 			finding := &results[i].Findings[j]
 			if finding.ContextClass == "" || finding.ContextMethod == "" {
+				continue
+			}
+			// Code that never runs during a request (profiler, debug wrapper, kernel boot) is
+			// never promoted, whatever reaches it
+			if finding.OutOfRequest != "" {
 				continue
 			}
 			class := normalizeClassName(finding.ContextClass)

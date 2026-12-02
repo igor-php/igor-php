@@ -157,15 +157,16 @@ func (p *auditProject) audit(cfg *config.Config, onCollected func(files int)) ([
 
 	results := executeAudit(auditList, aud, *cfg, baseline, p.rootPath)
 
-	// Rank findings by call-site reachability from application code
-	aud.MarkReachability(results)
-
 	// Flag the findings of code that never runs during a request; the CLI folds them
 	var extends func(class, ancestor string) bool
 	if p.bridge != nil && p.bridge.Framework == auditor.FrameworkSymfony {
 		extends = aud.Extends
 	}
 	markOutOfRequest(results, extends)
+
+	// Rank findings by reachability from the request entry points, after the out-of-request
+	// flags: code that never runs during a request is never promoted
+	aud.MarkReachability(results)
 	if foldsOutOfRequest(*cfg) {
 		foldOutOfRequest(results)
 	}
