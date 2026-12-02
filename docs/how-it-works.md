@@ -58,23 +58,23 @@ To prevent false positives on ephemeral objects (like OpenTelemetry Spans or Tra
   - If the return type is indeed a shared service (e.g., a shared `EntityManager`), mutations remain strictly protected.
   - An **interface or abstract class** counts as shared when the container aliases it to a shared service, or when a shared service implements or extends it: a registry declared to return `FactoryInterface` can hand out a shared factory. It is transient only when no shared service has that type (e.g., `AbstractUnicodeString`).
 
-## 4. Call-Site Reachability Ranking
-Not every flagged mutator matters equally: a setter on a vendor class might never be called anywhere in your application, while another is hit on every request. Igor ranks findings accordingly:
+## 4. Reachability from Request Entry Points
+Not every flagged mutator matters equally: a setter called once while the container boots is configuration, the same kind of setter called on every request leaks state into the next one. Igor ranks findings by whether a request reaches them:
 
-- **Call-Graph Construction**: While auditing each file, Igor records a call-graph edge for every method call whose receiver resolves to a known class — including `$this->service->method()` chains and internal `$this->otherMethod()` self-calls.
-- **BFS from Application Code**: Igor walks this graph starting from every method declared in your own project files (not `vendor/`), following calls transitively (e.g. `Controller::action()` → `Service::doWork()` → `VendorClass::mutate()`).
-- **Ranking**: Each finding is tagged `[HIGH]` if its method is reachable from this walk, or `[INFO]` if no call site was found anywhere in the audited codebase. `[HIGH]` findings are printed first within each file so the actionable bugs surface before the noise.
+- **Call-Graph Construction**: While auditing each file, Igor records a call-graph edge for every method call whose receiver resolves to a known class — including `$this->service->method()` chains, nullsafe calls (`$this->router?->getContext()`), calls on a returned object (`->getContext()->setParameter()`), and internal `$this->otherMethod()` self-calls.
+- **Entry Points**: On Symfony, the walk starts from the methods the framework calls while serving a request, read from the container by the `IgorPhpBundle` map: controllers (`controller.service_arguments`, every method), event listeners (`kernel.event_listener`, the method of their event) and subscribers (`kernel.event_subscriber`, the methods `getSubscribedEvents()` names), and Messenger handlers (`messenger.message_handler`). Listeners of console events (`console.*`) are left out. Without a Symfony map (Laravel for now, `--no-agent`, a plain project), the walk starts from every method declared in your own project files, as before.
+- **Walk**: Igor follows calls transitively (e.g. `LocaleListener::onKernelRequest()` → `setRouterContext()` → `RequestContext::setParameter()`), through interface aliases and inherited methods.
+- **Ranking — promote only**: A finding whose method is reached is tagged `[HIGH]`, printed first within its file, and names the entry point it was reached from (`reached_from` in JSON and MCP). A finding the walk does not reach gets no tag and keeps its severity: reachability never hides or ranks down a finding, since the walk misses dynamic calls.
 
 ```text
-📂 vendor/knp/snappy/src/Knp/Snappy/AbstractGenerator.php
-  [VENDOR] [HIGH] Mutation of state 'temporaryFiles' in AbstractGenerator::createTemporaryFile()
-  513 | $this->temporaryFiles[] = $filename;
+📂 vendor/symfony/routing/RequestContext.php
+  [VENDOR] [HIGH] Mutation of state 'parameters' in RequestContext::setParameter()
+  ↳ reached from Symfony\Component\HttpKernel\EventListener\LocaleListener::onKernelRequest (kernel.request)
 
-  [VENDOR] [INFO] Mutation of state 'binary' in AbstractGenerator::setBinary()
-  275 | $this->binary = $binary;
+  [VENDOR] Mutation of state 'baseUrl' in RequestContext::setBaseUrl()
 ```
 
-> 💡 **Known limitation**: reachability matching works on exact `Class::Method` pairs. Igor conservatively follows direct and multi-level `extends` chains — a subclass that inherits, but doesn't override, a flagged parent method is linked through to the parent's finding, and an override correctly stops that promotion at the overriding class. It also follows interface aliases from the Symfony agent map or `--container-dump`, so a call through an interface type-hint is linked to the concrete implementation. It does **not** follow traits or magic methods (`__call`, `__get`, etc.), so a call resolved only through one of those still won't be linked through. Treat `[INFO]` as "no call site found *with this analysis*", not an absolute guarantee of dead code.
+> 💡 **Known limitation**: reachability matching works on exact `Class::Method` pairs. Igor conservatively follows direct and multi-level `extends` chains — a subclass that inherits, but doesn't override, a flagged parent method is linked through to the parent's finding, and an override correctly stops that promotion at the overriding class. It also follows interface aliases from the Symfony agent map or `--container-dump`, so a call through an interface type-hint is linked to the concrete implementation. It does **not** follow event dispatch, service locators, closures, traits or magic methods (`__call`, `__get`, etc.). Security authenticators and voters, Twig extensions and the Laravel entry points are not entry points yet. A finding without `[HIGH]` means "not reached *with this analysis*", never dead code.
 
 ## 🔍 Understanding Deep Audit Filtering
 

@@ -477,9 +477,9 @@ func TestReporter_PrintFindings_GroupsNotResetAndCaches(t *testing.T) {
 
 	// Properties with different reachability keep their own tags
 	high, info := notReset("globals", "addGlobal", 12), notReset("loadedTemplates", "load", 40)
-	high.Reachability, info.Reachability = "HIGH", "INFO"
+	high.Reachability = "HIGH"
 	mixed := capturePrintFindings(t, &CLIReporter{}, symbol.AuditStatus{FilePath: "/tmp/project/src/S.php", Findings: []symbol.Finding{high, info}}, false)
-	if !strings.Contains(mixed, "[PROJECT] ⚠️  Twig\\Environment (resettable)") || !strings.Contains(mixed, "globals (addGlobal, line 12) [HIGH], loadedTemplates (load, line 40) [INFO]") {
+	if !strings.Contains(mixed, "[PROJECT] ⚠️  Twig\\Environment (resettable)") || !strings.Contains(mixed, "globals (addGlobal, line 12) [HIGH], loadedTemplates (load, line 40)\n") {
 		t.Errorf("mixed reachability must be shown per property:\n%s", mixed)
 	}
 	info.Reachability = "HIGH"

@@ -46,8 +46,8 @@ func TestMarkReachability(t *testing.T) {
 	if rankByMethod["mutate"] != "HIGH" {
 		t.Errorf("expected VendorService::mutate() to be HIGH (reachable via AppController::run -> entryPoint -> mutate), got %q", rankByMethod["mutate"])
 	}
-	if rankByMethod["neverCalled"] != "INFO" {
-		t.Errorf("expected VendorService::neverCalled() to be INFO (no call site), got %q", rankByMethod["neverCalled"])
+	if rankByMethod["neverCalled"] != "" {
+		t.Errorf("expected VendorService::neverCalled() to keep no reachability (no call site), got %q", rankByMethod["neverCalled"])
 	}
 }
 
@@ -89,10 +89,10 @@ func TestMarkReachability_InheritedMethodPromotedToHigh(t *testing.T) {
 		// (InheritedGrandchildService -> InheritedChildService -> InheritedBaseService).
 		{"Vendor\\Lib\\InheritedBaseService::mutate", "HIGH"},
 		// Never invoked anywhere, directly or through a subclass.
-		{"Vendor\\Lib\\InheritedBaseService::neverCalled", "INFO"},
+		{"Vendor\\Lib\\InheritedBaseService::neverCalled", ""},
 		// Overridden: only the child's own mutate() is called, so the parent's
 		// declaration must NOT inherit that reachability.
-		{"Vendor\\Lib\\OverriddenBaseService::mutate", "INFO"},
+		{"Vendor\\Lib\\OverriddenBaseService::mutate", ""},
 		{"Vendor\\Lib\\OverridingChildService::mutate", "HIGH"},
 		{"Vendor\\Lib\\GeneratorBaseService::getOutputFromHtml", "HIGH"},
 		{"Vendor\\Lib\\GeneratorBaseService::createTemporaryFile", "HIGH"},
@@ -116,14 +116,14 @@ func TestMarkReachability_InterfaceCallPromotedToHigh(t *testing.T) {
 		{
 			name:    "without interface aliases concrete method is unreachable",
 			aliases: nil,
-			want:    map[string]string{"add": "INFO", "neverCalled": "INFO"},
+			want:    map[string]string{"add": "", "neverCalled": ""},
 		},
 		{
 			name: "with interface aliases call resolves to concrete class",
 			aliases: analyzer.AliasesMap{
 				"Vendor\\Lib\\CalculatorInterface": "Vendor\\Lib\\Calculator",
 			},
-			want: map[string]string{"add": "HIGH", "neverCalled": "INFO"},
+			want: map[string]string{"add": "HIGH", "neverCalled": ""},
 		},
 	}
 

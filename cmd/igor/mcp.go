@@ -322,7 +322,8 @@ type mcpFinding struct {
 	Method       string `json:"method,omitempty"`
 	Code         string `json:"code,omitempty"`
 	Remediation  string `json:"remediation,omitempty"`
-	Reachability string `json:"reachability,omitempty" jsonschema:"HIGH when application code calls it, INFO otherwise"`
+	Reachability string `json:"reachability,omitempty" jsonschema:"HIGH when reachable from a request entry point (from application code without a framework map); empty otherwise, which does not mean dead code"`
+	ReachedFrom  string `json:"reached_from,omitempty" jsonschema:"the entry point a HIGH finding was reached from, with its event or tag"`
 	OutOfRequest string `json:"out_of_request,omitempty" jsonschema:"why this code never runs during a request (console, profiler, kernel boot...)"`
 }
 
@@ -338,6 +339,7 @@ func (s *mcpServer) toFinding(file string, f symbol.Finding) mcpFinding {
 		Code:         strings.TrimSpace(f.Code),
 		Remediation:  f.Remediation,
 		Reachability: f.Reachability,
+		ReachedFrom:  f.ReachedFrom,
 		OutOfRequest: f.OutOfRequest,
 	}
 }

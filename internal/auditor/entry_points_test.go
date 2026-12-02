@@ -1,0 +1,185 @@
+package auditor
+
+import (
+	"encoding/json"
+	"path/filepath"
+	"reflect"
+	"testing"
+
+	"github.com/igor-php/igor-php/internal/config"
+	"github.com/igor-php/igor-php/pkg/symbol"
+)
+
+// entryPointContainer is an agent map with the request entry points of the reachability fixtures
+// and a console command, in the format IgorDiscoveryPass exports.
+const entryPointContainer = `{"definitions": {
+	"router": {"class": "Vendor\\Routing\\Router", "shared": true, "tags": []},
+	"router.request_context": {"class": "Vendor\\Routing\\RequestContext", "shared": true, "tags": []},
+	"locale_listener": {"class": "Vendor\\Routing\\LocaleListener", "shared": true, "tags": [
+		{"name": "kernel.event_subscriber", "parameters": {"events": {"kernel.request": ["onKernelRequest"], "kernel.finish_request": ["onKernelFinishRequest"]}}}]},
+	"tracker": {"class": "Vendor\\Routing\\Tracker", "shared": true, "tags": []},
+	"App\\Controller\\PageController": {"class": "App\\Controller\\PageController", "shared": true, "tags": [
+		{"name": "controller.service_arguments"}]},
+	"App\\Command\\ConfigureRouterCommand": {"class": "App\\Command\\ConfigureRouterCommand", "shared": true, "tags": [
+		{"name": "console.command"}]}
+}, "aliases": {"Vendor\\Routing\\RequestContextAwareInterface": "router"}}`
+
+func loadEntryPointContainer(t *testing.T, raw string) *SymfonyBridge {
+	t.Helper()
+	var container symbol.SymfonyContainer
+	if err := json.Unmarshal([]byte(raw), &container); err != nil {
+		t.Fatal(err)
+	}
+	return &SymfonyBridge{Framework: FrameworkSymfony, Container: &container, ClassToFile: map[string]string{}}
+}
+
+// auditEntryPointFixtures audits the entry point fixtures with the given bridge (nil: no framework)
+// and returns the reachability and entry point of each finding, by Class::method.
+func auditEntryPointFixtures(t *testing.T, bridge *SymfonyBridge) map[string][2]string {
+	t.Helper()
+	aud := NewAuditor(config.Config{})
+	vendor := filepath.Join("..", "..", "test", "fixtures", "reachability_entry_vendor.php")
+	if bridge != nil {
+		// The return types of the router are read from its file, as Symfony's are from vendor/
+		for _, class := range []string{"Router", "RequestContextAwareInterface", "RequestContext", "LocaleListener", "Tracker"} {
+			bridge.ClassToFile[`Vendor\Routing\`+class] = vendor
+		}
+		aud.UseFramework(bridge)
+	}
+	var results []symbol.AuditStatus
+	for _, name := range []string{"reachability_entry_app.php", "reachability_entry_vendor.php"} {
+		path := filepath.Join("..", "..", "test", "fixtures", name)
+		findings, err := aud.Audit(path, nil)
+		if err != nil {
+			t.Fatalf("audit %s: %v", name, err)
+		}
+		results = append(results, symbol.AuditStatus{FilePath: path, Findings: findings})
+	}
+	aud.recordProjectClass(`App\Controller\PageController`)
+	aud.recordProjectClass(`App\Command\ConfigureRouterCommand`)
+	aud.MarkReachability(results)
+
+	got := make(map[string][2]string)
+	for _, res := range results {
+		for _, f := range res.Findings {
+			got[f.ContextClass+"::"+f.ContextMethod] = [2]string{f.Reachability, f.ReachedFrom}
+		}
+	}
+	return got
+}
+
+// RequestContext::setParameter() is the regression witness of #110: called by a kernel.request
+// listener, it leaks to the next request (symfony/symfony#66924), while setBaseUrl() is only called
+// at boot. Walking from the request entry points tells them apart; walking from any application
+// code cannot.
+func TestMarkReachability_FromRequestEntryPoints(t *testing.T) {
+	got := auditEntryPointFixtures(t, loadEntryPointContainer(t, entryPointContainer))
+
+	want := map[string][2]string{
+		`Vendor\Routing\RequestContext::setParameter`: {"HIGH", `Vendor\Routing\LocaleListener::onKernelRequest (kernel.request)`},
+		`Vendor\Routing\Tracker::track`:               {"HIGH", `App\Controller\PageController::show (controller)`},
+		// Only a console command calls it: no request entry point reaches it, and it is not ranked down
+		`Vendor\Routing\RequestContext::setBaseUrl`: {"", ""},
+	}
+	for key, w := range want {
+		g, found := got[key]
+		if !found {
+			t.Errorf("no finding on %s (findings: %v)", key, got)
+			continue
+		}
+		if g != w {
+			t.Errorf("%s: got reachability %q from %q, want %q from %q", key, g[0], g[1], w[0], w[1])
+		}
+	}
+}
+
+// Without a framework map, the walk keeps starting from application code: the console command
+// promotes setBaseUrl(), and nothing is ranked INFO.
+func TestMarkReachability_WithoutEntryPointsStartsFromApplicationCode(t *testing.T) {
+	got := auditEntryPointFixtures(t, nil)
+
+	if g := got[`Vendor\Routing\RequestContext::setBaseUrl`]; g != [2]string{"HIGH", ""} {
+		t.Errorf("setBaseUrl: got %v, want HIGH from application code", g)
+	}
+	if g := got[`Vendor\Routing\Tracker::track`]; g != [2]string{"HIGH", ""} {
+		t.Errorf("track: got %v, want HIGH from application code", g)
+	}
+	for key, g := range got {
+		if g[0] != "" && g[0] != "HIGH" {
+			t.Errorf("%s: reachability must only promote, got %q", key, g[0])
+		}
+	}
+}
+
+// Reachability never ranks a finding down: a finding the walk does not reach keeps its severity
+// and gets no reachability, whatever it had.
+func TestMarkReachability_PromoteOnly(t *testing.T) {
+	aud := NewAuditor(config.Config{})
+	aud.UseFramework(loadEntryPointContainer(t, entryPointContainer))
+	results := []symbol.AuditStatus{{Findings: []symbol.Finding{
+		{ContextClass: `Vendor\Unreached`, ContextMethod: "boot", Severity: "ERROR"},
+		{ContextClass: `Vendor\Unreached`, ContextMethod: "warm", Severity: "WARNING"},
+	}}}
+	aud.MarkReachability(results)
+	for _, f := range results[0].Findings {
+		if f.Reachability != "" || f.ReachedFrom != "" {
+			t.Errorf("%s: an unreached finding must keep no reachability, got %q from %q", f.ContextMethod, f.Reachability, f.ReachedFrom)
+		}
+	}
+	if results[0].Findings[0].Severity != "ERROR" || results[0].Findings[1].Severity != "WARNING" {
+		t.Errorf("severities must not change: %+v", results[0].Findings)
+	}
+}
+
+func TestRequestEntryPoints(t *testing.T) {
+	const raw = `{"definitions": {
+		"listener": {"class": "\\App\\Listener", "tags": [
+			{"name": "kernel.event_listener", "parameters": {"event": "kernel.request", "method": "onRequest"}},
+			{"name": "kernel.event_listener", "parameters": {"event": "kernel.response"}},
+			{"name": "kernel.event_listener", "parameters": {"event": "console.command", "method": "onCommand"}},
+			{"name": "kernel.event_listener", "parameters": {"event": "Symfony\\Component\\Console\\Event\\ConsoleErrorEvent", "method": "onError"}}]},
+		"subscriber": {"class": "App\\Subscriber", "tags": [
+			{"name": "kernel.event_subscriber", "parameters": {"events": {"kernel.exception": ["onException", "logException"], "console.terminate": ["onTerminate"]}}}]},
+		"old_subscriber": {"class": "App\\OldSubscriber", "tags": [{"name": "kernel.event_subscriber"}]},
+		"old_listener": {"class": "App\\OldListener", "tags": [{"name": "kernel.event_listener"}]},
+		"handler": {"class": "App\\Handler", "tags": [{"name": "messenger.message_handler"}]},
+		"named_handler": {"class": "App\\NamedHandler", "tags": [{"name": "messenger.message_handler", "parameters": {"method": "handle"}}]},
+		"debug_container_controller": {"class": "App\\Controller", "tags": {"controller.service_arguments": [{}]}},
+		"excluded": {"class": "App\\Excluded", "tags": [{"name": "controller.service_arguments"}, {"name": "container.excluded"}]},
+		"command": {"class": "App\\Command", "tags": [{"name": "console.command"}]}
+	}}`
+	aud := NewAuditor(config.Config{})
+	aud.Symfony = loadEntryPointContainer(t, raw)
+
+	want := []EntryPoint{
+		{Class: `App\Controller`, Via: "controller"},
+		{Class: `App\Handler`, Methods: []string{"__invoke"}, Via: "messenger.message_handler"},
+		{Class: `App\Listener`, Methods: []string{"onRequest"}, Via: "kernel.request"},
+		{Class: `App\Listener`, Methods: []string{"__invoke", "onKernelResponse"}, Via: "kernel.response"},
+		{Class: `App\NamedHandler`, Methods: []string{"handle"}, Via: "messenger.message_handler"},
+		{Class: `App\OldListener`, Via: "kernel.event_listener"},
+		{Class: `App\OldSubscriber`, Via: "kernel.event_subscriber"},
+		{Class: `App\Subscriber`, Methods: []string{"onException", "logException"}, Via: "kernel.exception"},
+	}
+	if got := aud.requestEntryPoints(); !reflect.DeepEqual(got, want) {
+		t.Errorf("entry points:\n got %+v\nwant %+v", got, want)
+	}
+
+	// Laravel and plain projects keep the walk from application code
+	aud.Symfony.Framework = FrameworkLaravel
+	if got := aud.requestEntryPoints(); got != nil {
+		t.Errorf("no entry points outside Symfony, got %+v", got)
+	}
+}
+
+func TestDefaultListenerMethod(t *testing.T) {
+	for event, want := range map[string]string{
+		"kernel.request":          "onKernelRequest",
+		"kernel.finish_request":   "onKernelFinishRequest",
+		"security.authentication": "onSecurityAuthentication",
+	} {
+		if got := defaultListenerMethod(event); got != want {
+			t.Errorf("defaultListenerMethod(%q) = %q, want %q", event, got, want)
+		}
+	}
+}

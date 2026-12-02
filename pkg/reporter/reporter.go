@@ -171,6 +171,9 @@ func (r *CLIReporter) printFinding(f symbol.Finding, sourceIndicator string) {
 
 	fmt.Printf("  %s%s %s%s\033[0m\n", sourceIndicator, findingTags(f), severityColor(f), f.Message)
 	fmt.Printf("  \033[90m%d | %s\033[0m\n", f.Line, strings.TrimSpace(f.Code))
+	if f.ReachedFrom != "" {
+		fmt.Printf("  \033[90m↳ reached from %s\033[0m\n", f.ReachedFrom)
+	}
 	if f.Remediation != "" {
 		fmt.Printf("  %s💡 Hint: %s\033[0m\n", "\033[36m", f.Remediation)
 	}
@@ -254,11 +257,9 @@ func severityColor(f symbol.Finding) string {
 // findingTags returns the reachability and out-of-request tags shown before a finding.
 func findingTags(f symbol.Finding) string {
 	tags := ""
-	switch f.Reachability {
-	case "HIGH":
+	// Reachability only promotes: a finding the walk does not reach has no tag, not a lower one
+	if f.Reachability == "HIGH" {
 		tags = " \033[1;31m[HIGH]\033[0m"
-	case "INFO":
-		tags = " \033[90m[INFO]\033[0m"
 	}
 	// Only listed with --show-all: the code never runs during a request
 	if f.OutOfRequest != "" {

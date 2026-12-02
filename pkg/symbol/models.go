@@ -21,10 +21,16 @@ type Finding struct {
 	ContextMethod string   `json:"context_method,omitempty"`
 	// AlsoMethods are the other methods that lead to the finding (an unreset property written in
 	// several methods): the finding is reachable as soon as one of them is called
-	AlsoMethods  []string `json:"also_methods,omitempty"`
-	Reachability string   `json:"reachability,omitempty"`
-	Ignored      bool     `json:"ignored,omitempty"`
-	IgnoreReason string   `json:"ignore_reason,omitempty"`
+	AlsoMethods []string `json:"also_methods,omitempty"`
+	// Reachability is HIGH when the finding is reachable from a request entry point (or, without a
+	// framework map listing them, from application code). It is left empty otherwise: reachability
+	// only ever promotes a finding, it never ranks one down.
+	Reachability string `json:"reachability,omitempty"`
+	// ReachedFrom names the entry point the finding was reached from, with its event or tag,
+	// e.g. App\EventListener\TenantListener::onKernelRequest (kernel.request).
+	ReachedFrom  string `json:"reached_from,omitempty"`
+	Ignored      bool   `json:"ignored,omitempty"`
+	IgnoreReason string `json:"ignore_reason,omitempty"`
 	// OutOfRequest names why the code never runs while the worker serves a request
 	// (console, profiler, kernel boot...): the CLI folds these findings unless --show-all is set.
 	OutOfRequest string `json:"out_of_request,omitempty"`
@@ -155,6 +161,40 @@ func (s *SymfonyService) HasTag(tagName string) bool {
 		}
 	}
 	return false
+}
+
+// TagParameters returns the parameters of each instance of a tag, in the format of the igor agent
+// and of debug:container ([{name, parameters}]). A tag exported without parameters gives one empty
+// map per instance, and a missing tag gives nil.
+func (s *SymfonyService) TagParameters(tagName string) []map[string]any {
+	var instances []map[string]any
+	if slice, ok := s.Tags.([]any); ok {
+		for _, item := range slice {
+			m, ok := item.(map[string]any)
+			if !ok || m["name"] != tagName {
+				continue
+			}
+			params, _ := m["parameters"].(map[string]any)
+			if params == nil {
+				params = map[string]any{}
+			}
+			instances = append(instances, params)
+		}
+	}
+	if m, ok := s.Tags.(map[string]any); ok {
+		if list, exists := m[tagName]; exists {
+			items, _ := list.([]any)
+			for _, item := range items {
+				if params, ok := item.(map[string]any); ok {
+					instances = append(instances, params)
+				}
+			}
+			if len(items) == 0 {
+				instances = append(instances, map[string]any{})
+			}
+		}
+	}
+	return instances
 }
 
 // IsResettable checks if this service is resettable in any supported format.
