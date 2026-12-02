@@ -105,6 +105,8 @@ class Runner
         $original = $this->app->areExceptionsCaught();
         $this->app->setCatchExceptions(false);
         $this->app->setAutoExit(false); // autoExit not restored
+        $id = $this->app->nextId();
+        $this->app->addPending($id); // pending added
         try {
             $this->app->doRun();
         } finally {
@@ -115,6 +117,7 @@ class Runner
             putenv('SHELL_VERBOSITY='.$prev[1]);
             $_SERVER['APP_DEBUG'] = '0'; // not a saved value
             $this->app->setCatchExceptions($original);
+            $this->app->removePending($id); // pending removed, not a restore
         }
     }
 }
@@ -123,6 +126,8 @@ class Runner
 	want := map[string][]string{
 		"hits not restored":                     {"StateMutation"},
 		"pending decremented without increment": {"StateMutation"},
+		"pending added":                         {"DetectSingletonMutation"},
+		"pending removed, not a restore":        {"DetectSingletonMutation"},
 		"autoExit not restored":                 {"DetectSingletonMutation"},
 		"not a saved value":                     {"SuperglobalsUsage"},
 		"unset of a superglobal not restored":   {"SuperglobalsUsage"},

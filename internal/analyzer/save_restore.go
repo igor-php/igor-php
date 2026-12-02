@@ -22,11 +22,17 @@ type saveRestore struct {
 	restored map[string]bool
 	// restoredGlobals are the superglobal entries ($_ENV['X']) a finally block writes a saved value back to
 	restoredGlobals map[string]bool
+	// readFrom maps each saved local read from a dependency ($orig = $this->app->areExceptionsCaught())
+	// to that dependency ($this->app)
+	readFrom map[string]string
+	// calls are the dependency calls ($this->app->setCatchExceptions) made outside the finally blocks
+	calls map[string]bool
 }
 
 // scanSaveRestore finds the values a method saves and restores in its finally blocks.
 func (v *PHPVisitor) scanSaveRestore(method *sitter.Node) saveRestore {
-	sr := saveRestore{method: method, saved: make(map[string]bool), restored: make(map[string]bool), restoredGlobals: make(map[string]bool)}
+	sr := saveRestore{method: method, saved: make(map[string]bool), restored: make(map[string]bool), restoredGlobals: make(map[string]bool),
+		readFrom: make(map[string]string), calls: make(map[string]bool)}
 	body := method.ChildByFieldName("body")
 	if body == nil {
 		return sr
@@ -41,6 +47,19 @@ func (v *PHPVisitor) scanSaveRestore(method *sitter.Node) saveRestore {
 		left, right := n.ChildByFieldName("left"), n.ChildByFieldName("right")
 		if left != nil && right != nil && left.Kind() == "variable_name" && v.readsPreviousValue(right) {
 			candidates[v.getContent(left)] = true
+			if right.Kind() == "member_call_expression" {
+				if obj := right.ChildByFieldName("object"); obj != nil {
+					sr.readFrom[v.getContent(left)] = v.getContent(obj)
+				}
+			}
+		}
+	})
+	walkSameScope(body, func(n *sitter.Node) {
+		if n.Kind() != "member_call_expression" || enclosingFinally(n, method) != nil {
+			return
+		}
+		if obj, name := n.ChildByFieldName("object"), n.ChildByFieldName("name"); obj != nil && name != nil {
+			sr.calls[v.getContent(obj)+"->"+v.getContent(name)] = true
 		}
 	})
 	if len(candidates) == 0 {
@@ -75,10 +94,18 @@ func (v *PHPVisitor) scanRestore(w *sitter.Node, candidates map[string]bool, sr 
 		if obj == nil || name == nil || !strings.HasPrefix(v.getContent(obj), "$this->") {
 			return
 		}
-		v.markSaved(w.ChildByFieldName("arguments"), candidates, sr.saved)
-		if v.mentionsAny(w.ChildByFieldName("arguments"), sr.saved) {
-			sr.restored[v.getContent(obj)+"->"+v.getContent(name)] = true
+		// The setter called before, called again with the value read from the same dependency:
+		// $this->state->removePending($id) only cleans up, it restores nothing
+		key := v.getContent(obj) + "->" + v.getContent(name)
+		if !sr.calls[key] {
+			return
 		}
+		walkSameScope(w.ChildByFieldName("arguments"), func(c *sitter.Node) {
+			if c.Kind() == "variable_name" && candidates[v.getContent(c)] && sr.readFrom[v.getContent(c)] == v.getContent(obj) {
+				sr.saved[v.getContent(c)] = true
+				sr.restored[key] = true
+			}
+		})
 	}
 }
 

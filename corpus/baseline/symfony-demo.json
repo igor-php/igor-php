@@ -7,6 +7,6 @@
         "IncompleteReset WARNING": 7,
         "MagicMethodDestruct ERROR": 1,
         "ProcessStateMutation WARNING": 3,
-        "StateMutation ERROR": 21
+        "StateMutation ERROR": 17
     }
 }
