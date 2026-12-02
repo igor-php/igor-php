@@ -30,6 +30,8 @@ type saveRestore struct {
 	// readFrom maps each local read from a dependency ($orig = $this->app->areExceptionsCaught())
 	// to those reads, in source order: a local can be saved again later in the method
 	readFrom map[string][]depRead
+	// assigns are where each write to a local ends, in source order: a restore must still hold the saved value
+	assigns map[string][]uint
 	// calls are the dependency calls ($this->app->setCatchExceptions) made outside the finally blocks
 	calls map[string]bool
 }
@@ -57,11 +59,14 @@ type depRestore struct {
 // scanSaveRestore finds the values a method saves and restores in its finally blocks.
 func (v *PHPVisitor) scanSaveRestore(method *sitter.Node) saveRestore {
 	sr := saveRestore{method: method, saved: make(map[string]bool), restoredGlobals: make(map[string]bool),
-		restoringWrites: make(map[uint]bool), sources: make(map[string]map[string]bool), readFrom: make(map[string][]depRead), calls: make(map[string]bool)}
+		restoringWrites: make(map[uint]bool), sources: make(map[string]map[string]bool), readFrom: make(map[string][]depRead), calls: make(map[string]bool),
+		assigns: make(map[string][]uint)}
 	body := method.ChildByFieldName("body")
 	if body == nil {
 		return sr
 	}
+
+	v.recordAssigns(body, sr.assigns)
 
 	// 1. The locals assigned a previous value
 	candidates := make(map[string]bool)
@@ -130,7 +135,8 @@ func (v *PHPVisitor) scanRestore(w, fin *sitter.Node, candidates map[string]bool
 func (v *PHPVisitor) markRestored(n *sitter.Node, entry string, candidates map[string]bool, sr *saveRestore) bool {
 	found := false
 	walkSameScope(n, func(c *sitter.Node) {
-		if local := v.getContent(c); c.Kind() == "variable_name" && candidates[local] && entry != "" && sr.sources[local][entry] {
+		// A local written once: the value read is still the one written back
+		if local := v.getContent(c); c.Kind() == "variable_name" && candidates[local] && entry != "" && sr.sources[local][entry] && len(sr.assigns[local]) == 1 {
 			sr.saved[local] = true
 			found = true
 		}
@@ -154,7 +160,7 @@ func (v *PHPVisitor) scanDependencyRestore(w, fin *sitter.Node, candidates map[s
 	args := v.callArgs(w)
 	for i, arg := range args {
 		read, ok := lastReadBefore(sr.readFrom[arg], w.StartByte())
-		if !candidates[arg] || !ok || read.object != v.getContent(obj) || !sameArgs(read.args, without(args, i)) {
+		if !candidates[arg] || !ok || lastWriteBefore(sr.assigns[arg], w.StartByte()) != read.end || read.object != v.getContent(obj) || !sameArgs(read.args, without(args, i)) {
 			continue
 		}
 		pattern := append([]string(nil), args...)
@@ -163,6 +169,33 @@ func (v *PHPVisitor) scanDependencyRestore(w, fin *sitter.Node, candidates map[s
 		sr.restores = append(sr.restores, depRestore{key: key, pattern: pattern, from: read.end, to: fin.StartByte(), at: w.StartByte()})
 		return
 	}
+}
+
+// recordAssigns records where each write to a local ends: $x = ..., $x .= ..., $x++.
+func (v *PHPVisitor) recordAssigns(body *sitter.Node, assigns map[string][]uint) {
+	walkSameScope(body, func(n *sitter.Node) {
+		var target *sitter.Node
+		switch n.Kind() {
+		case "assignment_expression", "augmented_assignment_expression", "reference_assignment_expression":
+			target = n.ChildByFieldName("left")
+		case "update_expression":
+			target = n.NamedChild(0)
+		}
+		if target != nil && target.Kind() == "variable_name" {
+			assigns[v.getContent(target)] = append(assigns[v.getContent(target)], n.EndByte())
+		}
+	})
+}
+
+// lastWriteBefore returns where the last of the writes that end before at ends, 0 if none.
+func lastWriteBefore(writes []uint, at uint) uint {
+	last := uint(0)
+	for _, end := range writes {
+		if end <= at {
+			last = end
+		}
+	}
+	return last
 }
 
 // lastReadBefore returns the last of the reads that ends before at: the save a restore puts back.

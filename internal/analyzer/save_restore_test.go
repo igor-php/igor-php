@@ -248,6 +248,18 @@ class Settings
         }
     }
 
+    public function overwrittenSave(): void
+    {
+        $old = $this->translator->getLocale();
+        $this->translator->setLocale('de'); // locale changed, saved value overwritten
+        $old = 'fr';
+        try {
+            $this->work();
+        } finally {
+            $this->translator->setLocale($old); // locale left to fr
+        }
+    }
+
     public function savedTwice(): void
     {
         $old = $this->translator->getLocale();
@@ -273,21 +285,23 @@ class Settings
 `)
 
 	want := map[string][]string{
-		"depth key incremented":           {"StateMutation"},
-		"another depth key decremented":   {"StateMutation"},
-		"level decremented":               {"StateMutation"},
-		"level decremented again":         {"StateMutation"},
-		"calls incremented":               {"StateMutation"},
-		"calls incremented again":         {"StateMutation"},
-		"calls decremented once":          {"StateMutation"},
-		"locale changed":                  {"DetectSingletonMutation"},
-		"locale set to the timezone":      {"DetectSingletonMutation"},
-		"locale set for good":             {"DetectSingletonMutation"},
-		"SOURCE read":                     {"SuperglobalsUsage"},
-		"TARGET written":                  {"SuperglobalsUsage"},
-		"TARGET put":                      {"ProcessStateMutation"},
-		"timezone changed":                {"ProcessStateMutation"},
-		"X overwritten after its restore": {"SuperglobalsUsage"},
+		"depth key incremented":                   {"StateMutation"},
+		"another depth key decremented":           {"StateMutation"},
+		"level decremented":                       {"StateMutation"},
+		"level decremented again":                 {"StateMutation"},
+		"calls incremented":                       {"StateMutation"},
+		"calls incremented again":                 {"StateMutation"},
+		"calls decremented once":                  {"StateMutation"},
+		"locale changed":                          {"DetectSingletonMutation"},
+		"locale set to the timezone":              {"DetectSingletonMutation"},
+		"locale set for good":                     {"DetectSingletonMutation"},
+		"SOURCE read":                             {"SuperglobalsUsage"},
+		"TARGET written":                          {"SuperglobalsUsage"},
+		"TARGET put":                              {"ProcessStateMutation"},
+		"timezone changed":                        {"ProcessStateMutation"},
+		"X overwritten after its restore":         {"SuperglobalsUsage"},
+		"locale changed, saved value overwritten": {"DetectSingletonMutation"},
+		"locale left to fr":                       {"DetectSingletonMutation"},
 	}
 	for marker, rules := range want {
 		if strings.Join(got[marker], ",") != strings.Join(rules, ",") {
