@@ -38,7 +38,7 @@ func main() {
 		if len(staleEntries) > 0 {
 			fmt.Fprintf(os.Stderr, "❌ Baseline check failed: %d stale entries detected in baseline (%s):\n", len(staleEntries), cfg.BaselinePath)
 			for _, entry := range staleEntries {
-				fmt.Fprintf(os.Stderr, "  - %s: %s\n", entry.FilePath, entry.Message)
+				fmt.Fprintf(os.Stderr, "  - %s: %s\n", entry.Location(), entry.Message)
 			}
 			os.Exit(1)
 		}

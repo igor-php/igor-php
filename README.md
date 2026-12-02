@@ -415,6 +415,7 @@ This generates an `igor-baseline.json` file (or writes to the file path specifie
     "src/Service/MyService.php": [
       {
         "message": "Mutation of state 'static::$cache' in MyService::cache()",
+        "line": 42,
         "reason": "TODO: Explain why this state mutation is a false positive or safe"
       }
     ]
@@ -422,12 +423,14 @@ This generates an `igor-baseline.json` file (or writes to the file path specifie
 }
 ```
 
+The `line` field tells you where the finding was when the baseline was written. Igor matches an entry by its `message` only, so an entry stays valid when the code above it moves, and a baseline without `line` keeps working.
+
 #### 2. Checking baseline freshness (CI integration)
 Over time, files get refactored, fixed, or deleted. To ensure your baseline doesn't become a graveyard of obsolete rules, run the check command:
 ```bash
 vendor/bin/igor-php --check-baseline .
 ```
-- If any baseline entries are **no longer detected** in the scanned files, Igor will report them as stale and exit with **code 1**.
+- If any baseline entries are **no longer detected** in the scanned files, Igor will report them as stale and exit with **code 1**. Each one is listed as `file:line: message`, with the line the baseline recorded (entries written before the `line` field existed show the file only).
 - If the baseline is clean and perfectly up-to-date, it exits with **code 0**.
 
 #### 3. Automatically pruning stale baseline entries

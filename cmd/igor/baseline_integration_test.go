@@ -59,6 +59,7 @@ class LeakyService {
 	var parsedBaseline struct {
 		Files map[string][]struct {
 			Message string `json:"message"`
+			Line    int    `json:"line"`
 			Reason  string `json:"reason"`
 		} `json:"files"`
 	}
@@ -76,6 +77,9 @@ class LeakyService {
 	expectedReason := "TODO: Explain why this state mutation is a false positive or safe"
 	if entries[0].Reason != expectedReason {
 		t.Errorf("Expected pre-filled reason %q, got %q", expectedReason, entries[0].Reason)
+	}
+	if entries[0].Line <= 0 {
+		t.Errorf("Expected the line of the finding in the baseline, got %d", entries[0].Line)
 	}
 
 	// Run --check-baseline (should pass because the leak is still present in the file)
@@ -116,6 +120,7 @@ class LeakyService {
 			"LeakyService.php": [
 				{
 					"message": "Mutation of state 'static::$data' in LeakyService::add()",
+					"line": 7,
 					"reason": "TODO"
 				}
 			]
@@ -139,6 +144,9 @@ class LeakyService {
 	}
 	if !strings.Contains(outCheckFailStr, "stale entries detected") {
 		t.Errorf("Expected stale entry mention, got: %s", outCheckFailStr)
+	}
+	if !strings.Contains(outCheckFailStr, "LeakyService.php:7: ") {
+		t.Errorf("Expected the line of the stale entry, got: %s", outCheckFailStr)
 	}
 
 	// Run --prune-baseline (should prune the stale entry and save the baseline)
