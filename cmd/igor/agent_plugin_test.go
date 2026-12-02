@@ -133,6 +133,8 @@ func TestAgentPluginCoversEveryRule(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// A Windows checkout ends lines with \r\n, and the catalog regexp anchors on the end of the line.
+	catalogDoc = []byte(strings.ReplaceAll(string(catalogDoc), "\r\n", "\n"))
 	rules, err := os.ReadFile(filepath.Join(pluginDir, "skills/frankenphp-worker-audit/references/rules.md"))
 	if err != nil {
 		t.Fatal(err)
