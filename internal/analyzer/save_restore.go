@@ -22,12 +22,14 @@ type saveRestore struct {
 	restores []depRestore
 	// restoredGlobals are the superglobal entries ($_ENV['X']) a finally block writes a saved value back to
 	restoredGlobals map[string]bool
+	// restoringWrites are where those writes start: another write to the same entry is not a restore
+	restoringWrites map[uint]bool
 	// sources maps each local read from superglobals or getenv() to the entries it read ('X' for
 	// $_SERVER['X'] and getenv('X')): a restore must write back to one of them
 	sources map[string]map[string]bool
 	// readFrom maps each local read from a dependency ($orig = $this->app->areExceptionsCaught())
-	// to that read
-	readFrom map[string]depRead
+	// to those reads, in source order: a local can be saved again later in the method
+	readFrom map[string][]depRead
 	// calls are the dependency calls ($this->app->setCatchExceptions) made outside the finally blocks
 	calls map[string]bool
 }
@@ -55,7 +57,7 @@ type depRestore struct {
 // scanSaveRestore finds the values a method saves and restores in its finally blocks.
 func (v *PHPVisitor) scanSaveRestore(method *sitter.Node) saveRestore {
 	sr := saveRestore{method: method, saved: make(map[string]bool), restoredGlobals: make(map[string]bool),
-		sources: make(map[string]map[string]bool), readFrom: make(map[string]depRead), calls: make(map[string]bool)}
+		restoringWrites: make(map[uint]bool), sources: make(map[string]map[string]bool), readFrom: make(map[string][]depRead), calls: make(map[string]bool)}
 	body := method.ChildByFieldName("body")
 	if body == nil {
 		return sr
@@ -73,7 +75,7 @@ func (v *PHPVisitor) scanSaveRestore(method *sitter.Node) saveRestore {
 			candidates[local] = true
 			if right.Kind() == "member_call_expression" {
 				if obj := right.ChildByFieldName("object"); obj != nil {
-					sr.readFrom[local] = depRead{object: v.getContent(obj), args: v.callArgs(right), end: n.EndByte()}
+					sr.readFrom[local] = append(sr.readFrom[local], depRead{object: v.getContent(obj), args: v.callArgs(right), end: n.EndByte()})
 				}
 			}
 			v.recordSources(right, local, sr.sources)
@@ -112,6 +114,7 @@ func (v *PHPVisitor) scanRestore(w, fin *sitter.Node, candidates map[string]bool
 		}
 		if v.markRestored(w.ChildByFieldName("right"), v.envEntry(left), candidates, sr) {
 			sr.restoredGlobals[v.getContent(left)] = true
+			sr.restoringWrites[w.StartByte()] = true
 		}
 	case "function_call_expression":
 		if v.isPutenv(w) {
@@ -150,7 +153,7 @@ func (v *PHPVisitor) scanDependencyRestore(w, fin *sitter.Node, candidates map[s
 	}
 	args := v.callArgs(w)
 	for i, arg := range args {
-		read, ok := sr.readFrom[arg]
+		read, ok := lastReadBefore(sr.readFrom[arg], w.StartByte())
 		if !candidates[arg] || !ok || read.object != v.getContent(obj) || !sameArgs(read.args, without(args, i)) {
 			continue
 		}
@@ -160,6 +163,16 @@ func (v *PHPVisitor) scanDependencyRestore(w, fin *sitter.Node, candidates map[s
 		sr.restores = append(sr.restores, depRestore{key: key, pattern: pattern, from: read.end, to: fin.StartByte(), at: w.StartByte()})
 		return
 	}
+}
+
+// lastReadBefore returns the last of the reads that ends before at: the save a restore puts back.
+func lastReadBefore(reads []depRead, at uint) (depRead, bool) {
+	for i := len(reads) - 1; i >= 0; i-- {
+		if reads[i].end <= at {
+			return reads[i], true
+		}
+	}
+	return depRead{}, false
 }
 
 // callArgs returns the arguments of a call as written, without spaces.
@@ -317,7 +330,7 @@ func (v *PHPVisitor) savesOrRestores(n *sitter.Node) bool {
 				return true
 			}
 			// $_ENV['X'] = $prev[0] in a finally, $prev read from X: the restore
-			return v.isSuperglobalAccess(left) && enclosingFinally(p, sr.method) != nil && sr.restoredGlobals[v.getContent(left)]
+			return v.isSuperglobalAccess(left) && enclosingFinally(p, sr.method) != nil && sr.restoringWrites[p.StartByte()]
 		case "unset_statement":
 			// unset($_ENV['X']) in a finally restoring $_ENV['X']: the entry did not exist before
 			return enclosingFinally(p, sr.method) != nil && sr.restoredGlobals[v.getContent(outermostSubscript(n))]
