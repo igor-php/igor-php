@@ -81,7 +81,7 @@ Hints use Laravel wording when Igor detects a Laravel application (`abort()`, `s
 
 ### 🤖 With Claude Code or another agent
 
-The lab is also a good playground for the [Claude Code plugin](../../plugins/igor/README.md) and the [MCP server](../../README.md#-mcp-server). With the plugin installed, open the lab in Claude Code and ask *"audit this project for FrankenPHP worker mode"*: Claude sees `artisan` and `laravel/octane`, runs the audit, and proposes the Laravel fixes (`scoped()`, a `reset()` called from an Octane listener, resolving the request at call time).
+The lab is also a good playground for the [Claude Code plugin](../../plugins/igor/README.md) and the [MCP server](../../docs/mcp.md). With the plugin installed, open the lab in Claude Code and ask *"audit this project for FrankenPHP worker mode"*: Claude sees `artisan` and `laravel/octane`, runs the audit, and proposes the Laravel fixes (`scoped()`, a `reset()` called from an Octane listener, resolving the request at call time).
 
 Any MCP client can drive the same audit:
 

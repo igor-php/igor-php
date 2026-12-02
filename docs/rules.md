@@ -1,0 +1,229 @@
+# 🔍 What Igor Tracks
+
+During its static analysis of shared/singleton services, Igor recursively scans the AST to detect and flag several dangerous patterns that can lead to memory leaks or state pollution across requests:
+| Rule | Identifier | Impact |
+| :--- | :--- | :--- |
+| [Dependency Mutation](#dependency-mutation-detectsingletonmutation) | `DetectSingletonMutation` | 🔴 Critical |
+| [Closure State Leak](#closure-state-leak-detectclosurestateleak) | `DetectClosureStateLeak` | 🔴 Critical, 🟡 Warning when unread |
+| [State Mutation](#state-mutation-statemutation) | `StateMutation` | 🔴 Critical |
+| [Stale Request Dependency](#stale-request-dependency-staledependency) | `StaleDependency` | 🔴 Critical |
+| [Reset Interface](#reset-interface-incompletereset) | `IncompleteReset` | 🟡 Warning |
+| [Missing Reset Tag](#missing-reset-tag-missingresettag) | `MissingResetTag` | 🔴 Critical |
+| [Unsafe State Restore](#unsafe-state-restore-unsafestaterestore) | `UnsafeStateRestore` | 🔴 Critical |
+| [Doctrine Flush State](#doctrine-flush-state-doctrineflushstate) | `DoctrineFlushState` | 🔴 Critical |
+| [Process State Mutation](#process-state-mutation-processstatemutation) | `ProcessStateMutation` | 🟡 Warning |
+| [Local Static Variable](#local-static-variable-localstaticvariable) | `LocalStaticVariable` | 🔴 Critical |
+| [PHP Superglobals](#php-superglobals-superglobalsusage) | `SuperglobalsUsage` | 🟡 Warning |
+| [Process Termination](#process-termination-executionterminator) | `ExecutionTerminator` | 🔴 Critical |
+| [Shared Service Lifecycle](#shared-service-lifecycle-magicmethoddestruct) | `MagicMethodDestruct` | 🔴 Critical |
+
+Igor also recognizes [patterns that are safe](#patterns-igor-knows-are-safe) and does not report them.
+
+## Rules
+
+### Dependency Mutation (`DetectSingletonMutation`)
+
+**Impact:** 🔴 Critical
+
+Calling mutation methods (starting with `set`, `add`, `push`, `register`, `append`, `disable`, `enable`, `clear`, `remove`) on injected properties, chained method calls, or local references of shared services (with smart alias tracking).
+
+When the injected property is typed with a concrete class that igor audits, igor reads the called method and drops the finding if it changes neither the dependency's state nor global state (a `setRating()` that only writes to the database).
+
+Calls it makes on objects of a safe namespace, through a property (`$this->connection->insert()`) or a getter (`$this->getEntityManager()->persist()`), do not count, as they do not at the first level.
+
+Interfaces, abstract classes, trait methods and classes igor does not audit keep the name-based finding.
+
+```php
+$this->googleTagManager->addPush($data);
+$entityManager->getFilters()->disable('softdeleteable');
+```
+
+### Closure State Leak (`DetectClosureStateLeak`)
+
+**Impact:** 🔴 Critical, 🟡 Warning when unread
+
+Passing anonymous functions that capture local variables (`use ($var)`) to shared service dependencies.
+
+Igor reads the called method, in `vendor/` and safe namespaces too, resolving an interface to the service behind it through the container map: a method that stores the closure keeps the error, a method that only calls it (`wrapInTransaction()`, a `runNow()` of yours) drops the finding.
+
+A closure given to a constructor in the arguments (`$this->mapper->map(..., new ArrayModifier($source, [$closure]))`) is judged in that constructor first: one that only calls it drops the finding, one that stores it in the new object leaves the decision to what the call does with the object.
+
+When the method cannot be read (interface without a container map, abstract class, untyped property, named argument), a name that registers a callback (`add*`, `register*`, `on*`, `listen*`, `subscribe*`…) keeps the error and any other becomes a warning.
+
+```php
+$this->dispatcher->addListener('response', function () use ($optin) {});
+```
+
+### State Mutation (`StateMutation`)
+
+**Impact:** 🔴 Critical
+
+Direct assignment or mutation of class properties or static variables at runtime, including writes to another class's static properties (`OtherClass::$prop`, `parent::$prop`) and writes through a destructuring (`[...] =`, `list()`, keyed and nested forms) or a `foreach` key or value target.
+
+```php
+$this->count++;
+self::$cache[] = $val;
+Registry::$items[] = $val;
+[$this->id, $this->name] = $row;
+```
+
+### Stale Request Dependency (`StaleDependency`)
+
+**Impact:** 🔴 Critical
+
+A persistent service keeps, in a typed property or a promoted constructor parameter, an object that belongs to one request: the HTTP `Request` (Laravel or Symfony), or the Laravel container or config repository that Octane clones for every request (without Octane they are shared by every request, and only the `Request` is reported). The service keeps the first request's copy for the whole worker life.
+
+```php
+public function __construct(private Request $request) {}
+```
+
+### Reset Interface (`IncompleteReset`)
+
+**Impact:** 🟡 Warning
+
+Class implements `ResetInterface` but some of its mutated properties are not cleared inside `reset()`.
+
+```php
+public function reset() {
+  // forgot to clear $count
+}
+```
+
+### Missing Reset Tag (`MissingResetTag`)
+
+**Impact:** 🔴 Critical
+
+*(Symfony)* A shared service whose class implements `ResetInterface`, or has a public `reset()` / `clear()` that rewrites properties its other methods mutate, but whose definition is not tagged `kernel.reset` (nor is the decorator that took over its tags): `services_resetter` never calls it. Reported once per class, on top of the mutations. The fix is the tag, with `on_invalid: ignore` so a decorator can replace the service.
+
+```php
+public function clear(): void { $this->logs = []; }
+```
+
+*(service without `kernel.reset`)*
+
+### Unsafe State Restore (`UnsafeStateRestore`)
+
+**Impact:** 🔴 Critical
+
+A method sets a property, does work that can throw, then restores it (the value saved before, a boolean switched back, or `null`) outside `finally`, or in a `catch` that lets `\Error` through (`catch (\Exception)`). An exception leaves the temporary value for every following request. A restoration in `finally` or in `catch (\Throwable)` stays silent.
+
+```php
+$this->running = true;
+try { $this->handle($m); }
+catch (\Exception $e) { $this->running = false; throw $e; }
+```
+
+### Doctrine Flush State (`DoctrineFlushState`)
+
+**Impact:** 🔴 Critical
+
+A Doctrine listener (it declares `postFlush()`) collects objects in `onFlush`, `preFlush`, `prePersist`, `preUpdate` or `preRemove` and only clears them in `postFlush`. Doctrine skips `postFlush` when the commit fails, so the next flush of the worker processes the objects of the failed request. Not reported when the listener is resettable, clears the property at the start of the event, or also clears it elsewhere (`onClear`).
+
+```php
+public function onFlush($args) { $this->pending[] = $entity; }
+public function postFlush() { $this->pending = []; }
+```
+
+### Process State Mutation (`ProcessStateMutation`)
+
+**Impact:** 🟡 Warning
+
+Functions modifying global PHP configuration or runtime behavior that persist across requests.
+
+```php
+date_default_timezone_set('UTC');
+ini_set('memory_limit', '256M');
+```
+
+### Local Static Variable (`LocalStaticVariable`)
+
+**Impact:** 🔴 Critical
+
+Declaring local static variables inside methods, which persist across the PHP process lifecycle.
+
+```php
+static $counter = 0;
+```
+
+### PHP Superglobals (`SuperglobalsUsage`)
+
+**Impact:** 🟡 Warning
+
+Direct access to legacy superglobals instead of injecting or using the framework's Request object. Reading `$_ENV` is not reported, since it holds the process environment rather than request data; writing to it (`$_ENV[...] = ...`, `unset($_ENV[...])`, `$env = &$_ENV`, `foreach ($_ENV as &$v)`, `array_pop($_ENV)` and the other by-reference functions) still is.
+
+```php
+$_GET['id'];
+$_POST['name'];
+```
+
+### Process Termination (`ExecutionTerminator`)
+
+**Impact:** 🔴 Critical
+
+Standard PHP termination statements that crash the persistent worker.
+
+```php
+exit();
+die();
+```
+
+### Shared Service Lifecycle (`MagicMethodDestruct`)
+
+**Impact:** 🔴 Critical
+
+Declaring `__destruct()` magic method on shared/singleton services.
+
+```php
+public function __destruct() { ... }
+```
+
+## Patterns Igor knows are safe
+
+These writes are recognized automatically and never reported.
+
+### Resettable Bypass
+
+Igor automatically resolves Symfony autowire aliases and abstract interface/implementation chains to see if the dependency is marked as resettable, and **ignores mutation warnings** on it.
+
+```php
+$this->translator->setLanguage($lang);
+```
+
+*(if translator is resettable)*
+
+### Finally Cleanup
+
+Igor natively detects when a mutated state is guaranteed to be cleaned up inside a `finally` block (using `array_pop`, `unset`, or direct assignments), and **automatically bypasses the error**.
+
+```php
+try { $this->stack[] = $item; } finally { array_pop($this->stack); }
+```
+
+### Lazy Init & Reset Writes
+
+Two writes that cannot carry state from one request to the next are not reported: a lazy initialization `$this->x ??= new Foo(...)` whose arguments use no method parameter, local variable, function or method call, request, session or token, and an empty value (`null`, `[]`, `0`, `false`, `''`) written to a property in a method named exactly `clear()`, `close()` or `__destruct()`. `$this->locale ??= $request->getLocale()` (the first request wins) and `clearCache()` stay reported.
+
+```php
+return $this->lexer ??= new Lexer();
+public function clear() { $this->instances = []; }
+```
+
+## Notes
+
+
+> 💡 **Philosophy & False Positives**:
+> Igor's primary mission is to shield you as much as possible from dangerous code patterns that can pollute state or leak memory in persistent worker environments.
+>
+> To achieve this, Igor is deliberately strict: **we chose to report as many potential issues as possible** to guide your eyes to where things might go wrong. Consequently, Igor may occasionally raise false positives. It remains your responsibility to analyze Igor's findings and decide if they can be safely ignored (e.g., using `// @igor-ignore` or the `#[WorkerSafe]` attribute).
+>
+> **Pro-Tip**: Enabling the **Symfony Bundle** dramatically reduces false positives. It grants Igor direct visibility into Symfony's compiled container, allowing it to bypass warnings for transient (non-shared) services and automatically ignore mutations on services marked as resettable (tagged with `kernel.reset`).
+>
+> **Smart Alias & Interface Resolution**: Igor is smart enough to traverse Symfony **aliases** and **interface-to-implementation autowire chains**. If your class property is type-hinted with an interface (e.g. `TranslatorInterface`), Igor will automatically resolve the alias chain in the container to find the concrete service definition (even if it uses decorated IDs like `.abstract.instanceof...`) to check if it's resettable, preventing false positive warnings.
+
+> 🧠 **Smart Stack Cleanup (Finally Blocks)**:
+> If your service manages temporary state using a stack or push/pop pattern (like Symfony's `AuthorizationChecker`), Igor is smart enough to scan `finally` clauses. If it detects that a mutated property is guaranteed to be restored or cleaned up inside the `finally` block (using `array_pop()`, `array_shift()`, `unset()`, or direct resets), the mutation is marked as safe and the warning is automatically bypassed.
+
+> 🧠 **Infrastructure Taint Breakers**:
+> Igor's taint-tracking is incredibly powerful, but mutating query-scoped objects or transient builders (like Doctrine Queries, QueryBuilders, Symfony's `ConstraintViolationBuilder` from `$this->context->buildViolation(...)`, or PSR-6 cache items via `$this->cache->getItem(...)`) is completely safe. Igor has built-in **Taint Breakers** for these standard design patterns: any chained calls or assignments coming from methods starting with `find`, `create`, `build`, or calling `getItem`/`getItems`/`expr` are recognized as transient/ephemeral. This automatically halts taint propagation and eliminates noise on your repositories, cache services, and validator classes.
+
+
