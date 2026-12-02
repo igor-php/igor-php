@@ -2059,7 +2059,7 @@ func (v *PHPVisitor) preScanFinallyCleanups(n *sitter.Node) {
 					for prop := range cleanups {
 						if counter, ok := strings.CutPrefix(prop, "--"); ok {
 							// A counter decremented in a finally is only balanced if the method increments it
-							if v.incrementsProperty(body, counter) {
+							if v.balancedCounter(n, counter) {
 								v.finallyCleaned[counter] = true
 							}
 							continue
@@ -2088,31 +2088,74 @@ func (v *PHPVisitor) thisPropertyOf(n *sitter.Node) (string, bool) {
 	return v.isPropertyFetchOnThis(n)
 }
 
-// incrementsProperty tells whether a method body increments a property of $this, outside its
-// finally blocks: ++$this->depth, or $this->depth[$fiber] = ($this->depth[$fiber] ?? 0) + 1.
-func (v *PHPVisitor) incrementsProperty(body *sitter.Node, prop string) bool {
-	found := false
-	var walk func(n *sitter.Node)
-	walk = func(n *sitter.Node) {
-		if n == nil || found || n.Kind() == "finally_clause" {
-			return
+// balancedCounter tells whether every write to a property of $this in a method is a counter
+// that the method increments and puts back in its finally blocks: the same target ($this->depth
+// or $this->depth[$fiber]) incremented by one as many times outside the finally blocks as it is
+// decremented by one inside them, with no other write.
+//
+//	++$this->depth; / $this->depth += 1; / $this->depth[$f] = ($this->depth[$f] ?? 0) + 1;
+//	try { ... } finally { $this->depth--; }
+func (v *PHPVisitor) balancedCounter(method *sitter.Node, prop string) bool {
+	target, increments, decrements, other := "", 0, 0, false
+	write := func(n, left *sitter.Node, delta int) {
+		t := v.getContent(left)
+		inFinally := enclosingFinally(n, method) != nil
+		switch {
+		case target != "" && t != target:
+			other = true
+		case delta == 1 && !inFinally:
+			increments++
+		case delta == -1 && inFinally:
+			decrements++
+		default:
+			other = true
 		}
+		target = t
+	}
+	walkSameScope(method.ChildByFieldName("body"), func(n *sitter.Node) {
 		switch n.Kind() {
 		case "update_expression":
-			text := v.getContent(n)
-			if p, ok := v.thisPropertyOf(n.NamedChild(0)); ok && p == prop && strings.Contains(text, "++") {
-				found = true
+			left := n.NamedChild(0)
+			if p, ok := v.thisPropertyOf(left); ok && p == prop {
+				delta := -1
+				if strings.Contains(v.getContent(n), "++") {
+					delta = 1
+				}
+				write(n, left, delta)
 			}
-		case "assignment_expression", "augmented_assignment_expression":
-			if p, ok := v.thisPropertyOf(n.ChildByFieldName("left")); ok && p == prop {
-				right := v.getContent(n.ChildByFieldName("right"))
-				found = strings.Contains(right, "+ 1") || strings.Contains(right, "+1") || n.Kind() == "augmented_assignment_expression"
+		case "augmented_assignment_expression", "assignment_expression":
+			left := n.ChildByFieldName("left")
+			if p, ok := v.thisPropertyOf(left); ok && p == prop {
+				write(n, left, v.counterStep(n, left))
 			}
 		}
-		for i := uint(0); i < n.ChildCount(); i++ {
-			walk(n.Child(i))
+	})
+	return !other && increments > 0 && increments == decrements
+}
+
+// counterStep returns +1 or -1 for an assignment that adds or removes one to its own target
+// ($x += 1, $x -= 1, $x = $x + 1, $x = ($x ?? 0) + 1), and 0 for any other assignment.
+func (v *PHPVisitor) counterStep(n, left *sitter.Node) int {
+	compact := func(s string) string { return strings.Join(strings.Fields(s), "") }
+	target, right := compact(v.getContent(left)), compact(v.getContent(n.ChildByFieldName("right")))
+	if n.Kind() == "augmented_assignment_expression" {
+		op := n.ChildByFieldName("operator")
+		if op == nil || right != "1" {
+			return 0
 		}
+		switch v.getContent(op) {
+		case "+=":
+			return 1
+		case "-=":
+			return -1
+		}
+		return 0
 	}
-	walk(body)
-	return found
+	switch right {
+	case target + "+1", "(" + target + "??0)+1":
+		return 1
+	case target + "-1":
+		return -1
+	}
+	return 0
 }

@@ -143,3 +143,130 @@ class Runner
 		}
 	}
 }
+
+// A restore only covers what it puts back: the same counter entry as many times as it was
+// incremented, the superglobal entry or environment variable the value was read from, the setting
+// the getter read, and the setter calls made before the finally block.
+func TestSaveRestoreMismatches(t *testing.T) {
+	got := findingsByMarker(t, `<?php
+namespace App;
+
+class Counters
+{
+    private array $depth = [];
+    private int $level = 0;
+    private int $calls = 0;
+
+    public function otherKey(string $key): void
+    {
+        $this->depth[$key]++; // depth key incremented
+        try {
+            $this->work();
+        } finally {
+            $this->depth['fixed']--; // another depth key decremented
+        }
+    }
+
+    public function decrementedTwice(): void
+    {
+        $this->level -= 1; // level decremented
+        try {
+            $this->work();
+        } finally {
+            $this->level--; // level decremented again
+        }
+    }
+
+    public function incrementedTwice(): void
+    {
+        ++$this->calls; // calls incremented
+        ++$this->calls; // calls incremented again
+        try {
+            $this->work();
+        } finally {
+            $this->calls--; // calls decremented once
+        }
+    }
+
+    private function work(): void
+    {
+    }
+}
+
+class Settings
+{
+    public function __construct(private Config $config, private Translator $translator)
+    {
+    }
+
+    public function otherSetting(): void
+    {
+        $old = $this->config->get('timezone');
+        $this->config->set('locale', 'fr'); // locale changed
+        try {
+            $this->work();
+        } finally {
+            $this->config->set('locale', $old); // locale set to the timezone
+        }
+    }
+
+    public function setAfterRestore(): void
+    {
+        $old = $this->translator->getLocale();
+        $this->translator->setLocale('de');
+        try {
+            $this->work();
+        } finally {
+            $this->translator->setLocale($old);
+        }
+        $this->translator->setLocale('fr'); // locale set for good
+    }
+
+    public function otherEntries(): void
+    {
+        $old = $_SERVER['SOURCE']; // SOURCE read
+        $env = getenv('SOURCE');
+        $tz = getenv('APP_TZ');
+        try {
+            $this->work();
+        } finally {
+            $_SERVER['TARGET'] = $old; // TARGET written
+            putenv('TARGET='.$env); // TARGET put
+            putenv('APP_TZ='.$tz);
+            date_default_timezone_set($tz); // timezone changed
+        }
+    }
+
+    private function work(): void
+    {
+    }
+}
+`)
+
+	want := map[string][]string{
+		"depth key incremented":         {"StateMutation"},
+		"another depth key decremented": {"StateMutation"},
+		"level decremented":             {"StateMutation"},
+		"level decremented again":       {"StateMutation"},
+		"calls incremented":             {"StateMutation"},
+		"calls incremented again":       {"StateMutation"},
+		"calls decremented once":        {"StateMutation"},
+		"locale changed":                {"DetectSingletonMutation"},
+		"locale set to the timezone":    {"DetectSingletonMutation"},
+		"locale set for good":           {"DetectSingletonMutation"},
+		"SOURCE read":                   {"SuperglobalsUsage"},
+		"TARGET written":                {"SuperglobalsUsage"},
+		"TARGET put":                    {"ProcessStateMutation"},
+		"timezone changed":              {"ProcessStateMutation"},
+	}
+	for marker, rules := range want {
+		if strings.Join(got[marker], ",") != strings.Join(rules, ",") {
+			t.Errorf("%s: got %v, want %v", marker, got[marker], rules)
+		}
+	}
+	for marker, rules := range got {
+		if _, expected := want[marker]; !expected {
+			t.Errorf("unexpected findings %v on %s", rules, marker)
+		}
+	}
+}
