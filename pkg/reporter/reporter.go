@@ -120,7 +120,7 @@ func (r *CLIReporter) PrintFindings(res symbol.AuditStatus, projectRoot string, 
 	findings := make([]symbol.Finding, len(res.Findings))
 	copy(findings, res.Findings)
 	sort.SliceStable(findings, func(i, j int) bool {
-		return findings[i].Reachability == "HIGH" && findings[j].Reachability != "HIGH"
+		return ReachabilityRank(findings[i]) < ReachabilityRank(findings[j])
 	})
 
 	sourceIndicator := "\033[34m[PROJECT]\033[0m"
@@ -266,7 +266,12 @@ func findingTags(f symbol.Finding) string {
 	tags := ""
 	// Reachability only promotes: a finding the walk does not reach has no tag, not a lower one
 	if f.Reachability == "HIGH" {
-		tags = " \033[1;31m[HIGH]\033[0m"
+		label := "HIGH"
+		if f.ReachedContext != "" {
+			// [HIGH request] or [HIGH messenger]: where the entry point that reaches it runs
+			label += " " + f.ReachedContext
+		}
+		tags = " \033[1;31m[" + label + "]\033[0m"
 	}
 	// Only listed with --show-all: the code never runs during a request
 	if f.OutOfRequest != "" {
@@ -392,4 +397,16 @@ func sameReachedFrom(findings []symbol.Finding) bool {
 		}
 	}
 	return true
+}
+
+// ReachabilityRank orders findings by reachability: reached from a request first, then from a
+// Messenger worker (or from application code, without entry points), then the others.
+func ReachabilityRank(f symbol.Finding) int {
+	switch {
+	case f.Reachability != "HIGH":
+		return 2
+	case f.ReachedContext == "messenger":
+		return 1
+	}
+	return 0
 }

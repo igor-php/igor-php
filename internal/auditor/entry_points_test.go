@@ -146,20 +146,23 @@ func TestRequestEntryPoints(t *testing.T) {
 		"named_handler": {"class": "App\\NamedHandler", "tags": [{"name": "messenger.message_handler", "parameters": {"method": "handle"}}]},
 		"debug_container_controller": {"class": "App\\Controller", "tags": {"controller.service_arguments": [{}]}},
 		"excluded": {"class": "App\\Excluded", "tags": [{"name": "controller.service_arguments"}, {"name": "container.excluded"}]},
-		"command": {"class": "App\\Command", "tags": [{"name": "console.command"}]}
+		"command": {"class": "App\\Command", "tags": [{"name": "console.command"}]},
+		"worker_listener": {"class": "App\\WorkerListener", "tags": [
+			{"name": "kernel.event_listener", "parameters": {"event": "Symfony\\Component\\Messenger\\Event\\WorkerRunningEvent", "method": "onWorkerRunning"}}]}
 	}}`
 	aud := NewAuditor(config.Config{})
 	aud.Symfony = loadEntryPointContainer(t, raw)
 
 	want := []EntryPoint{
-		{Class: `App\Controller`, Via: "controller"},
-		{Class: `App\Handler`, Methods: []string{"__invoke"}, Via: "messenger.message_handler"},
-		{Class: `App\Listener`, Methods: []string{"onRequest"}, Via: "kernel.request"},
-		{Class: `App\Listener`, Methods: []string{"__invoke", "onKernelResponse"}, Via: "kernel.response"},
-		{Class: `App\NamedHandler`, Methods: []string{"handle"}, Via: "messenger.message_handler"},
-		{Class: `App\OldListener`, Via: "kernel.event_listener"},
-		{Class: `App\OldSubscriber`, Via: "kernel.event_subscriber"},
-		{Class: `App\Subscriber`, Methods: []string{"onException", "logException"}, Via: "kernel.exception"},
+		{Class: `App\Controller`, Via: "controller", Context: ContextRequest},
+		{Class: `App\Handler`, Methods: []string{"__invoke"}, Via: "messenger.message_handler", Context: ContextMessenger},
+		{Class: `App\Listener`, Methods: []string{"onRequest"}, Via: "kernel.request", Context: ContextRequest},
+		{Class: `App\Listener`, Methods: []string{"__invoke", "onKernelResponse"}, Via: "kernel.response", Context: ContextRequest},
+		{Class: `App\NamedHandler`, Methods: []string{"handle"}, Via: "messenger.message_handler", Context: ContextMessenger},
+		{Class: `App\OldListener`, Via: "kernel.event_listener", Context: ContextRequest},
+		{Class: `App\OldSubscriber`, Via: "kernel.event_subscriber", Context: ContextRequest},
+		{Class: `App\Subscriber`, Methods: []string{"onException", "logException"}, Via: "kernel.exception", Context: ContextRequest},
+		{Class: `App\WorkerListener`, Methods: []string{"onWorkerRunning"}, Via: `Symfony\Component\Messenger\Event\WorkerRunningEvent`, Context: ContextMessenger},
 	}
 	if got := aud.requestEntryPoints(); !reflect.DeepEqual(got, want) {
 		t.Errorf("entry points:\n got %+v\nwant %+v", got, want)
@@ -199,5 +202,35 @@ func TestMarkReachability_InheritedControllerAction(t *testing.T) {
 	f := results[0].Findings[0]
 	if f.Reachability != "HIGH" || f.ReachedFrom != `App\Controller\PageController::index (controller)` {
 		t.Errorf("got %q from %q, want HIGH from the inherited action", f.Reachability, f.ReachedFrom)
+	}
+}
+
+// A finding reached both from a Messenger handler and from a controller is reported in the request
+// context, whichever entry point sorts first; one only a handler reaches is in the Messenger one.
+func TestMarkReachability_RequestContextWins(t *testing.T) {
+	aud := NewAuditor(config.Config{})
+	aud.UseFramework(loadEntryPointContainer(t, `{"definitions": {
+		"App\\AHandler": {"class": "App\\AHandler", "tags": [{"name": "messenger.message_handler"}]},
+		"App\\ZController": {"class": "App\\ZController", "tags": [{"name": "controller.service_arguments"}]}}}`))
+	aud.RecordMethodDeclared(`App\AHandler`, "__invoke")
+	aud.RecordMethodCall(`App\AHandler`, "__invoke", `Vendor\Shared`, "mutate")
+	aud.RecordMethodCall(`App\AHandler`, "__invoke", `Vendor\Worker`, "mutate")
+	aud.RecordMethodDeclared(`App\ZController`, "show")
+	aud.RecordMethodCall(`App\ZController`, "show", `Vendor\Shared`, "mutate")
+
+	results := []symbol.AuditStatus{{Findings: []symbol.Finding{
+		{ContextClass: `Vendor\Shared`, ContextMethod: "mutate"},
+		{ContextClass: `Vendor\Worker`, ContextMethod: "mutate"},
+	}}}
+	aud.MarkReachability(results)
+
+	want := [][3]string{
+		{"HIGH", `App\ZController::show (controller)`, ContextRequest},
+		{"HIGH", `App\AHandler::__invoke (messenger.message_handler)`, ContextMessenger},
+	}
+	for i, f := range results[0].Findings {
+		if got := [3]string{f.Reachability, f.ReachedFrom, f.ReachedContext}; got != want[i] {
+			t.Errorf("%s: got %v, want %v", f.ContextClass, got, want[i])
+		}
 	}
 }

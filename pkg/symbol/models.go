@@ -28,9 +28,12 @@ type Finding struct {
 	Reachability string `json:"reachability,omitempty"`
 	// ReachedFrom names the entry point the finding was reached from, with its event or tag,
 	// e.g. App\EventListener\TenantListener::onKernelRequest (kernel.request).
-	ReachedFrom  string `json:"reached_from,omitempty"`
-	Ignored      bool   `json:"ignored,omitempty"`
-	IgnoreReason string `json:"ignore_reason,omitempty"`
+	ReachedFrom string `json:"reached_from,omitempty"`
+	// ReachedContext is where the entry point runs: "request" (HTTP) or "messenger" (a Messenger
+	// worker). A finding reached from both is in the request context. Empty without entry points.
+	ReachedContext string `json:"reached_context,omitempty"`
+	Ignored        bool   `json:"ignored,omitempty"`
+	IgnoreReason   string `json:"ignore_reason,omitempty"`
 	// OutOfRequest names why the code never runs while the worker serves a request
 	// (console, profiler, kernel boot...): the CLI folds these findings unless --show-all is set.
 	OutOfRequest string `json:"out_of_request,omitempty"`

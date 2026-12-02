@@ -504,3 +504,35 @@ func TestWrapList(t *testing.T) {
 		t.Errorf("wrapList = %q, want %q", got, want)
 	}
 }
+
+// The CLI shows where the entry point reaching a finding runs, and lists the request first.
+func TestPrintFindings_ReachedContext(t *testing.T) {
+	finding := func(msg, context string, line int) symbol.Finding {
+		f := symbol.Finding{Message: msg, Severity: "ERROR", Line: line, Code: "$x;"}
+		if context != "-" {
+			f.Reachability, f.ReachedContext = "HIGH", context
+		}
+		return f
+	}
+	out := capturePrintFindings(t, &CLIReporter{}, symbol.AuditStatus{FilePath: "/tmp/project/src/S.php", Findings: []symbol.Finding{
+		finding("unreached", "-", 1),
+		finding("from a worker", "messenger", 2),
+		finding("from application code", "", 3),
+		finding("from a request", "request", 4),
+	}}, false)
+	for _, want := range []string{"[HIGH messenger]", "[HIGH request]", "[HIGH]"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output is missing %q:\n%s", want, out)
+		}
+	}
+	// From a request or from application code (they never mix in one audit), then Messenger, then the others
+	order := []int{
+		max(strings.Index(out, "from a request"), strings.Index(out, "from application code")),
+		strings.Index(out, "from a worker"), strings.Index(out, "unreached"),
+	}
+	for i := 1; i < len(order); i++ {
+		if order[i-1] > order[i] {
+			t.Errorf("unexpected order %v:\n%s", order, out)
+		}
+	}
+}

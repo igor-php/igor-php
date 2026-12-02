@@ -243,23 +243,40 @@ func (a *Auditor) MarkReachability(results []symbol.AuditStatus) {
 		roots = applicationRoots(graph, a.projectClasses)
 	}
 
-	// reached maps each reached node to the entry point it was first reached from
-	reached := make(map[string]string)
+	// Walk from the request entry points first, then from the others: a node reached from a request
+	// is reported in that context even when Messenger reaches it too. Within a pass, each node keeps
+	// the entry point it was first reached from.
+	sort.SliceStable(roots, func(i, j int) bool { return contextRank(roots[i].context) < contextRank(roots[j].context) })
+	reached := make(map[string]reach)
+	for start := 0; start < len(roots); {
+		end := start
+		for end < len(roots) && roots[end].context == roots[start].context {
+			end++
+		}
+		a.walk(graph, roots[start:end], reached)
+		start = end
+	}
+
+	markReachable(results, reached)
+}
+
+// walk records in reached every node the roots reach that no earlier walk reached.
+func (a *Auditor) walk(graph map[string]map[string]bool, roots []rootNode, reached map[string]reach) {
 	var queue []string
-	enqueue := func(node, from string) {
+	enqueue := func(node string, r reach) {
 		if _, seen := reached[node]; !seen {
-			reached[node] = from
+			reached[node] = r
 			queue = append(queue, node)
 		}
 	}
 	for _, root := range roots {
-		enqueue(root.node, root.from)
+		enqueue(root.node, reach{from: root.from, context: root.context})
 	}
 
 	for len(queue) > 0 {
 		node := queue[0]
 		queue = queue[1:]
-		from := reached[node]
+		r := reached[node]
 
 		callees := make([]string, 0, len(graph[node]))
 		for callee := range graph[node] {
@@ -267,7 +284,7 @@ func (a *Auditor) MarkReachability(results []symbol.AuditStatus) {
 		}
 		sort.Strings(callees)
 		for _, callee := range callees {
-			enqueue(callee, from)
+			enqueue(callee, r)
 		}
 
 		class, method, found := strings.Cut(node, "::")
@@ -275,14 +292,12 @@ func (a *Auditor) MarkReachability(results []symbol.AuditStatus) {
 			continue
 		}
 		if concrete := a.resolveInterfaceClass(class); concrete != "" && concrete != class {
-			enqueue(concrete+"::"+method, from)
+			enqueue(concrete+"::"+method, r)
 		}
 		if ancestor := a.resolveDeclaringAncestor(class, method); ancestor != "" && ancestor != class {
-			enqueue(ancestor+"::"+method, from)
+			enqueue(ancestor+"::"+method, r)
 		}
 	}
-
-	markReachable(results, reached)
 }
 
 func (a *Auditor) SetFileOverride(path string, content []byte) {

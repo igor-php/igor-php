@@ -52,7 +52,7 @@ vendor/bin/igor-php --output json src/Service/Foo.php   # one file
 Flags always go **before** the target: igor stops reading flags at the first path.
 The JSON is a list of files (`file_path`, `service_id`, `is_shared`) with their `findings`
 (`rule_id`, `line`, `severity`, `message`, `remediation`, `context_class`, `context_method`,
-`reachability`, `reached_from`, `category`, `property`, `cache_key`). Banners and errors go to stderr.
+`reachability`, `reached_from`, `reached_context`, `category`, `property`, `cache_key`). Banners and errors go to stderr.
 
 If the deep audit cannot start (Symfony cache not warmed up, `igor:dump` failing because the
 app does not boot), say so, fix it if it is simple, otherwise rerun with `--no-agent` and warn
@@ -64,8 +64,9 @@ On a big project, delegate the sorting to the `igor-triage` agent to keep your c
 
 Present a short summary to the user, grouped by service, in this order:
 
-1. `ERROR` findings with `reachability` `HIGH`: reachable from a request entry point
-   (`reached_from` names it), fix first.
+1. `ERROR` findings with `reachability` `HIGH`: reachable from an entry point (`reached_from`
+   names it), fix first, those with `reached_context` `request` (HTTP) before `messenger`
+   (a Messenger worker).
 2. Remaining `ERROR` findings. No `reachability` does not mean dead code: calls through event
    dispatch, `__call`, closures or service locators are not followed.
 3. `WARNING` findings (process state, superglobals, incomplete resets).

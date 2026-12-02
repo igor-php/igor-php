@@ -17,6 +17,27 @@ type EntryPoint struct {
 	Methods []string
 	// Via is what calls the entry point: the event, or the tag.
 	Via string
+	// Context is where the entry point runs: ContextRequest or ContextMessenger.
+	Context string
+}
+
+// The contexts an entry point runs in. A finding reached from both is reported in the request one.
+const (
+	// ContextRequest is the HTTP request served by the worker.
+	ContextRequest = "request"
+	// ContextMessenger is the message consumed by a Messenger worker (messenger:consume).
+	ContextMessenger = "messenger"
+)
+
+// messengerEventPrefix starts the events the Messenger worker dispatches (WorkerStartedEvent...).
+const messengerEventPrefix = `Symfony\Component\Messenger\Event\`
+
+// eventContext tells whether an event is dispatched by the Messenger worker or during a request.
+func eventContext(event string) string {
+	if strings.HasPrefix(normalizeClassName(event), messengerEventPrefix) {
+		return ContextMessenger
+	}
+	return ContextRequest
 }
 
 // entryTagController marks the controllers registered as services (AbstractController, #[AsController]).
@@ -37,7 +58,7 @@ func (a *Auditor) requestEntryPoints() []EntryPoint {
 			continue
 		}
 		if def.HasTag(entryTagController) {
-			entries = append(entries, EntryPoint{Class: class, Via: "controller"})
+			entries = append(entries, EntryPoint{Class: class, Via: "controller", Context: ContextRequest})
 		}
 		entries = append(entries, listenerEntryPoints(class, def)...)
 		entries = append(entries, subscriberEntryPoints(class, def)...)
@@ -46,7 +67,7 @@ func (a *Auditor) requestEntryPoints() []EntryPoint {
 			if method == "" {
 				method = "__invoke"
 			}
-			entries = append(entries, EntryPoint{Class: class, Methods: []string{method}, Via: "messenger.message_handler"})
+			entries = append(entries, EntryPoint{Class: class, Methods: []string{method}, Via: "messenger.message_handler", Context: ContextMessenger})
 		}
 	}
 
@@ -68,7 +89,7 @@ func listenerEntryPoints(class string, def symbol.SymfonyService) []EntryPoint {
 		event, _ := params["event"].(string)
 		if event == "" {
 			// A map written by an older bundle: the event and the method are unknown
-			entries = append(entries, EntryPoint{Class: class, Via: "kernel.event_listener"})
+			entries = append(entries, EntryPoint{Class: class, Via: "kernel.event_listener", Context: ContextRequest})
 			continue
 		}
 		if isConsoleEvent(event) {
@@ -81,7 +102,7 @@ func listenerEntryPoints(class string, def symbol.SymfonyService) []EntryPoint {
 			// RegisterListenersPass: on + the camelized event name, or __invoke when it does not exist
 			methods = append(methods, defaultListenerMethod(event))
 		}
-		entries = append(entries, EntryPoint{Class: class, Methods: methods, Via: event})
+		entries = append(entries, EntryPoint{Class: class, Methods: methods, Via: event, Context: eventContext(event)})
 	}
 	return entries
 }
@@ -94,7 +115,7 @@ func subscriberEntryPoints(class string, def symbol.SymfonyService) []EntryPoint
 		events, _ := params["events"].(map[string]any)
 		if len(events) == 0 {
 			// An agent map of an older bundle, or debug:container: the events are unknown
-			entries = append(entries, EntryPoint{Class: class, Via: "kernel.event_subscriber"})
+			entries = append(entries, EntryPoint{Class: class, Via: "kernel.event_subscriber", Context: ContextRequest})
 			continue
 		}
 		names := make([]string, 0, len(events))
@@ -114,7 +135,7 @@ func subscriberEntryPoints(class string, def symbol.SymfonyService) []EntryPoint
 				}
 			}
 			if len(methods) > 0 {
-				entries = append(entries, EntryPoint{Class: class, Methods: methods, Via: event})
+				entries = append(entries, EntryPoint{Class: class, Methods: methods, Via: event, Context: eventContext(event)})
 			}
 		}
 	}
@@ -176,7 +197,7 @@ func (a *Auditor) rootNodes(entries []EntryPoint, graph map[string]map[string]bo
 			methods = a.classMethods(e.Class, methodsByClass)
 		}
 		for _, method := range methods {
-			roots = append(roots, rootNode{node: e.Class + "::" + method, from: entryPointLabel(e.Class, method, e.Via)})
+			roots = append(roots, rootNode{node: e.Class + "::" + method, from: entryPointLabel(e.Class, method, e.Via), context: e.Context})
 		}
 	}
 	return roots
@@ -202,8 +223,15 @@ func (a *Auditor) classMethods(class string, methodsByClass map[string][]string)
 }
 
 type rootNode struct {
-	node string
-	from string
+	node    string
+	from    string
+	context string
+}
+
+// reach is how a node was reached: from which entry point, in which context.
+type reach struct {
+	from    string
+	context string
 }
 
 // applicationRoots are the roots without a list of entry points: every method of application code
@@ -221,9 +249,10 @@ func applicationRoots(graph map[string]map[string]bool, projectClasses map[strin
 }
 
 // markReachable promotes the findings reachable from the roots to HIGH and records the entry point
-// they were reached from. It never ranks a finding down: the others keep their level, since calls
-// the analysis cannot follow (event dispatch, __call, closures, service locators) still run.
-func markReachable(results []symbol.AuditStatus, reached map[string]string) {
+// and the context they were reached from. It never ranks a finding down: the others keep their
+// level, since calls the analysis cannot follow (event dispatch, __call, closures, service
+// locators) still run. A finding with several methods takes the request context first.
+func markReachable(results []symbol.AuditStatus, reached map[string]reach) {
 	for i := range results {
 		for j := range results[i].Findings {
 			finding := &results[i].Findings[j]
@@ -231,13 +260,29 @@ func markReachable(results []symbol.AuditStatus, reached map[string]string) {
 				continue
 			}
 			class := normalizeClassName(finding.ContextClass)
+			var best *reach
 			for _, method := range append([]string{finding.ContextMethod}, finding.AlsoMethods...) {
-				if from, ok := reached[class+"::"+method]; ok {
-					finding.Reachability = "HIGH"
-					finding.ReachedFrom = from
-					break
+				r, ok := reached[class+"::"+method]
+				if ok && (best == nil || contextRank(r.context) < contextRank(best.context)) {
+					best = &r
 				}
+			}
+			if best != nil {
+				finding.Reachability = "HIGH"
+				finding.ReachedFrom = best.from
+				finding.ReachedContext = best.context
 			}
 		}
 	}
+}
+
+// contextRank orders the contexts: the request first, then Messenger, then unknown.
+func contextRank(context string) int {
+	switch context {
+	case ContextRequest:
+		return 0
+	case ContextMessenger:
+		return 1
+	}
+	return 2
 }
