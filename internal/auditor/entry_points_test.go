@@ -147,6 +147,7 @@ func TestRequestEntryPoints(t *testing.T) {
 		"debug_container_controller": {"class": "App\\Controller", "tags": {"controller.service_arguments": [{}]}},
 		"excluded": {"class": "App\\Excluded", "tags": [{"name": "controller.service_arguments"}, {"name": "container.excluded"}]},
 		"command": {"class": "App\\Command", "tags": [{"name": "console.command"}]},
+		"app_profiler": {"class": "App\\Controller\\ProfilerController", "tags": [{"name": "controller.service_arguments"}]},
 		"profiler_controller": {"class": "Doctrine\\Bundle\\DoctrineBundle\\Controller\\ProfilerController", "tags": [{"name": "controller.service_arguments"}]},
 		"collector": {"class": "App\\Collector", "tags": [{"name": "data_collector"}, {"name": "kernel.event_listener", "parameters": {"event": "kernel.response"}}]},
 		"traceable": {"class": "Symfony\\Bundle\\SecurityBundle\\Debug\\TraceableFirewallListener", "tags": [{"name": "kernel.event_subscriber"}]},
@@ -162,6 +163,8 @@ func TestRequestEntryPoints(t *testing.T) {
 
 	want := []EntryPoint{
 		{Class: `App\Controller`, Via: "controller", Context: ContextRequest},
+		// Application code named like a profiler is not left out: only the framework's is dev-only
+		{Class: `App\Controller\ProfilerController`, Via: "controller", Context: ContextRequest},
 		{Class: `App\Handler`, Methods: []string{"__invoke"}, Via: "messenger.message_handler", Context: ContextMessenger},
 		{Class: `App\Listener`, Methods: []string{"onRequest"}, Via: "kernel.request", Context: ContextRequest},
 		{Class: `App\Listener`, Methods: []string{"__invoke", "onKernelResponse"}, Via: "kernel.response", Context: ContextRequest},

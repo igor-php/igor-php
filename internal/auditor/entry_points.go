@@ -161,16 +161,26 @@ func isEntryEvent(event string) bool {
 	return true
 }
 
-// isDevOnlyClass tells whether a class only runs in the dev container: the profiler and its
-// controllers, the Traceable* debug wrappers, the debug and web profiler bundles, and the asset
+// devOnlyVendors are the vendors whose profiler, Traceable* and dev server classes isDevOnlyClass
+// recognizes by name. Application code is never matched by name: an App\...\ProfilerController
+// may well serve production requests.
+var devOnlyVendors = []string{`Symfony\`, `Doctrine\`, `Twig\`, `ApiPlatform\`}
+
+// isDevOnlyClass tells whether a framework class only runs in the dev container: the profiler and
+// its controllers, the Traceable* debug wrappers, the debug and web profiler bundles, and the asset
 // dev server. Their request listeners must not promote what they call.
 func isDevOnlyClass(class string) bool {
+	if strings.HasPrefix(class, `Symfony\Bundle\WebProfilerBundle\`) || strings.HasPrefix(class, `Symfony\Bundle\DebugBundle\`) {
+		return true
+	}
+	vendor := false
+	for _, prefix := range devOnlyVendors {
+		vendor = vendor || strings.HasPrefix(class, prefix)
+	}
 	short := shortClass(class)
-	return strings.HasPrefix(short, "Traceable") ||
+	return vendor && (strings.HasPrefix(short, "Traceable") ||
 		strings.Contains(short, "Profiler") ||
-		strings.Contains(short, "DevServer") ||
-		strings.HasPrefix(class, `Symfony\Bundle\WebProfilerBundle\`) ||
-		strings.HasPrefix(class, `Symfony\Bundle\DebugBundle\`)
+		strings.Contains(short, "DevServer"))
 }
 
 // defaultListenerMethod is the method RegisterListenersPass calls on a listener tagged without one:
