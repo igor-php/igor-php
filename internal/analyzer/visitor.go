@@ -54,12 +54,14 @@ type PHPVisitor struct {
 	localVarTypes      map[string]string
 	declaredProps      map[string]bool
 	finallyCleaned     map[string]bool
-	mutated            map[string]mutationInfo
-	resetted           map[string]bool
-	engine             Engine
-	dependencies       []string
-	nonSharedServices  NonSharedServiceMap
-	localSharedVars    map[string]bool
+	// saveRestore is what the current method saves and puts back in a finally block
+	saveRestore       saveRestore
+	mutated           map[string]mutationInfo
+	resetted          map[string]bool
+	engine            Engine
+	dependencies      []string
+	nonSharedServices NonSharedServiceMap
+	localSharedVars   map[string]bool
 	// localWrapperVars are locals holding a new object built around shared state (clone, new,
 	// collect()): the local itself is fresh, the objects reached through it may not be.
 	localWrapperVars map[string]bool
@@ -119,6 +121,7 @@ func (v *PHPVisitor) walk(n *sitter.Node) {
 	nodeType := n.Kind()
 
 	oldClass, oldMethod, oldIsRes, oldIsReadonly, oldReadonlyProps, oldDeclaredProps, oldIsWorkerSafeClass, oldIsWorkerSafeMethod, oldFinallyCleaned := v.curClass, v.curMethod, v.isReset, v.isReadonlyClass, v.readonlyProps, v.declaredProps, v.isWorkerSafeClass, v.isWorkerSafeMethod, v.finallyCleaned
+	oldSaveRestore := v.saveRestore
 
 	switch nodeType {
 	case "namespace_definition":
@@ -163,6 +166,7 @@ func (v *PHPVisitor) walk(n *sitter.Node) {
 		v.curClass, v.isReset, v.isReadonlyClass, v.readonlyProps, v.declaredProps, v.isWorkerSafeClass = oldClass, oldIsRes, oldIsReadonly, oldReadonlyProps, oldDeclaredProps, oldIsWorkerSafeClass
 	case "method_declaration", "function_definition":
 		v.curMethod, v.isWorkerSafeMethod, v.finallyCleaned = oldMethod, oldIsWorkerSafeMethod, oldFinallyCleaned
+		v.saveRestore = oldSaveRestore
 	}
 }
 
@@ -187,6 +191,7 @@ func (v *PHPVisitor) handleMethodOrFunction(n *sitter.Node, nodeType string) {
 	v.localSharedVars = make(map[string]bool)
 	v.localWrapperVars = make(map[string]bool)
 	v.preScanFinallyCleanups(n)
+	v.saveRestore = v.scanSaveRestore(n)
 	v.recordMethodDeclaration(nodeType)
 	if nodeType == "method_declaration" {
 		v.checkUnsafeRestores(n)
@@ -568,7 +573,7 @@ func (v *PHPVisitor) handleFunctionCall(n *sitter.Node) {
 	}
 
 	rule, exists := v.processStateRule(n, name, isFullyQualified)
-	if !exists {
+	if !exists || v.savesOrRestores(n) {
 		return
 	}
 
@@ -803,7 +808,7 @@ func countArguments(n *sitter.Node) int {
 
 func (v *PHPVisitor) handleVariable(n *sitter.Node) {
 	name := v.getContent(n)
-	if isSuperglobal(name) && !isEnvRead(n, v.getContent) {
+	if isSuperglobal(name) && !isEnvRead(n, v.getContent) && !v.savesOrRestores(n) {
 		v.addFinding(n, symbol.RuleSuperglobalsUsage, fmt.Sprintf("Usage of PHP Superglobal %s is discouraged in Worker mode.", name), v.hint("superglobal", "Use the Symfony Request object ($request->query, $request->request, etc.) instead."), "WARNING")
 	}
 }
@@ -1414,7 +1419,7 @@ func (v *PHPVisitor) dependencyMutationMessage(propName string) string {
 
 // detectSingletonMutation flags runtime mutations on injected dependencies unless they are resettable.
 func (v *PHPVisitor) detectSingletonMutation(n *sitter.Node, propName, methodName string, isDirectProp bool) {
-	if !hasMutationPrefix(methodName) {
+	if !hasMutationPrefix(methodName) || v.restoresDependencyCall(n) {
 		return
 	}
 
@@ -1962,6 +1967,13 @@ func (v *PHPVisitor) getFinallyCleanedProperties(finallyNode *sitter.Node) map[s
 			v.checkFinallyAssignment(node, cleanups)
 		case "unset_statement":
 			v.checkFinallyUnset(node, cleanups)
+		case "update_expression":
+			// $this->depth-- (or $this->depth[$key]--): undoes the method's increment, see preScanFinallyCleanups
+			if strings.HasSuffix(v.getContent(node), "--") || strings.HasPrefix(v.getContent(node), "--") {
+				if prop, ok := v.thisPropertyOf(node.NamedChild(0)); ok {
+					cleanups["--"+prop] = true
+				}
+			}
 		}
 
 		for i := uint(0); i < node.ChildCount(); i++ {
@@ -2045,6 +2057,13 @@ func (v *PHPVisitor) preScanFinallyCleanups(n *sitter.Node) {
 				if child.Kind() == "finally_clause" {
 					cleanups := v.getFinallyCleanedProperties(child)
 					for prop := range cleanups {
+						if counter, ok := strings.CutPrefix(prop, "--"); ok {
+							// A counter decremented in a finally is only balanced if the method increments it
+							if v.incrementsProperty(body, counter) {
+								v.finallyCleaned[counter] = true
+							}
+							continue
+						}
 						v.finallyCleaned[prop] = true
 					}
 				}
@@ -2055,4 +2074,45 @@ func (v *PHPVisitor) preScanFinallyCleanups(n *sitter.Node) {
 		}
 	}
 	preScanFinally(body)
+}
+
+// thisPropertyOf returns the property of $this that n reads or writes, through any subscripts:
+// $this->depth and $this->depth[$fiber] both give depth.
+func (v *PHPVisitor) thisPropertyOf(n *sitter.Node) (string, bool) {
+	for n != nil && n.Kind() == "subscript_expression" {
+		n = n.Child(0)
+	}
+	if n == nil {
+		return "", false
+	}
+	return v.isPropertyFetchOnThis(n)
+}
+
+// incrementsProperty tells whether a method body increments a property of $this, outside its
+// finally blocks: ++$this->depth, or $this->depth[$fiber] = ($this->depth[$fiber] ?? 0) + 1.
+func (v *PHPVisitor) incrementsProperty(body *sitter.Node, prop string) bool {
+	found := false
+	var walk func(n *sitter.Node)
+	walk = func(n *sitter.Node) {
+		if n == nil || found || n.Kind() == "finally_clause" {
+			return
+		}
+		switch n.Kind() {
+		case "update_expression":
+			text := v.getContent(n)
+			if p, ok := v.thisPropertyOf(n.NamedChild(0)); ok && p == prop && strings.Contains(text, "++") {
+				found = true
+			}
+		case "assignment_expression", "augmented_assignment_expression":
+			if p, ok := v.thisPropertyOf(n.ChildByFieldName("left")); ok && p == prop {
+				right := v.getContent(n.ChildByFieldName("right"))
+				found = strings.Contains(right, "+ 1") || strings.Contains(right, "+1") || n.Kind() == "augmented_assignment_expression"
+			}
+		}
+		for i := uint(0); i < n.ChildCount(); i++ {
+			walk(n.Child(i))
+		}
+	}
+	walk(body)
+	return found
 }
