@@ -17,7 +17,8 @@ type EntryPoint struct {
 	Methods []string
 	// Via is what calls the entry point: the event, or the tag.
 	Via string
-	// Context is where the entry point runs: ContextRequest or ContextMessenger.
+	// Context is where the entry point runs: ContextRequest or ContextMessenger, or empty when its
+	// events are unknown (a map written by an older bundle).
 	Context string
 }
 
@@ -89,7 +90,7 @@ func listenerEntryPoints(class string, def symbol.SymfonyService) []EntryPoint {
 		event, _ := params["event"].(string)
 		if event == "" {
 			// A map written by an older bundle: the event and the method are unknown
-			entries = append(entries, EntryPoint{Class: class, Via: "kernel.event_listener", Context: ContextRequest})
+			entries = append(entries, EntryPoint{Class: class, Via: "kernel.event_listener"})
 			continue
 		}
 		if isConsoleEvent(event) {
@@ -115,7 +116,7 @@ func subscriberEntryPoints(class string, def symbol.SymfonyService) []EntryPoint
 		events, _ := params["events"].(map[string]any)
 		if len(events) == 0 {
 			// An agent map of an older bundle, or debug:container: the events are unknown
-			entries = append(entries, EntryPoint{Class: class, Via: "kernel.event_subscriber", Context: ContextRequest})
+			entries = append(entries, EntryPoint{Class: class, Via: "kernel.event_subscriber"})
 			continue
 		}
 		names := make([]string, 0, len(events))
@@ -276,7 +277,8 @@ func markReachable(results []symbol.AuditStatus, reached map[string]reach) {
 	}
 }
 
-// contextRank orders the contexts: the request first, then Messenger, then unknown.
+// contextRank orders the contexts: the request first, then Messenger, then unknown (entry points
+// whose events are unknown, or application code without entry points).
 func contextRank(context string) int {
 	switch context {
 	case ContextRequest:

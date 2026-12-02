@@ -400,13 +400,16 @@ func sameReachedFrom(findings []symbol.Finding) bool {
 }
 
 // ReachabilityRank orders findings by reachability: reached from a request first, then from a
-// Messenger worker (or from application code, without entry points), then the others.
+// Messenger worker, then from an entry point of unknown context (or from application code,
+// without entry points), then the others.
 func ReachabilityRank(f symbol.Finding) int {
 	switch {
 	case f.Reachability != "HIGH":
-		return 2
+		return 3
+	case f.ReachedContext == "request":
+		return 0
 	case f.ReachedContext == "messenger":
 		return 1
 	}
-	return 0
+	return 2
 }

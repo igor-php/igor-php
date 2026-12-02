@@ -352,7 +352,7 @@ func sortFindings(findings []mcpFinding) {
 		// ERROR before WARNING, then reached from a request, from a Messenger worker, not reached
 		r := reporter.ReachabilityRank(symbol.Finding{Reachability: f.Reachability, ReachedContext: f.ReachedContext})
 		if f.Severity != "ERROR" {
-			r += 3
+			r += 4
 		}
 		return r
 	}

@@ -159,8 +159,8 @@ func TestRequestEntryPoints(t *testing.T) {
 		{Class: `App\Listener`, Methods: []string{"onRequest"}, Via: "kernel.request", Context: ContextRequest},
 		{Class: `App\Listener`, Methods: []string{"__invoke", "onKernelResponse"}, Via: "kernel.response", Context: ContextRequest},
 		{Class: `App\NamedHandler`, Methods: []string{"handle"}, Via: "messenger.message_handler", Context: ContextMessenger},
-		{Class: `App\OldListener`, Via: "kernel.event_listener", Context: ContextRequest},
-		{Class: `App\OldSubscriber`, Via: "kernel.event_subscriber", Context: ContextRequest},
+		{Class: `App\OldListener`, Via: "kernel.event_listener"},
+		{Class: `App\OldSubscriber`, Via: "kernel.event_subscriber"},
 		{Class: `App\Subscriber`, Methods: []string{"onException", "logException"}, Via: "kernel.exception", Context: ContextRequest},
 		{Class: `App\WorkerListener`, Methods: []string{"onWorkerRunning"}, Via: `Symfony\Component\Messenger\Event\WorkerRunningEvent`, Context: ContextMessenger},
 	}
@@ -227,6 +227,36 @@ func TestMarkReachability_RequestContextWins(t *testing.T) {
 	want := [][3]string{
 		{"HIGH", `App\ZController::show (controller)`, ContextRequest},
 		{"HIGH", `App\AHandler::__invoke (messenger.message_handler)`, ContextMessenger},
+	}
+	for i, f := range results[0].Findings {
+		if got := [3]string{f.Reachability, f.ReachedFrom, f.ReachedContext}; got != want[i] {
+			t.Errorf("%s: got %v, want %v", f.ContextClass, got, want[i])
+		}
+	}
+}
+
+// A subscriber whose events an older bundle did not export has no known context: it is walked
+// after the request and Messenger entry points, and its findings get no context.
+func TestMarkReachability_UnknownContextComesLast(t *testing.T) {
+	aud := NewAuditor(config.Config{})
+	aud.UseFramework(loadEntryPointContainer(t, `{"definitions": {
+		"App\\AOldSubscriber": {"class": "App\\AOldSubscriber", "tags": [{"name": "kernel.event_subscriber"}]},
+		"App\\ZHandler": {"class": "App\\ZHandler", "tags": [{"name": "messenger.message_handler"}]}}}`))
+	aud.RecordMethodDeclared(`App\AOldSubscriber`, "onWorkerRunning")
+	aud.RecordMethodCall(`App\AOldSubscriber`, "onWorkerRunning", `Vendor\Shared`, "mutate")
+	aud.RecordMethodCall(`App\AOldSubscriber`, "onWorkerRunning", `Vendor\Other`, "mutate")
+	aud.RecordMethodDeclared(`App\ZHandler`, "__invoke")
+	aud.RecordMethodCall(`App\ZHandler`, "__invoke", `Vendor\Shared`, "mutate")
+
+	results := []symbol.AuditStatus{{Findings: []symbol.Finding{
+		{ContextClass: `Vendor\Shared`, ContextMethod: "mutate"},
+		{ContextClass: `Vendor\Other`, ContextMethod: "mutate"},
+	}}}
+	aud.MarkReachability(results)
+
+	want := [][3]string{
+		{"HIGH", `App\ZHandler::__invoke (messenger.message_handler)`, ContextMessenger},
+		{"HIGH", `App\AOldSubscriber::onWorkerRunning (kernel.event_subscriber)`, ""},
 	}
 	for i, f := range results[0].Findings {
 		if got := [3]string{f.Reachability, f.ReachedFrom, f.ReachedContext}; got != want[i] {

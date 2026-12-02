@@ -525,10 +525,10 @@ func TestPrintFindings_ReachedContext(t *testing.T) {
 			t.Errorf("output is missing %q:\n%s", want, out)
 		}
 	}
-	// From a request or from application code (they never mix in one audit), then Messenger, then the others
+	// From a request, then Messenger, then an unknown context, then the others
 	order := []int{
-		max(strings.Index(out, "from a request"), strings.Index(out, "from application code")),
-		strings.Index(out, "from a worker"), strings.Index(out, "unreached"),
+		strings.Index(out, "from a request"), strings.Index(out, "from a worker"),
+		strings.Index(out, "from application code"), strings.Index(out, "unreached"),
 	}
 	for i := 1; i < len(order); i++ {
 		if order[i-1] > order[i] {
