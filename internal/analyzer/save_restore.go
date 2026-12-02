@@ -303,17 +303,7 @@ func (v *PHPVisitor) savesOrRestores(n *sitter.Node) bool {
 		return false
 	}
 	if n.Kind() == "function_call_expression" {
-		// putenv('X='.$prev[2]) in a finally, $prev read from X: the restore
-		if !v.isPutenv(n) || enclosingFinally(n, sr.method) == nil {
-			return false
-		}
-		entry := v.putenvEntry(n)
-		restores := false
-		walkSameScope(n.ChildByFieldName("arguments"), func(c *sitter.Node) {
-			local := v.getContent(c)
-			restores = restores || (c.Kind() == "variable_name" && sr.saved[local] && entry != "" && sr.sources[local][entry])
-		})
-		return restores
+		return v.restoresEnv(n)
 	}
 	for p := n.Parent(); p != nil && !sameNode(p, sr.method); p = p.Parent() {
 		switch p.Kind() {
@@ -336,6 +326,21 @@ func (v *PHPVisitor) savesOrRestores(n *sitter.Node) bool {
 		}
 	}
 	return false
+}
+
+// restoresEnv tells whether a call is putenv('X='.$prev[2]) in a finally block, with $prev read from X.
+func (v *PHPVisitor) restoresEnv(n *sitter.Node) bool {
+	sr := v.saveRestore
+	if !v.isPutenv(n) || enclosingFinally(n, sr.method) == nil {
+		return false
+	}
+	entry := v.putenvEntry(n)
+	restores := false
+	walkSameScope(n.ChildByFieldName("arguments"), func(c *sitter.Node) {
+		local := v.getContent(c)
+		restores = restores || (c.Kind() == "variable_name" && sr.saved[local] && entry != "" && sr.sources[local][entry])
+	})
+	return restores
 }
 
 // restoresDependencyCall tells whether a call on a dependency ($this->app->setCatchExceptions())
