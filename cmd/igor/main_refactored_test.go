@@ -159,6 +159,21 @@ func TestDetectFrameworkProject_LaravelWithoutOctaneStops(t *testing.T) {
 	}
 }
 
+// igor explain stops on a Laravel project without Octane too, instead of explaining a directory scan.
+func TestHandleExplainSubcommand_LaravelWithoutOctaneStops(t *testing.T) {
+	if _, err := exec.LookPath("php"); err != nil {
+		t.Skip("php is not available")
+	}
+	tempDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(tempDir, "artisan"), []byte("<?php fwrite(STDERR, 'Laravel Octane is not installed.'); exit(3);"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := handleExplainSubcommand([]string{"explain", tempDir}, ""); !errors.Is(err, auditor.ErrOctaneRequired) {
+		t.Errorf("expected explain to stop with ErrOctaneRequired, got %v", err)
+	}
+}
+
 func TestGenerateBaselineFile(t *testing.T) {
 	tempDir, err := os.MkdirTemp("", "igor_test_gen_baseline_")
 	if err != nil {
