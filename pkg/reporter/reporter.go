@@ -171,9 +171,7 @@ func (r *CLIReporter) printFinding(f symbol.Finding, sourceIndicator string) {
 
 	fmt.Printf("  %s%s %s%s\033[0m\n", sourceIndicator, findingTags(f), severityColor(f), f.Message)
 	fmt.Printf("  \033[90m%d | %s\033[0m\n", f.Line, strings.TrimSpace(f.Code))
-	if f.ReachedFrom != "" {
-		fmt.Printf("  \033[90m↳ reached from %s\033[0m\n", f.ReachedFrom)
-	}
+	printReachedFrom(f.ReachedFrom, "")
 	if f.Remediation != "" {
 		fmt.Printf("  %s💡 Hint: %s\033[0m\n", "\033[36m", f.Remediation)
 	}
@@ -209,6 +207,14 @@ func printNotResetGroup(class string, findings []symbol.Finding, sourceIndicator
 	for _, line := range wrapList(items, 96) {
 		fmt.Printf("      %s\n", line)
 	}
+	// The entry point of each reached property, once when they all share it
+	if shared != "" && findings[0].ReachedFrom != "" && sameReachedFrom(findings) {
+		printReachedFrom(findings[0].ReachedFrom, "")
+	} else {
+		for _, f := range findings {
+			printReachedFrom(f.ReachedFrom, f.Property+" ")
+		}
+	}
 	fmt.Printf("  \033[36m💡 Hint: Clear these properties in the reset() method.\033[0m\n")
 }
 
@@ -217,6 +223,7 @@ func printCaches(caches []symbol.Finding, sourceIndicator string) {
 	for _, f := range caches {
 		fmt.Printf("  %s%s \033[36m🗄️  Cache\033[0m  %s::$%s  key: %s\n", sourceIndicator, findingTags(f), f.ContextClass, f.Property, f.CacheKey)
 		fmt.Printf("  \033[90m%d | %s\033[0m\n", f.Line, strings.TrimSpace(f.Code))
+		printReachedFrom(f.ReachedFrom, "")
 	}
 	fmt.Printf("  \033[36m💡 Hint: Keyed caches are usually bounded (keyed by class, format or route). Check that no key derives from the request (URI, user, query): such a cache grows with every request.\033[0m\n")
 }
@@ -368,5 +375,21 @@ func (r *CLIReporter) PrintSummary(results []symbol.AuditStatus, projectRoot str
 	}
 
 	fmt.Println("\n\033[32m✨ CONGRATULATIONS: Your application and all its dependencies are compatible with Worker Mode!\033[0m")
+	return true
+}
+
+// printReachedFrom prints the request entry point a HIGH finding was reached from, if any.
+func printReachedFrom(from, subject string) {
+	if from != "" {
+		fmt.Printf("  \033[90m↳ %sreached from %s\033[0m\n", subject, from)
+	}
+}
+
+func sameReachedFrom(findings []symbol.Finding) bool {
+	for _, f := range findings[1:] {
+		if f.ReachedFrom != findings[0].ReachedFrom {
+			return false
+		}
+	}
 	return true
 }

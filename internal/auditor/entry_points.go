@@ -173,14 +173,32 @@ func (a *Auditor) rootNodes(entries []EntryPoint, graph map[string]map[string]bo
 	for _, e := range entries {
 		methods := e.Methods
 		if len(methods) == 0 {
-			methods = append([]string(nil), methodsByClass[e.Class]...)
-			sort.Strings(methods)
+			methods = a.classMethods(e.Class, methodsByClass)
 		}
 		for _, method := range methods {
 			roots = append(roots, rootNode{node: e.Class + "::" + method, from: entryPointLabel(e.Class, method, e.Via)})
 		}
 	}
 	return roots
+}
+
+// classMethods returns the methods of a class and the ones it inherits (an action declared on a
+// base controller), sorted. The walk resolves an inherited method to the ancestor declaring it.
+func (a *Auditor) classMethods(class string, methodsByClass map[string][]string) []string {
+	seen := make(map[string]bool)
+	var methods []string
+	visited := make(map[string]bool)
+	for c := class; c != "" && !visited[c]; c = a.classParents[c] {
+		visited[c] = true
+		for _, m := range methodsByClass[c] {
+			if !seen[m] {
+				seen[m] = true
+				methods = append(methods, m)
+			}
+		}
+	}
+	sort.Strings(methods)
+	return methods
 }
 
 type rootNode struct {

@@ -183,3 +183,21 @@ func TestDefaultListenerMethod(t *testing.T) {
 		}
 	}
 }
+
+// A controller whose action is declared on its base class: the inherited action is an entry point
+// too, reported on the tagged controller.
+func TestMarkReachability_InheritedControllerAction(t *testing.T) {
+	aud := NewAuditor(config.Config{})
+	aud.UseFramework(loadEntryPointContainer(t, `{"definitions": {
+		"App\\Controller\\PageController": {"class": "App\\Controller\\PageController", "tags": [{"name": "controller.service_arguments"}]}}}`))
+	aud.RecordClassParent(`App\Controller\PageController`, `App\Controller\BaseController`)
+	aud.RecordMethodDeclared(`App\Controller\BaseController`, "index")
+	aud.RecordMethodCall(`App\Controller\BaseController`, "index", `Vendor\Tracker`, "track")
+
+	results := []symbol.AuditStatus{{Findings: []symbol.Finding{{ContextClass: `Vendor\Tracker`, ContextMethod: "track"}}}}
+	aud.MarkReachability(results)
+	f := results[0].Findings[0]
+	if f.Reachability != "HIGH" || f.ReachedFrom != `App\Controller\PageController::index (controller)` {
+		t.Errorf("got %q from %q, want HIGH from the inherited action", f.Reachability, f.ReachedFrom)
+	}
+}

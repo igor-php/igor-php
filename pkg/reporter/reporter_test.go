@@ -436,6 +436,7 @@ func TestReporter_PrintFindings_GroupsNotResetAndCaches(t *testing.T) {
 				Message: "Mutation of state 'normalizerCache' in Serializer::getNormalizer()", Code: "$this->normalizerCache[$format][$type] = $n;",
 				Severity: "ERROR", Line: 50, ContextClass: `Symfony\Component\Serializer\Serializer`,
 				Category: symbol.CategoryCache, Property: "normalizerCache", CacheKey: "[$format][$type]",
+				Reachability: "HIGH", ReachedFrom: `App\Controller\ApiController::show (controller)`,
 			},
 		},
 	}
@@ -448,8 +449,9 @@ func TestReporter_PrintFindings_GroupsNotResetAndCaches(t *testing.T) {
 		`[VENDOR] ⚠️  Twig\Environment (resettable) — 2 properties mutated but not reset in reset():`,
 		"      globals (addGlobal, line 12), loadedTemplates (load, line 40)",
 		"💡 Hint: Clear these properties in the reset() method.",
-		`[VENDOR] 🗄️  Cache  Symfony\Component\Serializer\Serializer::$normalizerCache  key: [$format][$type]`,
+		`[VENDOR] [HIGH] 🗄️  Cache  Symfony\Component\Serializer\Serializer::$normalizerCache  key: [$format][$type]`,
 		"50 | $this->normalizerCache[$format][$type] = $n;",
+		`↳ reached from App\Controller\ApiController::show (controller)`,
 		// GitHub annotations stay one per finding
 		"::warning file=vendor/twig/twig/src/Environment.php,line=12::[Igor] Property 'globals'",
 		"::warning file=vendor/twig/twig/src/Environment.php,line=40::[Igor] Property 'loadedTemplates'",
@@ -482,6 +484,12 @@ func TestReporter_PrintFindings_GroupsNotResetAndCaches(t *testing.T) {
 	if !strings.Contains(mixed, "[PROJECT] ⚠️  Twig\\Environment (resettable)") || !strings.Contains(mixed, "globals (addGlobal, line 12) [HIGH], loadedTemplates (load, line 40)\n") {
 		t.Errorf("mixed reachability must be shown per property:\n%s", mixed)
 	}
+	high.ReachedFrom = `App\Twig\Listener::onKernelRequest (kernel.request)`
+	mixed = capturePrintFindings(t, &CLIReporter{}, symbol.AuditStatus{FilePath: "/tmp/project/src/S.php", Findings: []symbol.Finding{high, info}}, false)
+	if !strings.Contains(mixed, `↳ globals reached from App\Twig\Listener::onKernelRequest (kernel.request)`) || strings.Contains(mixed, "loadedTemplates reached") {
+		t.Errorf("a grouped property must name its entry point:\n%s", mixed)
+	}
+	high.ReachedFrom = ""
 	info.Reachability = "HIGH"
 	same := capturePrintFindings(t, &CLIReporter{}, symbol.AuditStatus{FilePath: "/tmp/project/src/S.php", Findings: []symbol.Finding{high, info}}, false)
 	if !strings.Contains(same, "[HIGH] ⚠️  Twig\\Environment (resettable)") || strings.Count(same, "[HIGH]") != 1 {
