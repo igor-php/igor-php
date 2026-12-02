@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -278,8 +279,13 @@ func handleExplainSubcommand(args []string, configPath string) error {
 
 	aud := auditor.NewAuditor(cfg)
 
-	// Detect the framework (Symfony, then Laravel)
-	if bridge, _, err := detectFrameworkProject(rootPath, cfg); err == nil {
+	// Detect the framework (Symfony, then Laravel). A Laravel project without Octane stops here, as in
+	// an audit: a matrix built from a directory scan would explain verdicts igor does not give.
+	bridge, _, err := detectFrameworkProject(rootPath, cfg)
+	if errors.Is(err, auditor.ErrOctaneRequired) {
+		return err
+	}
+	if err == nil {
 		aud.UseFramework(bridge)
 	}
 
