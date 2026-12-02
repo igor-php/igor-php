@@ -39,6 +39,7 @@ func SaveBaseline(path string, results []symbol.AuditStatus, rootPath string) er
 		entries := []BaselineEntry{}
 		for _, f := range res.Findings {
 			entries = append(entries, BaselineEntry{
+				RuleID:  f.Rule,
 				Message: f.Message,
 				Line:    f.Line,
 				Reason:  "TODO: Explain why this state mutation is a false positive or safe",
@@ -114,6 +115,7 @@ func FilterFindings(baseline Baseline, filePath string, findings []symbol.Findin
 // StaleBaselineEntry represents a stale entry in the baseline.
 type StaleBaselineEntry struct {
 	FilePath string
+	RuleID   string
 	Message  string
 	Line     int
 }
@@ -163,6 +165,7 @@ func IdentifyStaleEntries(baseline Baseline, results []symbol.AuditStatus, rootP
 			if activeForFile == nil || !activeForFile[entry.Message] {
 				stale = append(stale, StaleBaselineEntry{
 					FilePath: relPath,
+					RuleID:   entry.RuleID,
 					Message:  entry.Message,
 					Line:     entry.Line,
 				})
