@@ -80,3 +80,11 @@ func (v *PHPVisitor) namespaceCount() int {
 	}
 	return count
 }
+
+// leaveListenerForCallback clears the listener flag in a closure or an arrow function: a callback
+// built in a listener may run later, in another request. walk restores the flag after the node.
+func (v *PHPVisitor) leaveListenerForCallback(nodeType string) {
+	if nodeType == "anonymous_function" || nodeType == "arrow_function" {
+		v.inEndOfRequestListener = false
+	}
+}
