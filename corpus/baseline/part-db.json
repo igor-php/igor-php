@@ -12,7 +12,7 @@
         "MagicMethodDestruct ERROR": 1,
         "MissingResetTag ERROR": 2,
         "ProcessStateMutation WARNING": 7,
-        "StateMutation ERROR": 306,
+        "StateMutation ERROR": 297,
         "SuperglobalsUsage WARNING": 31
     }
 }

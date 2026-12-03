@@ -2385,3 +2385,37 @@ func TestPHPVisitor_FreshLocalsAndClosureStatics(t *testing.T) {
 		}
 	}
 }
+
+func TestPHPVisitor_EndOfRequestClear(t *testing.T) {
+	content, err := os.ReadFile(filepath.Join("..", "..", "test", "fixtures", "end_of_request_clear.php"))
+	if err != nil {
+		t.Fatalf("failed to read fixture: %v", err)
+	}
+
+	p := sitter.NewParser()
+	_ = p.SetLanguage(sitter.NewLanguage(php.LanguagePHP()))
+	tree := p.Parse(content, nil)
+	defer tree.Close()
+
+	v := NewVisitor(content, &mockEngine{})
+	v.Walk(tree.RootNode())
+
+	reported := make(map[int]bool)
+	for _, f := range v.Findings() {
+		reported[f.Line] = true
+	}
+
+	// Each line of the fixture says whether it must be reported
+	for i, line := range strings.Split(string(content), "\n") {
+		switch {
+		case strings.Contains(line, "// not reported"):
+			if reported[i+1] {
+				t.Errorf("line %d must not be reported: %s", i+1, strings.TrimSpace(line))
+			}
+		case strings.Contains(line, "// reported"):
+			if !reported[i+1] {
+				t.Errorf("line %d must be reported: %s", i+1, strings.TrimSpace(line))
+			}
+		}
+	}
+}

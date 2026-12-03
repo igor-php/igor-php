@@ -218,6 +218,14 @@ return $this->lexer ??= new Lexer();
 public function clear() { $this->instances = []; }
 ```
 
+### End-of-request Clears
+
+*(Symfony)* A property emptied (`null`, `[]`, `''`) by a listener of an end-of-request event is not reported: a method whose first parameter is typed `ResponseEvent`, `FinishRequestEvent` or `TerminateEvent` runs once each request is handled, and the write drops that request's data before the next one. The writes that store the data in the other methods stay reported, as do `false` and `0` (they can switch a feature off for the next requests), and a method whose parameter is nullable or a union.
+
+```php
+public function onKernelResponse(ResponseEvent $event): void { $this->nonce = null; }
+```
+
 ## Notes
 
 
