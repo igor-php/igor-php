@@ -17,7 +17,7 @@ Igor learns this from `php artisan igor:dump` (registered by `IgorServiceProvide
 discovery), which writes `bootstrap/cache/igor_service_map.json`. If the app cannot boot from the
 CLI, igor falls back to a directory scan and reports more false positives (DTOs, jobs, events...).
 
-The `Illuminate\` and `Laravel\` namespaces are skipped: Octane resets the framework's own state.
+The `Illuminate\` and `Laravel\` namespaces are skipped: Octane resets the framework's own state. A `safe_namespaces` list in `igor.json` replaces them, to audit the framework itself.
 
 ## Fix toolbox
 

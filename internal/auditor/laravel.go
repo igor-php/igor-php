@@ -15,7 +15,7 @@ import (
 
 // LaravelSafeNamespaces are the framework namespaces skipped when a Laravel project is detected:
 // Octane resets the framework's own state between requests.
-var LaravelSafeNamespaces = []string{"Illuminate\\", "Laravel\\"}
+var LaravelSafeNamespaces = config.LaravelSafeNamespaces
 
 // ErrOctaneRequired is returned for a Laravel project without Laravel Octane: igor audits a Laravel
 // application as it runs in a FrankenPHP worker, which Octane provides. igor stops on it instead of

@@ -2,6 +2,10 @@ package config
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -25,6 +29,13 @@ func DefaultConfig() Config {
 	}
 }
 
+// LaravelSafeNamespaces are the framework namespaces skipped on a Laravel project unless igor.json
+// sets safe_namespaces: Octane resets the framework's own state between requests.
+var LaravelSafeNamespaces = []string{"Illuminate\\", "Laravel\\"}
+
+// WarningOutput receives the warnings of LoadConfig (stderr; stdout carries the JSON and MCP output).
+var WarningOutput io.Writer = os.Stderr
+
 // LoadConfig loads the configuration from a file (defaulting to igor.json) in the given root directory.
 func LoadConfig(root string, customConfigPath string) Config {
 	c := DefaultConfig()
@@ -42,11 +53,15 @@ func LoadConfig(root string, customConfigPath string) Config {
 
 	data, err := os.ReadFile(configPath)
 	if err != nil {
+		// No igor.json is the normal case; a file asked for with -c, or one that exists but cannot be read, is not
+		if customConfigPath != "" || !errors.Is(err, fs.ErrNotExist) {
+			warn(configPath, err)
+		}
 		return c
 	}
 	var userConfig Config
 	if err := json.Unmarshal(data, &userConfig); err != nil {
-		// Log or handle error if needed, for now fallback to defaults
+		warn(configPath, err)
 		return c
 	}
 
@@ -54,8 +69,10 @@ func LoadConfig(root string, customConfigPath string) Config {
 	if len(userConfig.Exclude) > 0 {
 		c.Exclude = userConfig.Exclude
 	}
-	if len(userConfig.SafeNamespaces) > 0 {
+	// Present in the file, even empty: "safe_namespaces": [] audits every namespace
+	if userConfig.SafeNamespaces != nil {
 		c.SafeNamespaces = userConfig.SafeNamespaces
+		c.UserSafeNamespaces = true
 	}
 	if userConfig.IgnoreVendors {
 		c.IgnoreVendors = true
@@ -73,6 +90,12 @@ func LoadConfig(root string, customConfigPath string) Config {
 		}
 	}
 	return c
+}
+
+// warn says that the configuration file was not applied, so that an audit does not silently run with
+// the defaults (safe_namespaces, exclude, baseline...) instead of the user's settings.
+func warn(configPath string, err error) {
+	_, _ = fmt.Fprintf(WarningOutput, "⚠️  Igor configuration %s ignored, the defaults are used: %v\n", configPath, err)
 }
 
 // IsExcluded returns true if the given path matches any of the excluded patterns.
@@ -115,6 +138,11 @@ func InitConfig(root string, customConfigPath string) (string, error) {
 		content := string(data)
 		if strings.Contains(content, "symfony/framework-bundle") {
 			projectType = "Symfony"
+		}
+		if strings.Contains(content, "laravel/framework") {
+			projectType = "Laravel"
+			// The written list replaces the defaults when it is loaded again: keep the Laravel ones in it
+			c.SafeNamespaces = append(c.SafeNamespaces, LaravelSafeNamespaces...)
 		}
 	}
 
