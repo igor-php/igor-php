@@ -38,7 +38,8 @@ is not shared (a DTO or entity scanned without the container map), or the write 
 `remove*` on a shared dependency changes it for every request. Typical: `$em->getFilters()->disable('softdeleteable')`, `$translator->setLocale()`, `$client->setDefaultHeader()`.
 
 **Fix**: restore the previous state in `finally`
-(`$filters->disable('x'); try { ... } finally { $filters->enable('x'); }`), use an API that takes
+(`$filters->disable('x'); try { ... } finally { $filters->enable('x'); }`; a setter called again in
+`finally` with the value saved before is not reported), use an API that takes
 the value per call (`$translator->trans($id, [], null, $locale)`), or build a dedicated instance
 (clone, factory) for this request.
 

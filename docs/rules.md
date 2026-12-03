@@ -199,6 +199,14 @@ Igor natively detects when a mutated state is guaranteed to be cleaned up inside
 try { $this->stack[] = $item; } finally { array_pop($this->stack); }
 ```
 
+The same goes for the other balanced save/restore idioms:
+
+- a counter incremented by the method and decremented in `finally` (`++$this->depth; try { ... } finally { $this->depth--; }`, also through a key: `$this->depth[$fiber]--`);
+- a dependency setter called again in `finally` with the value read before (`$orig = $this->app->areExceptionsCaught(); $this->app->setCatchExceptions(false); try { ... } finally { $this->app->setCatchExceptions($orig); }`): no `DetectSingletonMutation` for that setter in the method;
+- a superglobal or `putenv()` value saved in a local and written back in `finally`: neither the save (`$prev = $_SERVER['X'] ?? null`) nor the restore (`$_SERVER['X'] = $prev`, `putenv('X='.$prev)`) is reported. The write the restore undoes still is, when it happens in another method.
+
+A fluent chain on a dependency (`$this->context->setHost()->setPort()`) is one statement: it is reported once.
+
 ### Lazy Init & Reset Writes
 
 Two writes that cannot carry state from one request to the next are not reported: a lazy initialization `$this->x ??= new Foo(...)` whose arguments use no method parameter, local variable, function or method call, request, session or token, and an empty value (`null`, `[]`, `0`, `false`, `''`) written to a property in a method named exactly `clear()`, `close()` or `__destruct()`. `$this->locale ??= $request->getLocale()` (the first request wins) and `clearCache()` stay reported.

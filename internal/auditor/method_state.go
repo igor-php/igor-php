@@ -47,10 +47,20 @@ func (a *Auditor) DropStatelessDependencyCalls(results []symbol.AuditStatus) boo
 	dropped := false
 	for i := range results {
 		kept := results[i].Findings[:0]
+		// A fluent chain ($this->context->setHost()->setPort()) is one statement: once the calls
+		// that change nothing are dropped, its links are reported once
+		chains := make(map[string]bool)
 		for _, f := range results[i].Findings {
 			if f.Callee != nil && !a.mayMutate(normalizeClassName(f.Callee.Class), f.Callee.Method, f.Callee.SharedArgs, f.Callee.UnknownArgs) {
 				dropped = true
 				continue
+			}
+			if f.Rule == symbol.RuleSingletonMutation {
+				key := f.ContextClass + "::" + f.ContextMethod + ":" + strconv.Itoa(f.Line) + ":" + f.Message
+				if chains[key] {
+					continue
+				}
+				chains[key] = true
 			}
 			kept = append(kept, f)
 		}

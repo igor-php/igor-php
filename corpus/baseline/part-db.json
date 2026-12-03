@@ -5,14 +5,14 @@
     "counts": {
         "DetectClosureStateLeak ERROR": 1,
         "DetectClosureStateLeak WARNING": 2,
-        "DetectSingletonMutation ERROR": 98,
+        "DetectSingletonMutation ERROR": 66,
         "ExecutionTerminator ERROR": 1,
         "IncompleteReset WARNING": 13,
         "LocalStaticVariable ERROR": 8,
         "MagicMethodDestruct ERROR": 1,
         "MissingResetTag ERROR": 2,
         "ProcessStateMutation WARNING": 7,
-        "StateMutation ERROR": 310,
+        "StateMutation ERROR": 306,
         "SuperglobalsUsage WARNING": 31
     }
 }

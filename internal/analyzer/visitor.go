@@ -54,12 +54,14 @@ type PHPVisitor struct {
 	localVarTypes      map[string]string
 	declaredProps      map[string]bool
 	finallyCleaned     map[string]bool
-	mutated            map[string]mutationInfo
-	resetted           map[string]bool
-	engine             Engine
-	dependencies       []string
-	nonSharedServices  NonSharedServiceMap
-	localSharedVars    map[string]bool
+	// saveRestore is what the current method saves and puts back in a finally block
+	saveRestore       saveRestore
+	mutated           map[string]mutationInfo
+	resetted          map[string]bool
+	engine            Engine
+	dependencies      []string
+	nonSharedServices NonSharedServiceMap
+	localSharedVars   map[string]bool
 	// localWrapperVars are locals holding a new object built around shared state (clone, new,
 	// collect()): the local itself is fresh, the objects reached through it may not be.
 	localWrapperVars map[string]bool
@@ -119,6 +121,7 @@ func (v *PHPVisitor) walk(n *sitter.Node) {
 	nodeType := n.Kind()
 
 	oldClass, oldMethod, oldIsRes, oldIsReadonly, oldReadonlyProps, oldDeclaredProps, oldIsWorkerSafeClass, oldIsWorkerSafeMethod, oldFinallyCleaned := v.curClass, v.curMethod, v.isReset, v.isReadonlyClass, v.readonlyProps, v.declaredProps, v.isWorkerSafeClass, v.isWorkerSafeMethod, v.finallyCleaned
+	oldSaveRestore := v.saveRestore
 
 	switch nodeType {
 	case "namespace_definition":
@@ -167,6 +170,7 @@ func (v *PHPVisitor) walk(n *sitter.Node) {
 		v.curClass, v.isReset, v.isReadonlyClass, v.readonlyProps, v.declaredProps, v.isWorkerSafeClass = oldClass, oldIsRes, oldIsReadonly, oldReadonlyProps, oldDeclaredProps, oldIsWorkerSafeClass
 	case "method_declaration", "function_definition":
 		v.curMethod, v.isWorkerSafeMethod, v.finallyCleaned = oldMethod, oldIsWorkerSafeMethod, oldFinallyCleaned
+		v.saveRestore = oldSaveRestore
 	}
 }
 
@@ -191,6 +195,7 @@ func (v *PHPVisitor) handleMethodOrFunction(n *sitter.Node, nodeType string) {
 	v.localSharedVars = make(map[string]bool)
 	v.localWrapperVars = make(map[string]bool)
 	v.preScanFinallyCleanups(n)
+	v.saveRestore = v.scanSaveRestore(n)
 	v.recordMethodDeclaration(nodeType)
 	if nodeType == "method_declaration" {
 		v.checkUnsafeRestores(n)
@@ -572,7 +577,7 @@ func (v *PHPVisitor) handleFunctionCall(n *sitter.Node) {
 	}
 
 	rule, exists := v.processStateRule(n, name, isFullyQualified)
-	if !exists {
+	if !exists || v.savesOrRestores(n) {
 		return
 	}
 
@@ -807,7 +812,7 @@ func countArguments(n *sitter.Node) int {
 
 func (v *PHPVisitor) handleVariable(n *sitter.Node) {
 	name := v.getContent(n)
-	if isSuperglobal(name) && !isEnvRead(n, v.getContent) {
+	if isSuperglobal(name) && !isEnvRead(n, v.getContent) && !v.savesOrRestores(n) {
 		v.addFinding(n, symbol.RuleSuperglobalsUsage, fmt.Sprintf("Usage of PHP Superglobal %s is discouraged in Worker mode.", name), v.hint("superglobal", "Use the Symfony Request object ($request->query, $request->request, etc.) instead."), "WARNING")
 	}
 }
@@ -1429,7 +1434,7 @@ func (v *PHPVisitor) dependencyMutationMessage(propName string) string {
 
 // detectSingletonMutation flags runtime mutations on injected dependencies unless they are resettable.
 func (v *PHPVisitor) detectSingletonMutation(n *sitter.Node, propName, methodName string, isDirectProp bool) {
-	if !hasMutationPrefix(methodName) {
+	if !hasMutationPrefix(methodName) || v.restoresDependencyCall(n) {
 		return
 	}
 
@@ -1977,6 +1982,13 @@ func (v *PHPVisitor) getFinallyCleanedProperties(finallyNode *sitter.Node) map[s
 			v.checkFinallyAssignment(node, cleanups)
 		case "unset_statement":
 			v.checkFinallyUnset(node, cleanups)
+		case "update_expression":
+			// $this->depth-- (or $this->depth[$key]--): undoes the method's increment, see preScanFinallyCleanups
+			if strings.HasSuffix(v.getContent(node), "--") || strings.HasPrefix(v.getContent(node), "--") {
+				if prop, ok := v.thisPropertyOf(node.NamedChild(0)); ok {
+					cleanups["--"+prop] = true
+				}
+			}
 		}
 
 		for i := uint(0); i < node.ChildCount(); i++ {
@@ -2060,6 +2072,13 @@ func (v *PHPVisitor) preScanFinallyCleanups(n *sitter.Node) {
 				if child.Kind() == "finally_clause" {
 					cleanups := v.getFinallyCleanedProperties(child)
 					for prop := range cleanups {
+						if counter, ok := strings.CutPrefix(prop, "--"); ok {
+							// A counter decremented in a finally is only balanced if the method increments it
+							if v.balancedCounter(n, counter) {
+								v.finallyCleaned[counter] = true
+							}
+							continue
+						}
 						v.finallyCleaned[prop] = true
 					}
 				}
@@ -2070,4 +2089,88 @@ func (v *PHPVisitor) preScanFinallyCleanups(n *sitter.Node) {
 		}
 	}
 	preScanFinally(body)
+}
+
+// thisPropertyOf returns the property of $this that n reads or writes, through any subscripts:
+// $this->depth and $this->depth[$fiber] both give depth.
+func (v *PHPVisitor) thisPropertyOf(n *sitter.Node) (string, bool) {
+	for n != nil && n.Kind() == "subscript_expression" {
+		n = n.Child(0)
+	}
+	if n == nil {
+		return "", false
+	}
+	return v.isPropertyFetchOnThis(n)
+}
+
+// balancedCounter tells whether every write to a property of $this in a method is a counter
+// that the method increments and puts back in its finally blocks: the same target ($this->depth
+// or $this->depth[$fiber]) incremented by one as many times outside the finally blocks as it is
+// decremented by one inside them, with no other write.
+//
+//	++$this->depth; / $this->depth += 1; / $this->depth[$f] = ($this->depth[$f] ?? 0) + 1;
+//	try { ... } finally { $this->depth--; }
+func (v *PHPVisitor) balancedCounter(method *sitter.Node, prop string) bool {
+	target, increments, decrements, other := "", 0, 0, false
+	write := func(n, left *sitter.Node, delta int) {
+		t := v.getContent(left)
+		inFinally := enclosingFinally(n, method) != nil
+		switch {
+		case target != "" && t != target:
+			other = true
+		case delta == 1 && !inFinally:
+			increments++
+		case delta == -1 && inFinally:
+			decrements++
+		default:
+			other = true
+		}
+		target = t
+	}
+	walkSameScope(method.ChildByFieldName("body"), func(n *sitter.Node) {
+		switch n.Kind() {
+		case "update_expression":
+			left := n.NamedChild(0)
+			if p, ok := v.thisPropertyOf(left); ok && p == prop {
+				delta := -1
+				if strings.Contains(v.getContent(n), "++") {
+					delta = 1
+				}
+				write(n, left, delta)
+			}
+		case "augmented_assignment_expression", "assignment_expression":
+			left := n.ChildByFieldName("left")
+			if p, ok := v.thisPropertyOf(left); ok && p == prop {
+				write(n, left, v.counterStep(n, left))
+			}
+		}
+	})
+	return !other && increments > 0 && increments == decrements
+}
+
+// counterStep returns +1 or -1 for an assignment that adds or removes one to its own target
+// ($x += 1, $x -= 1, $x = $x + 1, $x = ($x ?? 0) + 1), and 0 for any other assignment.
+func (v *PHPVisitor) counterStep(n, left *sitter.Node) int {
+	compact := func(s string) string { return strings.Join(strings.Fields(s), "") }
+	target, right := compact(v.getContent(left)), compact(v.getContent(n.ChildByFieldName("right")))
+	if n.Kind() == "augmented_assignment_expression" {
+		op := n.ChildByFieldName("operator")
+		if op == nil || right != "1" {
+			return 0
+		}
+		switch v.getContent(op) {
+		case "+=":
+			return 1
+		case "-=":
+			return -1
+		}
+		return 0
+	}
+	switch right {
+	case target + "+1", "(" + target + "??0)+1":
+		return 1
+	case target + "-1":
+		return -1
+	}
+	return 0
 }
