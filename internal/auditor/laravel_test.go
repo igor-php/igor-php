@@ -155,3 +155,20 @@ func TestUseFramework_LaravelSafeNamespaces(t *testing.T) {
 		}
 	})
 }
+
+// igor init writes the safe namespaces to igor.json: loading that untouched file must not start
+// auditing the Laravel framework.
+func TestUseFramework_InitConfigOnLaravelKeepsTheFrameworkSafe(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "composer.json"), []byte(`{"require": {"laravel/framework": "^13.0"}}`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := config.InitConfig(dir, ""); err != nil {
+		t.Fatal(err)
+	}
+	a := NewAuditor(config.LoadConfig(dir, ""))
+	a.UseFramework(&SymfonyBridge{Framework: FrameworkLaravel})
+	if !a.IsSafeNamespace("Illuminate\\View\\Factory") || !a.IsSafeNamespace("Laravel\\Octane\\Octane") {
+		t.Errorf("expected Illuminate\\ and Laravel\\ to stay safe after igor init, got %v", a.Config.SafeNamespaces)
+	}
+}

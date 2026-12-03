@@ -18,7 +18,7 @@ You can customize Igor's behavior by creating an `igor.json` file at the root of
 ```
 
 - **exclude**: List of directories to skip during indexing.
-- **safe_namespaces**: Igor will ignore state mutations in classes starting with these prefixes (defaults: `Symfony\`, `Doctrine\`, `Psr\`, `Twig\`, `ApiPlatform\`, `IgorPhp\IgorBundle\`, plus `Illuminate\` and `Laravel\` on a Laravel project). A list set here replaces all of them, the Laravel ones included: to audit the framework itself, keep only what you trust, for example `["Psr\\"]`.
+- **safe_namespaces**: Igor will ignore state mutations in classes starting with these prefixes (defaults: `Symfony\`, `Doctrine\`, `Psr\`, `Twig\`, `ApiPlatform\`, `IgorPhp\IgorBundle\`, plus `Illuminate\` and `Laravel\` on a Laravel project). A list set here, even empty, replaces all of them, the Laravel ones included: to audit the framework itself, keep only what you trust, for example `["Psr\\"]`, or `[]` to audit everything. `igor init` writes the Laravel ones into the file on a Laravel project.
 - **scan_vendors**: List of sub-directories within `vendor/` to scan recursively.
 - **ignore_vendors**: Set to `true` to skip auditing all services located within the `vendor/` directory. Defaults to `false`.
 - **baseline**: Path to a baseline file containing findings to ignore. Defaults to `igor-baseline.json` at the project root, which is loaded automatically when present.

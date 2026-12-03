@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -362,5 +363,36 @@ func TestLoadConfig_UserSafeNamespaces(t *testing.T) {
 	}
 	if cfg := LoadConfig(dir, ""); !cfg.UserSafeNamespaces {
 		t.Error("safe_namespaces from igor.json should be flagged as the user's")
+	}
+}
+
+func TestLoadConfig_EmptySafeNamespacesAuditsEverything(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "igor.json"), []byte(`{"safe_namespaces": []}`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	cfg := LoadConfig(dir, "")
+	if len(cfg.SafeNamespaces) != 0 || !cfg.UserSafeNamespaces {
+		t.Errorf("an explicit empty list should replace the defaults, got %v (user: %v)", cfg.SafeNamespaces, cfg.UserSafeNamespaces)
+	}
+}
+
+func TestInitConfig_LaravelKeepsTheFrameworkSafe(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "composer.json"), []byte(`{"require": {"laravel/framework": "^13.0"}}`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	projectType, err := InitConfig(dir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if projectType != "Laravel" {
+		t.Errorf("expected a Laravel project, got %q", projectType)
+	}
+	cfg := LoadConfig(dir, "")
+	for _, ns := range LaravelSafeNamespaces {
+		if !slices.Contains(cfg.SafeNamespaces, ns) {
+			t.Errorf("igor init should keep %s safe on a Laravel project, got %v", ns, cfg.SafeNamespaces)
+		}
 	}
 }

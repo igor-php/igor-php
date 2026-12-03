@@ -29,6 +29,10 @@ func DefaultConfig() Config {
 	}
 }
 
+// LaravelSafeNamespaces are the framework namespaces skipped on a Laravel project unless igor.json
+// sets safe_namespaces: Octane resets the framework's own state between requests.
+var LaravelSafeNamespaces = []string{"Illuminate\\", "Laravel\\"}
+
 // WarningOutput receives the warnings of LoadConfig (stderr; stdout carries the JSON and MCP output).
 var WarningOutput io.Writer = os.Stderr
 
@@ -65,7 +69,8 @@ func LoadConfig(root string, customConfigPath string) Config {
 	if len(userConfig.Exclude) > 0 {
 		c.Exclude = userConfig.Exclude
 	}
-	if len(userConfig.SafeNamespaces) > 0 {
+	// Present in the file, even empty: "safe_namespaces": [] audits every namespace
+	if userConfig.SafeNamespaces != nil {
 		c.SafeNamespaces = userConfig.SafeNamespaces
 		c.UserSafeNamespaces = true
 	}
@@ -133,6 +138,11 @@ func InitConfig(root string, customConfigPath string) (string, error) {
 		content := string(data)
 		if strings.Contains(content, "symfony/framework-bundle") {
 			projectType = "Symfony"
+		}
+		if strings.Contains(content, "laravel/framework") {
+			projectType = "Laravel"
+			// The written list replaces the defaults when it is loaded again: keep the Laravel ones in it
+			c.SafeNamespaces = append(c.SafeNamespaces, LaravelSafeNamespaces...)
 		}
 	}
 
