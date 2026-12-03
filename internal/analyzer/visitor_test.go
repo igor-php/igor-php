@@ -2450,6 +2450,57 @@ namespace B {
 	}
 }
 
+func TestPHPVisitor_EndOfRequestState(t *testing.T) {
+	content, err := os.ReadFile(filepath.Join("..", "..", "test", "fixtures", "end_of_request_state.php"))
+	if err != nil {
+		t.Fatalf("failed to read fixture: %v", err)
+	}
+
+	p := sitter.NewParser()
+	_ = p.SetLanguage(sitter.NewLanguage(php.LanguagePHP()))
+	tree := p.Parse(content, nil)
+	defer tree.Close()
+
+	v := NewVisitor(content, &mockEngine{})
+	v.Walk(tree.RootNode())
+
+	severity := make(map[int]string)
+	for _, f := range v.Findings() {
+		if f.Rule == symbol.RuleStateMutation {
+			severity[f.Line] = f.Severity
+		}
+	}
+
+	// Each marked line says the severity its StateMutation must have
+	for i, line := range strings.Split(string(content), "\n") {
+		var want string
+		switch {
+		case strings.Contains(line, "// warning"):
+			want = "WARNING"
+		case strings.Contains(line, "// error"):
+			want = "ERROR"
+		default:
+			if got, ok := severity[i+1]; ok {
+				t.Errorf("line %d: unexpected %s: %s", i+1, got, strings.TrimSpace(line))
+			}
+			continue
+		}
+		if got := severity[i+1]; got != want {
+			t.Errorf("line %d: got %q, want %s: %s", i+1, got, want, strings.TrimSpace(line))
+		}
+	}
+
+	named := false
+	for _, f := range v.Findings() {
+		if f.Line == 23 && f.Rule == symbol.RuleStateMutation {
+			named = strings.Contains(f.Message, "emptied at the end of each request by onKernelResponse()")
+		}
+	}
+	if !named {
+		t.Errorf("the warning on line 23 ($this->sha = []) must name the listener")
+	}
+}
+
 func TestPHPVisitor_GlobalStateWrites(t *testing.T) {
 	content, err := os.ReadFile(filepath.Join("..", "..", "test", "fixtures", "global_state.php"))
 	if err != nil {
