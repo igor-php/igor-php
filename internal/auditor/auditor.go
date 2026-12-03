@@ -93,7 +93,8 @@ func (a *Auditor) UseFramework(b *SymfonyBridge) {
 	if b == nil {
 		return
 	}
-	if b.Framework == FrameworkLaravel {
+	// safe_namespaces in igor.json replaces the defaults, the Laravel ones included: the framework itself can be audited
+	if b.Framework == FrameworkLaravel && !a.Config.UserSafeNamespaces {
 		a.Config.SafeNamespaces = append(a.Config.SafeNamespaces, LaravelSafeNamespaces...)
 	}
 	a.LoadSymfonyAliases()

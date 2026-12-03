@@ -131,3 +131,27 @@ func TestDetectLaravel_OctaneMissing(t *testing.T) {
 		t.Errorf("a failure that is not exit code 3 must not be read as a missing Octane: %v", err)
 	}
 }
+
+func TestUseFramework_LaravelSafeNamespaces(t *testing.T) {
+	t.Run("defaults skip the framework", func(t *testing.T) {
+		a := NewAuditor(config.DefaultConfig())
+		a.UseFramework(&SymfonyBridge{Framework: FrameworkLaravel})
+		if !a.IsSafeNamespace("Illuminate\\View\\Factory") || !a.IsSafeNamespace("Laravel\\Octane\\Octane") {
+			t.Error("expected Illuminate\\ and Laravel\\ to be safe by default")
+		}
+	})
+
+	t.Run("safe_namespaces from igor.json audits the framework", func(t *testing.T) {
+		cfg := config.DefaultConfig()
+		cfg.SafeNamespaces = []string{"Psr\\"}
+		cfg.UserSafeNamespaces = true
+		a := NewAuditor(cfg)
+		a.UseFramework(&SymfonyBridge{Framework: FrameworkLaravel})
+		if a.IsSafeNamespace("Illuminate\\View\\Factory") || a.IsSafeNamespace("Laravel\\Octane\\Octane") {
+			t.Errorf("expected the user's safe_namespaces to replace the Laravel defaults, got %v", a.Config.SafeNamespaces)
+		}
+		if !a.IsSafeNamespace("Psr\\Log\\LoggerInterface") {
+			t.Error("expected the user's own safe namespace to stay safe")
+		}
+	})
+}

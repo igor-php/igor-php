@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -306,3 +307,60 @@ func TestDefaultConfig(t *testing.T) {
 	}
 }
 
+
+// captureWarnings returns what LoadConfig writes to WarningOutput.
+func captureWarnings(t *testing.T) *strings.Builder {
+	t.Helper()
+	var out strings.Builder
+	previous := WarningOutput
+	WarningOutput = &out
+	t.Cleanup(func() { WarningOutput = previous })
+	return &out
+}
+
+func TestLoadConfig_WarnsWhenTheFileIsNotApplied(t *testing.T) {
+	t.Run("invalid JSON", func(t *testing.T) {
+		dir := t.TempDir()
+		// What a shell echo leaves of "Nothing\\Safe\\": invalid escapes, so the whole file used to be dropped silently
+		if err := os.WriteFile(filepath.Join(dir, "igor.json"), []byte(`{"safe_namespaces": ["Nothing\Safe\"]}`), 0644); err != nil {
+			t.Fatal(err)
+		}
+		out := captureWarnings(t)
+		cfg := LoadConfig(dir, "")
+		if !strings.Contains(out.String(), filepath.Join(dir, "igor.json")) || !strings.Contains(out.String(), "ignored") {
+			t.Errorf("expected a warning naming the file, got %q", out.String())
+		}
+		if cfg.UserSafeNamespaces {
+			t.Error("the defaults apply when the file is invalid")
+		}
+	})
+
+	t.Run("missing file given with -c", func(t *testing.T) {
+		out := captureWarnings(t)
+		LoadConfig(t.TempDir(), filepath.Join(t.TempDir(), "custom.json"))
+		if !strings.Contains(out.String(), "custom.json") {
+			t.Errorf("expected a warning for the missing custom config, got %q", out.String())
+		}
+	})
+
+	t.Run("no igor.json is not a problem", func(t *testing.T) {
+		out := captureWarnings(t)
+		LoadConfig(t.TempDir(), "")
+		if out.Len() != 0 {
+			t.Errorf("expected no warning without igor.json, got %q", out.String())
+		}
+	})
+}
+
+func TestLoadConfig_UserSafeNamespaces(t *testing.T) {
+	dir := t.TempDir()
+	if cfg := LoadConfig(dir, ""); cfg.UserSafeNamespaces {
+		t.Error("the defaults are not user safe namespaces")
+	}
+	if err := os.WriteFile(filepath.Join(dir, "igor.json"), []byte(`{"safe_namespaces": ["Psr\\"]}`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if cfg := LoadConfig(dir, ""); !cfg.UserSafeNamespaces {
+		t.Error("safe_namespaces from igor.json should be flagged as the user's")
+	}
+}

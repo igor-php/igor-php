@@ -30,6 +30,9 @@ type Config struct {
 	StdinContent           []byte            `json:"-"` // Internal: set if file content is provided via stdin
 	IncludeIgnored         bool              `json:"-"` // Internal: set if --include-ignored is used
 	ShowAll                bool              `json:"-"` // Internal: set if --show-all is used
+	// UserSafeNamespaces is set when igor.json defines safe_namespaces: the list then replaces the
+	// framework defaults, including the Laravel ones (Illuminate\, Laravel\), so the framework can be audited
+	UserSafeNamespaces bool `json:"-"`
 }
 
 // NormalizePath translates a physical path (which may be a resolved symlink)
