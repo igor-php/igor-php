@@ -78,7 +78,8 @@ func (v *PHPVisitor) emptiesTargets(target, value *sitter.Node) bool {
 		// A skipped element: [, $this->a]
 		return true
 	case target.Kind() == "variable_name":
-		return true
+		// A local is not state, a variable bound to the global scope is
+		return !v.isGlobalVariable(target)
 	case target.Kind() == "list_literal":
 		return v.emptiesList(target, value)
 	case v.isThisProperty(target) || v.isOwnStaticProperty(target):

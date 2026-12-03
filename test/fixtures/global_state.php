@@ -58,8 +58,52 @@ class TenantContext
     }
 }
 
+final readonly class ReadonlyTenantContext
+{
+    public function __construct(string $tenant)
+    {
+        $GLOBALS['tenant'] = $tenant; // reported: the global outlives this readonly object
+    }
+}
+
+class ScopeEdgeCases
+{
+    public function destructuring(string $tenant): void
+    {
+        global $currentTenant;
+        [$currentTenant] = [$tenant]; // reported: a destructuring into a global
+    }
+
+    public function nestedFunction(string $tenant): void
+    {
+        global $outerTenant;
+        $helper = static fn (string $x): string => strtoupper($x);
+        $outerTenant = $helper($tenant); // reported: the arrow function did not drop the binding
+    }
+
+    public function arrowFunctionCapturesByValue(): callable
+    {
+        global $counter;
+
+        return fn () => $counter++; // not reported: the arrow function increments its own copy
+    }
+
+    public function unsetDropsTheBinding(): void
+    {
+        global $detached;
+        unset($detached);
+        $detached = 1; // not reported: a local again
+    }
+}
+
 function app_helper(string $tenant): void
 {
     global $helperTenant;
     $helperTenant = $tenant; // reported: a plain function writes the global scope too
+
+    function nested_helper(): void
+    {
+    }
+
+    $helperTenant .= '!'; // reported: declaring a nested function does not drop the binding
 }

@@ -2468,15 +2468,19 @@ func TestPHPVisitor_GlobalStateWrites(t *testing.T) {
 		got[f.Line] = f.Rule + ": " + f.Message
 	}
 	want := map[int]string{
-		11: "StateMutation: Mutation of global variable '$GLOBALS['tenant']' in TenantContext::viaGlobalsArray()",
-		12: "StateMutation: Mutation of global variable '$GLOBALS['config']' in TenantContext::viaGlobalsArray()",
-		18: "StateMutation: Mutation of global variable '$currentTenant' in TenantContext::viaGlobalKeyword()",
-		19: "StateMutation: Mutation of global variable '$requestCount' in TenantContext::viaGlobalKeyword()",
-		35: "StateMutation: Mutation of global variable '$inner' in TenantContext::closureScope()",
-		43: "ProcessStateMutation: Method 'Locale::setDefault' modifies the global PHP process state.",
-		44: "ProcessStateMutation: Method 'Locale::setDefault' modifies the global PHP process state.",
-		45: "ProcessStateMutation: Function 'locale_set_default' modifies the global PHP process state.",
-		64: "StateMutation: Mutation of global variable '$helperTenant' in app_helper()",
+		11:  "StateMutation: Mutation of global variable '$GLOBALS['tenant']' in TenantContext::viaGlobalsArray()",
+		12:  "StateMutation: Mutation of global variable '$GLOBALS['config']' in TenantContext::viaGlobalsArray()",
+		18:  "StateMutation: Mutation of global variable '$currentTenant' in TenantContext::viaGlobalKeyword()",
+		19:  "StateMutation: Mutation of global variable '$requestCount' in TenantContext::viaGlobalKeyword()",
+		35:  "StateMutation: Mutation of global variable '$inner' in TenantContext::closureScope()",
+		43:  "ProcessStateMutation: Method 'Locale::setDefault' modifies the global PHP process state.",
+		44:  "ProcessStateMutation: Method 'Locale::setDefault' modifies the global PHP process state.",
+		45:  "ProcessStateMutation: Function 'locale_set_default' modifies the global PHP process state.",
+		65:  "StateMutation: Mutation of global variable '$GLOBALS['tenant']' in ReadonlyTenantContext::__construct()",
+		74:  "StateMutation: Mutation of global variable '$currentTenant' in ScopeEdgeCases::destructuring()",
+		81:  "StateMutation: Mutation of global variable '$outerTenant' in ScopeEdgeCases::nestedFunction()",
+		102: "StateMutation: Mutation of global variable '$helperTenant' in app_helper()",
+		108: "StateMutation: Mutation of global variable '$helperTenant' in app_helper()",
 	}
 	for line, msg := range want {
 		if got[line] != msg {

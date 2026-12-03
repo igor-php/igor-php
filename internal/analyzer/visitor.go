@@ -183,10 +183,13 @@ func (v *PHPVisitor) walk(n *sitter.Node) {
 	leaveGlobalScope()
 }
 
-// enterGlobalScope gives a closure its own set of `global` variables: `global $x;` inside it does not
-// bind $x in the enclosing function. The returned function restores the enclosing set.
+// enterGlobalScope gives each function its own set of `global` variables: `global $x;` binds $x in
+// that function only, and an arrow function captures the enclosing variables by value. The
+// returned function restores the enclosing set.
 func (v *PHPVisitor) enterGlobalScope(nodeType string) func() {
-	if nodeType != "anonymous_function" {
+	switch nodeType {
+	case "anonymous_function", "arrow_function", "function_definition", "method_declaration":
+	default:
 		return func() {}
 	}
 	enclosing := v.globalVars
@@ -449,6 +452,12 @@ func (v *PHPVisitor) scanPropertyNode(n *sitter.Node) {
 }
 
 func (v *PHPVisitor) handleUnset(n *sitter.Node) {
+	// unset($x) drops the local reference that `global $x;` created: later writes are local
+	for i := uint(0); i < n.NamedChildCount(); i++ {
+		if c := n.NamedChild(i); c.Kind() == "variable_name" {
+			delete(v.globalVars, v.getContent(c))
+		}
+	}
 	if v.curMethod != "reset" {
 		return
 	}
@@ -872,7 +881,16 @@ func isSuperglobal(name string) bool {
 }
 
 func (v *PHPVisitor) handleMutation(n *sitter.Node) {
-	if n == nil || v.skipsMutations() {
+	if n == nil {
+		return
+	}
+	// The global scope outlives the object: a readonly class or a constructor writing it still
+	// changes the worker's state, so this check comes before the instance-state exclusions
+	if base := globalWriteBase(n); base != nil && v.isGlobalVariable(base) {
+		v.handleGlobalVariableWrite(base)
+		return
+	}
+	if v.skipsMutations() {
 		return
 	}
 	if targets := writeTargets(n); targets != nil {
@@ -908,9 +926,24 @@ func (v *PHPVisitor) handleMutation(n *sitter.Node) {
 				v.handleMutation(c)
 			}
 		}
-	case "variable_name":
-		v.handleGlobalVariableWrite(n)
 	}
+}
+
+// globalWriteBase returns the variable a write target starts from ($x, $x['a']['b']), or nil.
+func globalWriteBase(n *sitter.Node) *sitter.Node {
+	for n != nil && n.Kind() == "subscript_expression" {
+		n = n.Child(0)
+	}
+	if n != nil && n.Kind() == "variable_name" {
+		return n
+	}
+	return nil
+}
+
+// isGlobalVariable reports $GLOBALS and the variables bound by `global $x;` in the current function.
+func (v *PHPVisitor) isGlobalVariable(n *sitter.Node) bool {
+	name := v.getContent(n)
+	return name == "$GLOBALS" || v.globalVars[name]
 }
 
 // recordGlobalDeclaration remembers the variables that `global $a, $b;` binds to the global scope:
@@ -930,10 +963,8 @@ func (v *PHPVisitor) recordGlobalDeclaration(n *sitter.Node) {
 // declared `global`: the worker script keeps its global variables from one request to the next.
 func (v *PHPVisitor) handleGlobalVariableWrite(n *sitter.Node) {
 	name := v.getContent(n)
-	if name != "$GLOBALS" && !v.globalVars[name] {
-		return
-	}
-	if v.curMethod == "reset" {
+	// Code outside a function runs once, at boot; reset() is the cleanup
+	if v.curMethod == "" || v.curMethod == "reset" {
 		return
 	}
 	target := name
