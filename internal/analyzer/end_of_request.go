@@ -20,21 +20,21 @@ func (v *PHPVisitor) isEndOfRequestListener(method *sitter.Node) bool {
 	if params == nil {
 		return false
 	}
-	for i := uint(0); i < params.NamedChildCount(); i++ {
-		param := params.NamedChild(i)
-		if param.Kind() != "simple_parameter" {
-			// The event is the first parameter: a promoted or variadic one is not an event
-			return false
-		}
-		typeNode := param.ChildByFieldName("type")
-		if typeNode == nil || typeNode.Kind() != "named_type" {
-			// No type, a union (ResponseEvent|Foo) or a nullable type: the method may be called
-			// with something else
-			return false
-		}
-		return endOfRequestEvents[v.resolveFQCN(v.getContent(typeNode))]
+	if params.NamedChildCount() == 0 {
+		return false
 	}
-	return false
+	param := params.NamedChild(0)
+	if param.Kind() != "simple_parameter" {
+		// The event is the first parameter: a promoted or variadic one is not an event
+		return false
+	}
+	typeNode := param.ChildByFieldName("type")
+	if typeNode == nil || typeNode.Kind() != "named_type" {
+		// No type, a union (ResponseEvent|Foo) or a nullable type: the method may be called
+		// with something else
+		return false
+	}
+	return endOfRequestEvents[v.resolveFQCN(v.getContent(typeNode))]
 }
 
 // isEndOfRequestClear reports a property emptied by an end-of-request listener (#110 corpus triage):
