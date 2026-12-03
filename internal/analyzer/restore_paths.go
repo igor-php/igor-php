@@ -43,20 +43,35 @@ func guardsOf(n, boundary *sitter.Node) ([]guard, bool) {
 	return guards, true
 }
 
-// restoreRunsWhenNeeded tells whether a restore in the finally block fin runs on every path that
-// needs it: the only ifs around it test the saved value (if (false === $prev) { putenv('X'); }
-// else { putenv('X='.$prev); }) or whether the function exists (if (\function_exists('putenv'))).
-func (v *PHPVisitor) restoreRunsWhenNeeded(n, fin *sitter.Node, saved map[string]bool) bool {
+// restoreRunsWhenNeeded tells whether a restore in the finally block fin runs every time: nothing
+// before it in the finally block exits, and the only ifs around it check whether a function
+// exists (if (\function_exists('putenv'))). With testsSaved, an if testing the saved value is
+// also allowed: unset($_ENV['X']) under if ($empty === $_ENV['X'] = $prev[0]) only completes a
+// restore that already ran.
+func (v *PHPVisitor) restoreRunsWhenNeeded(n, fin *sitter.Node, saved map[string]bool, testsSaved bool) bool {
 	guards, ok := guardsOf(n, fin)
-	if !ok {
+	if !ok || exitsBetween(fin, fin.StartByte(), n.StartByte()) {
 		return false
 	}
 	for _, g := range guards {
-		if !v.mentionsLocal(g.cond, saved) && !v.isFunctionExistsCheck(g.cond) {
+		if !v.isFunctionExistsCheck(g.cond) && (!testsSaved || !v.mentionsLocal(g.cond, saved)) {
 			return false
 		}
 	}
 	return true
+}
+
+// exitsBetween tells whether n holds, between from and to, a statement that can leave the
+// method or the loop before reaching to: return, throw, exit, break, continue, goto.
+func exitsBetween(n *sitter.Node, from, to uint) bool {
+	found := false
+	walkSameScope(n, func(c *sitter.Node) {
+		switch c.Kind() {
+		case "return_statement", "throw_expression", "exit_statement", "break_statement", "continue_statement", "goto_statement":
+			found = found || (c.StartByte() >= from && c.StartByte() < to)
+		}
+	})
+	return found
 }
 
 // mentionsLocal tells whether n mentions one of the locals.
@@ -185,35 +200,49 @@ func (v *PHPVisitor) unsetOrRestore(n *sitter.Node, candidates map[string]bool) 
 	return local
 }
 
-// sameCounterPath tells whether a decrement in a finally block runs on the same paths as an
-// increment: under the same ifs, the innermost one allowed to test the same variable another way
+// sameCounterPath tells whether a decrement runs on the same paths as an increment: under the
+// same ifs, except that Monolog's fiber check may be spelled two ways
 // (null !== ($fiber = \Fiber::getCurrent()) when incrementing, isset($fiber) when decrementing).
 func (v *PHPVisitor) sameCounterPath(inc, dec []guard) bool {
 	if len(inc) != len(dec) {
 		return false
 	}
-	compact := func(n *sitter.Node) string { return strings.Join(strings.Fields(v.getContent(n)), "") }
 	for i := range inc {
 		if inc[i].els != dec[i].els {
 			return false
 		}
-		if compact(inc[i].cond) == compact(dec[i].cond) {
-			continue
-		}
-		if i != len(inc)-1 || !v.shareLocal(inc[i].cond, dec[i].cond) {
+		if compactCode(v.getContent(inc[i].cond)) != compactCode(v.getContent(dec[i].cond)) && !v.sameFiberCheck(inc[i].cond, dec[i].cond) {
 			return false
 		}
 	}
 	return true
 }
 
-// shareLocal tells whether two conditions test a same local variable.
-func (v *PHPVisitor) shareLocal(a, b *sitter.Node) bool {
-	locals := make(map[string]bool)
-	walkSameScope(a, func(c *sitter.Node) {
-		if c.Kind() == "variable_name" && v.getContent(c) != "$this" {
-			locals[v.getContent(c)] = true
+func compactCode(s string) string { return strings.Join(strings.Fields(s), "") }
+
+// sameFiberCheck tells whether two conditions both test that the code runs in a fiber:
+// null !== ($fiber = \Fiber::getCurrent()), then isset($fiber) or null !== $fiber.
+func (v *PHPVisitor) sameFiberCheck(inc, dec *sitter.Node) bool {
+	fiber := ""
+	walkSameScope(inc, func(c *sitter.Node) {
+		if c.Kind() == "assignment_expression" && c.ChildByFieldName("left") != nil && c.ChildByFieldName("left").Kind() == "variable_name" {
+			if strings.TrimPrefix(compactCode(v.getContent(c.ChildByFieldName("right"))), `\`) == "Fiber::getCurrent()" {
+				fiber = v.getContent(c.ChildByFieldName("left"))
+			}
 		}
 	})
-	return v.mentionsLocal(b, locals)
+	if fiber == "" {
+		return false
+	}
+	assign := "(" + fiber + "=\\Fiber::getCurrent())"
+	switch strings.ReplaceAll(compactCode(v.getContent(inc)), "("+fiber+"=Fiber::getCurrent())", assign) {
+	case "(null!==" + assign + ")", "(" + assign + "!==null)":
+	default:
+		return false
+	}
+	switch compactCode(v.getContent(dec)) {
+	case "(isset(" + fiber + "))", "(null!==" + fiber + ")", "(" + fiber + "!==null)":
+		return true
+	}
+	return false
 }

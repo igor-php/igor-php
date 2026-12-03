@@ -200,6 +200,44 @@ class Counters
         }
     }
 
+    public function oppositePaths(bool $enabled): void
+    {
+        if ($enabled) {
+            ++$this->level; // level incremented when enabled
+        }
+        try {
+            $this->work();
+        } finally {
+            if (!$enabled) {
+                --$this->level; // level decremented when disabled
+            }
+        }
+    }
+
+    public function decrementedSometimes(bool $enabled): void
+    {
+        ++$this->depth['x']; // depth incremented always
+        if ($enabled) {
+            try {
+                $this->work();
+            } finally {
+                $this->depth['x']--; // depth decremented only when enabled
+            }
+        }
+    }
+
+    public function sameOuterIf(bool $enabled): void
+    {
+        if ($enabled) {
+            ++$this->calls;
+            try {
+                $this->work();
+            } finally {
+                $this->calls--;
+            }
+        }
+    }
+
     private function work(): void
     {
     }
@@ -285,6 +323,47 @@ class Settings
         }
     }
 
+    public function restoredForOneValue(): void
+    {
+        $old = $this->translator->getLocale();
+        $this->translator->setLocale('fr'); // locale changed, restored for en only
+        try {
+            $this->work();
+        } finally {
+            if ($old === 'en') {
+                $this->translator->setLocale($old); // locale restored for en only
+            }
+        }
+    }
+
+    public function skippedRestore(bool $skip): void
+    {
+        $old = $this->translator->getLocale();
+        $this->translator->setLocale('fr'); // locale changed, restore skippable
+        try {
+            $this->work();
+        } finally {
+            if ($skip) {
+                return;
+            }
+            $this->translator->setLocale($old); // locale restore skippable
+        }
+    }
+
+    public function returnBeforeTry(bool $skip): void
+    {
+        $old = $this->translator->getLocale();
+        $this->translator->setLocale('fr'); // locale changed, return before try
+        if ($skip) {
+            return;
+        }
+        try {
+            $this->work();
+        } finally {
+            $this->translator->setLocale($old);
+        }
+    }
+
     public function changedValue(): void
     {
         $old = getenv('X');
@@ -360,6 +439,15 @@ class Settings
 		"locale left to fr":                       {"DetectSingletonMutation"},
 		"calls incremented only when enabled":     {"StateMutation"},
 		"calls always decremented":                {"StateMutation"},
+		"level incremented when enabled":          {"StateMutation"},
+		"level decremented when disabled":         {"StateMutation"},
+		"depth incremented always":                {"StateMutation"},
+		"depth decremented only when enabled":     {"StateMutation"},
+		"locale changed, restored for en only":    {"DetectSingletonMutation"},
+		"locale restored for en only":             {"DetectSingletonMutation"},
+		"locale changed, restore skippable":       {"DetectSingletonMutation"},
+		"locale restore skippable":                {"DetectSingletonMutation"},
+		"locale changed, return before try":       {"DetectSingletonMutation"},
 		"locale changed, restored only sometimes": {"DetectSingletonMutation"},
 		"locale restored only sometimes":          {"DetectSingletonMutation"},
 		"X read, a changed value written back":    {"SuperglobalsUsage"},

@@ -52,6 +52,9 @@ type depRestore struct {
 	pattern []string
 	// from and to bound the calls the restore undoes: after the save, before the finally block
 	from, to uint
+	// tryStart is where the try statement of that finally block starts: a call followed by a
+	// return before it is never undone
+	tryStart uint
 	// at is where the restoring call itself starts
 	at uint
 }
@@ -119,7 +122,7 @@ func (v *PHPVisitor) scanRestore(w, fin *sitter.Node, candidates map[string]bool
 		}
 		// the saved value itself, written back on every path: not $prev.'-changed', not under if ($restore)
 		local := v.savedValue(w.ChildByFieldName("right"), candidates)
-		if local != "" && v.restoreRunsWhenNeeded(w, fin, candidates) && v.markRestored(local, v.envEntry(left), sr) {
+		if local != "" && v.restoreRunsWhenNeeded(w, fin, candidates, false) && v.markRestored(local, v.envEntry(left), sr) {
 			sr.restoredGlobals[v.getContent(left)] = true
 			sr.restoringWrites[w.StartByte()] = true
 		}
@@ -128,7 +131,7 @@ func (v *PHPVisitor) scanRestore(w, fin *sitter.Node, candidates map[string]bool
 			return
 		}
 		local := v.putenvRestoredValue(w, candidates)
-		if local != "" && v.restoreRunsWhenNeeded(w, fin, candidates) && v.markRestored(local, v.putenvEntry(w), sr) {
+		if local != "" && v.restoreRunsWhenNeeded(w, fin, candidates, false) && v.markRestored(local, v.putenvEntry(w), sr) {
 			sr.restoringWrites[w.StartByte()] = true
 		}
 	case "member_call_expression":
@@ -157,7 +160,7 @@ func (v *PHPVisitor) scanDependencyRestore(w, fin *sitter.Node, candidates map[s
 		return
 	}
 	key := v.getContent(obj) + "->" + v.getContent(name)
-	if !sr.calls[key] || !v.restoreRunsWhenNeeded(w, fin, candidates) {
+	if !sr.calls[key] || !v.restoreRunsWhenNeeded(w, fin, candidates, false) {
 		return
 	}
 	args := v.callArgs(w)
@@ -169,7 +172,7 @@ func (v *PHPVisitor) scanDependencyRestore(w, fin *sitter.Node, candidates map[s
 		pattern := append([]string(nil), args...)
 		pattern[i] = "*"
 		sr.saved[arg] = true
-		sr.restores = append(sr.restores, depRestore{key: key, pattern: pattern, from: read.end, to: fin.StartByte(), at: w.StartByte()})
+		sr.restores = append(sr.restores, depRestore{key: key, pattern: pattern, from: read.end, to: fin.StartByte(), tryStart: fin.Parent().StartByte(), at: w.StartByte()})
 		return
 	}
 }
@@ -370,7 +373,7 @@ func (v *PHPVisitor) savesOrRestores(n *sitter.Node) bool {
 		case "unset_statement":
 			// unset($_ENV['X']) in a finally restoring $_ENV['X']: the entry did not exist before
 			fin := enclosingFinally(p, sr.method)
-			return fin != nil && sr.restoredGlobals[v.getContent(outermostSubscript(n))] && v.restoreRunsWhenNeeded(p, fin, sr.saved)
+			return fin != nil && sr.restoredGlobals[v.getContent(outermostSubscript(n))] && v.restoreRunsWhenNeeded(p, fin, sr.saved, true)
 		case "expression_statement", "compound_statement", "return_statement":
 			return false
 		}
@@ -396,7 +399,7 @@ func (v *PHPVisitor) restoresDependencyCall(call *sitter.Node) bool {
 		if r.key != key {
 			continue
 		}
-		if at == r.at || (at >= r.from && at < r.to && matchesPattern(args, r.pattern)) {
+		if at == r.at || (at >= r.from && at < r.to && matchesPattern(args, r.pattern) && (at >= r.tryStart || !exitsBetween(v.saveRestore.method, call.EndByte(), r.tryStart))) {
 			return true
 		}
 	}

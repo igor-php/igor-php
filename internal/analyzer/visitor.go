@@ -2162,10 +2162,11 @@ func (v *PHPVisitor) pairedOnSamePaths(method *sitter.Node, increments, decremen
 		paired := false
 		for i, dec := range decrements {
 			fin := enclosingFinally(dec, method)
-			if used[i] || fin == nil || fin.Parent() == nil || inc.EndByte() > fin.Parent().StartByte() {
+			if used[i] || fin == nil || fin.Parent() == nil || inc.EndByte() > fin.Parent().StartByte() ||
+				exitsBetween(method, inc.EndByte(), fin.Parent().StartByte()) || exitsBetween(fin, fin.StartByte(), dec.StartByte()) {
 				continue
 			}
-			if decGuards, ok := guardsOf(dec, fin); ok && v.sameCounterPath(incGuards, decGuards) {
+			if decGuards, ok := guardsOf(dec, method); ok && v.sameCounterPath(incGuards, decGuards) {
 				used[i], paired = true, true
 				break
 			}
