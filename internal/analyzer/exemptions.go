@@ -55,7 +55,8 @@ func (v *PHPVisitor) isExemptWrite(n, left, right *sitter.Node) bool {
 	if left == nil || right == nil {
 		return false
 	}
-	return v.isLazyInit(n, left, right) || v.isResetMethodWrite(n, left, right) || v.isResetMethodDestructuring(n, left, right)
+	return v.isLazyInit(n, left, right) || v.isResetMethodWrite(n, left, right) || v.isResetMethodDestructuring(n, left, right) ||
+		v.isEndOfRequestClear(n, left, right)
 }
 
 // isResetMethodDestructuring is isResetMethodWrite for a destructuring: [$this->a, [$this->b]] =

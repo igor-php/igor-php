@@ -55,13 +55,15 @@ type PHPVisitor struct {
 	declaredProps      map[string]bool
 	finallyCleaned     map[string]bool
 	// saveRestore is what the current method saves and puts back in a finally block
-	saveRestore       saveRestore
-	mutated           map[string]mutationInfo
-	resetted          map[string]bool
-	engine            Engine
-	dependencies      []string
-	nonSharedServices NonSharedServiceMap
-	localSharedVars   map[string]bool
+	saveRestore saveRestore
+	// inEndOfRequestListener is set in a kernel.response, kernel.finish_request or kernel.terminate listener
+	inEndOfRequestListener bool
+	mutated                map[string]mutationInfo
+	resetted               map[string]bool
+	engine                 Engine
+	dependencies           []string
+	nonSharedServices      NonSharedServiceMap
+	localSharedVars        map[string]bool
 	// localWrapperVars are locals holding a new object built around shared state (clone, new,
 	// collect()): the local itself is fresh, the objects reached through it may not be.
 	localWrapperVars map[string]bool
@@ -121,7 +123,8 @@ func (v *PHPVisitor) walk(n *sitter.Node) {
 	nodeType := n.Kind()
 
 	oldClass, oldMethod, oldIsRes, oldIsReadonly, oldReadonlyProps, oldDeclaredProps, oldIsWorkerSafeClass, oldIsWorkerSafeMethod, oldFinallyCleaned := v.curClass, v.curMethod, v.isReset, v.isReadonlyClass, v.readonlyProps, v.declaredProps, v.isWorkerSafeClass, v.isWorkerSafeMethod, v.finallyCleaned
-	oldSaveRestore := v.saveRestore
+	oldSaveRestore, oldEndOfRequest := v.saveRestore, v.inEndOfRequestListener
+	v.leaveListenerForCallback(nodeType)
 
 	switch nodeType {
 	case "namespace_definition":
@@ -172,6 +175,7 @@ func (v *PHPVisitor) walk(n *sitter.Node) {
 		v.curMethod, v.isWorkerSafeMethod, v.finallyCleaned = oldMethod, oldIsWorkerSafeMethod, oldFinallyCleaned
 		v.saveRestore = oldSaveRestore
 	}
+	v.inEndOfRequestListener = oldEndOfRequest
 }
 
 func (v *PHPVisitor) recordMethodDeclaration(nodeType string) {
@@ -191,6 +195,7 @@ func (v *PHPVisitor) handleMethodOrFunction(n *sitter.Node, nodeType string) {
 		v.curMethod = v.getContent(nameNode)
 	}
 	v.isWorkerSafeMethod = v.hasAttribute(n, "WorkerSafe")
+	v.inEndOfRequestListener = nodeType == "method_declaration" && v.isEndOfRequestListener(n)
 	v.finallyCleaned = make(map[string]bool)
 	v.localSharedVars = make(map[string]bool)
 	v.localWrapperVars = make(map[string]bool)
