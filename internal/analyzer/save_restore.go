@@ -117,31 +117,34 @@ func (v *PHPVisitor) scanRestore(w, fin *sitter.Node, candidates map[string]bool
 		if left == nil || !v.isSuperglobalAccess(left) {
 			return
 		}
-		if v.markRestored(w.ChildByFieldName("right"), v.envEntry(left), candidates, sr) {
+		// the saved value itself, written back on every path: not $prev.'-changed', not under if ($restore)
+		local := v.savedValue(w.ChildByFieldName("right"), candidates)
+		if local != "" && v.restoreRunsWhenNeeded(w, fin, candidates) && v.markRestored(local, v.envEntry(left), sr) {
 			sr.restoredGlobals[v.getContent(left)] = true
 			sr.restoringWrites[w.StartByte()] = true
 		}
 	case "function_call_expression":
-		if v.isPutenv(w) {
-			v.markRestored(w.ChildByFieldName("arguments"), v.putenvEntry(w), candidates, sr)
+		if !v.isPutenv(w) {
+			return
+		}
+		local := v.putenvRestoredValue(w, candidates)
+		if local != "" && v.restoreRunsWhenNeeded(w, fin, candidates) && v.markRestored(local, v.putenvEntry(w), sr) {
+			sr.restoringWrites[w.StartByte()] = true
 		}
 	case "member_call_expression":
 		v.scanDependencyRestore(w, fin, candidates, sr)
 	}
 }
 
-// markRestored marks saved the candidates n mentions that were read from the entry, and tells
-// whether there was one.
-func (v *PHPVisitor) markRestored(n *sitter.Node, entry string, candidates map[string]bool, sr *saveRestore) bool {
-	found := false
-	walkSameScope(n, func(c *sitter.Node) {
-		// A local written once: the value read is still the one written back
-		if local := v.getContent(c); c.Kind() == "variable_name" && candidates[local] && entry != "" && sr.sources[local][entry] && len(sr.assigns[local]) == 1 {
-			sr.saved[local] = true
-			found = true
-		}
-	})
-	return found
+// markRestored marks saved a local written back to the entry it was read from, and tells whether
+// it was.
+func (v *PHPVisitor) markRestored(local, entry string, sr *saveRestore) bool {
+	// A local written once: the value read is still the one written back
+	if entry == "" || !sr.sources[local][entry] || len(sr.assigns[local]) != 1 {
+		return false
+	}
+	sr.saved[local] = true
+	return true
 }
 
 // scanDependencyRestore records a setter call of a finally block that writes back a value read
@@ -154,7 +157,7 @@ func (v *PHPVisitor) scanDependencyRestore(w, fin *sitter.Node, candidates map[s
 		return
 	}
 	key := v.getContent(obj) + "->" + v.getContent(name)
-	if !sr.calls[key] {
+	if !sr.calls[key] || !v.restoreRunsWhenNeeded(w, fin, candidates) {
 		return
 	}
 	args := v.callArgs(w)
@@ -366,7 +369,8 @@ func (v *PHPVisitor) savesOrRestores(n *sitter.Node) bool {
 			return v.isSuperglobalAccess(left) && enclosingFinally(p, sr.method) != nil && sr.restoringWrites[p.StartByte()]
 		case "unset_statement":
 			// unset($_ENV['X']) in a finally restoring $_ENV['X']: the entry did not exist before
-			return enclosingFinally(p, sr.method) != nil && sr.restoredGlobals[v.getContent(outermostSubscript(n))]
+			fin := enclosingFinally(p, sr.method)
+			return fin != nil && sr.restoredGlobals[v.getContent(outermostSubscript(n))] && v.restoreRunsWhenNeeded(p, fin, sr.saved)
 		case "expression_statement", "compound_statement", "return_statement":
 			return false
 		}
@@ -374,19 +378,9 @@ func (v *PHPVisitor) savesOrRestores(n *sitter.Node) bool {
 	return false
 }
 
-// restoresEnv tells whether a call is putenv('X='.$prev[2]) in a finally block, with $prev read from X.
+// restoresEnv tells whether a call is a putenv() of a finally block writing a saved value back.
 func (v *PHPVisitor) restoresEnv(n *sitter.Node) bool {
-	sr := v.saveRestore
-	if !v.isPutenv(n) || enclosingFinally(n, sr.method) == nil {
-		return false
-	}
-	entry := v.putenvEntry(n)
-	restores := false
-	walkSameScope(n.ChildByFieldName("arguments"), func(c *sitter.Node) {
-		local := v.getContent(c)
-		restores = restores || (c.Kind() == "variable_name" && sr.saved[local] && entry != "" && sr.sources[local][entry])
-	})
-	return restores
+	return v.isPutenv(n) && v.saveRestore.restoringWrites[n.StartByte()]
 }
 
 // restoresDependencyCall tells whether a call on a dependency ($this->app->setCatchExceptions())

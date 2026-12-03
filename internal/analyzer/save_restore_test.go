@@ -188,6 +188,18 @@ class Counters
         }
     }
 
+    public function incrementedSometimes(bool $enabled): void
+    {
+        if ($enabled) {
+            ++$this->calls; // calls incremented only when enabled
+        }
+        try {
+            $this->work();
+        } finally {
+            $this->calls--; // calls always decremented
+        }
+    }
+
     private function work(): void
     {
     }
@@ -260,6 +272,50 @@ class Settings
         }
     }
 
+    public function restoredSometimes(bool $restore): void
+    {
+        $old = $this->translator->getLocale();
+        $this->translator->setLocale('fr'); // locale changed, restored only sometimes
+        try {
+            $this->work();
+        } finally {
+            if ($restore) {
+                $this->translator->setLocale($old); // locale restored only sometimes
+            }
+        }
+    }
+
+    public function changedValue(): void
+    {
+        $old = getenv('X');
+        $server = $_SERVER['X']; // X read, a changed value written back
+        try {
+            $this->work();
+        } finally {
+            putenv('X='.$old.'-changed'); // X put with a changed value
+            $_SERVER['X'] = $server.'-changed'; // X written with a changed value
+        }
+    }
+
+    public function consoleIdiom(): void
+    {
+        $empty = new \stdClass();
+        $prev = [$_ENV['SHELL_VERBOSITY'] ?? $empty, $_SERVER['SHELL_VERBOSITY'] ?? $empty, getenv('SHELL_VERBOSITY')];
+        try {
+            $this->work();
+        } finally {
+            if ($empty === $_ENV['SHELL_VERBOSITY'] = $prev[0]) {
+                unset($_ENV['SHELL_VERBOSITY']);
+            }
+            if ($empty === $_SERVER['SHELL_VERBOSITY'] = $prev[1]) {
+                unset($_SERVER['SHELL_VERBOSITY']);
+            }
+            if (\function_exists('putenv')) {
+                @putenv('SHELL_VERBOSITY'.(false === ($prev[2] ?? false) ? '' : '='.$prev[2]));
+            }
+        }
+    }
+
     public function savedTwice(): void
     {
         $old = $this->translator->getLocale();
@@ -302,6 +358,13 @@ class Settings
 		"X overwritten after its restore":         {"SuperglobalsUsage"},
 		"locale changed, saved value overwritten": {"DetectSingletonMutation"},
 		"locale left to fr":                       {"DetectSingletonMutation"},
+		"calls incremented only when enabled":     {"StateMutation"},
+		"calls always decremented":                {"StateMutation"},
+		"locale changed, restored only sometimes": {"DetectSingletonMutation"},
+		"locale restored only sometimes":          {"DetectSingletonMutation"},
+		"X read, a changed value written back":    {"SuperglobalsUsage"},
+		"X put with a changed value":              {"ProcessStateMutation"},
+		"X written with a changed value":          {"SuperglobalsUsage"},
 	}
 	for marker, rules := range want {
 		if strings.Join(got[marker], ",") != strings.Join(rules, ",") {
