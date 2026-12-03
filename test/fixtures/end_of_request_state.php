@@ -14,6 +14,9 @@ final class CspListener
     private ?string $style = null;
     private ?string $kept = null;
     private ?string $late = null;
+    private ?string $refilled = null;
+    private ?string $maybe = null;
+    private static array $seen = [];
 
     public function onKernelRequest(RequestEvent $event): void
     {
@@ -45,6 +48,21 @@ final class CspListener
         $this->late = $value;                                         // error: an early return skips the clear
     }
 
+    public function setRefilled(string $value): void
+    {
+        $this->refilled = $value;                                     // error: the listener fills it again
+    }
+
+    public function setMaybe(string $value): void
+    {
+        $this->maybe = $value;                                        // error: refilled under a condition
+    }
+
+    public function see(string $id): void
+    {
+        self::$seen[$id] = true;                                      // warning: a static emptied by the listener
+    }
+
     public function onKernelResponse(ResponseEvent $event): void
     {
         if (!$event->isMainRequest()) {
@@ -54,6 +72,7 @@ final class CspListener
         if ($event->getResponse()->isRedirection()) {
             $this->nonce = null;
             $this->sha = null;
+            self::$seen = [];
             return;
         }
 
@@ -64,6 +83,13 @@ final class CspListener
         $this->nonce = null;
         $this->sha = null;
         $this->style = null;
+        self::$seen = [];
+        $this->refilled = null;
+        $this->refilled = $event->getRequest()->attributes->get('token'); // error
+        $this->maybe = null;
+        if ($event->getRequest()->isSecure()) {
+            $this->maybe = 'secure';                                  // error
+        }
 
         if ($event->getResponse()->isEmpty()) {
             return;

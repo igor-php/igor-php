@@ -2490,9 +2490,13 @@ func TestPHPVisitor_EndOfRequestState(t *testing.T) {
 		}
 	}
 
+	named := false
 	for _, f := range v.Findings() {
-		if f.Line == 21 && !strings.Contains(f.Message, "emptied at the end of each request by onKernelResponse()") {
-			t.Errorf("the warning must name the listener: %q", f.Message)
+		if f.Line == 23 && f.Rule == symbol.RuleStateMutation {
+			named = strings.Contains(f.Message, "emptied at the end of each request by onKernelResponse()")
 		}
+	}
+	if !named {
+		t.Errorf("the warning on line 23 ($this->sha = []) must name the listener")
 	}
 }

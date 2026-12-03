@@ -144,6 +144,8 @@ func (v *PHPVisitor) clearedOnEveryPath(block *sitter.Node) map[string]bool {
 			cleared[prop] = true
 			continue
 		}
+		// A later write, even conditional or in a return, may fill it again
+		v.forgetRefilled(stmt, cleared)
 		switch {
 		case stmt.Kind() == "return_statement":
 			return finish()
@@ -189,7 +191,8 @@ func (v *PHPVisitor) clearStatement(stmt *sitter.Node) (string, bool) {
 		}
 	case v.isOwnStaticProperty(left):
 		if name := left.ChildByFieldName("name"); name != nil {
-			return "static::" + strings.TrimPrefix(v.getContent(name), "$"), true
+			// logMutation's key keeps the $: static::$cache
+			return "static::" + v.getContent(name), true
 		}
 	}
 	return "", false
@@ -216,6 +219,7 @@ func (v *PHPVisitor) earlyReturnClears(stmt *sitter.Node) (map[string]bool, bool
 			cleared[prop] = true
 			continue
 		}
+		v.forgetRefilled(stmt, cleared)
 		if hasExit(stmt) {
 			return nil, false
 		}
@@ -260,4 +264,46 @@ func hasExit(n *sitter.Node) bool {
 		}
 	}
 	return false
+}
+
+// forgetRefilled removes from cleared the properties a statement writes anywhere in it (outside the
+// closures it defines): an assignment, a compound assignment, ++/--, an append or a reference.
+func (v *PHPVisitor) forgetRefilled(n *sitter.Node, cleared map[string]bool) {
+	switch n.Kind() {
+	case "anonymous_function", "arrow_function":
+		return
+	case "assignment_expression", "augmented_assignment_expression", "reference_assignment_expression":
+		v.forgetTarget(n.ChildByFieldName("left"), cleared)
+	case "update_expression":
+		for i := uint(0); i < n.NamedChildCount(); i++ {
+			v.forgetTarget(n.NamedChild(i), cleared)
+		}
+	}
+	for i := uint(0); i < n.NamedChildCount(); i++ {
+		v.forgetRefilled(n.NamedChild(i), cleared)
+	}
+}
+
+// forgetTarget removes the property a write target reaches ($this->a, $this->a[$k], self::$b[...]).
+func (v *PHPVisitor) forgetTarget(target *sitter.Node, cleared map[string]bool) {
+	for target != nil && target.Kind() == "subscript_expression" {
+		target = target.NamedChild(0)
+	}
+	if target == nil {
+		return
+	}
+	if target.Kind() == "list_literal" {
+		for _, t := range destructuringTargets(target) {
+			v.forgetTarget(t, cleared)
+		}
+		return
+	}
+	if name := target.ChildByFieldName("name"); name != nil {
+		switch {
+		case v.isThisProperty(target):
+			delete(cleared, v.getContent(name))
+		case v.isOwnStaticProperty(target):
+			delete(cleared, "static::"+v.getContent(name))
+		}
+	}
 }
