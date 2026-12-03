@@ -81,9 +81,7 @@ class IgorDiscoveryPass implements CompilerPassInterface
             'shared' => $isShared,
             'resettable' => $isResettable,
             'arguments' => $this->extractDependencies($definition, $container),
-            // Tag names only, in the format the Laravel map uses: igor folds the services that
-            // never run during a request (console.command, data_collector...) by tag
-            'tags' => array_map(static fn (string $name): array => ['name' => $name], array_keys($definition->getTags())),
+            'tags' => $this->exportTags($definition, $class),
         ];
 
         // DecoratorServicePass moves kernel.reset to the outermost decorator and names the service it
@@ -91,6 +89,85 @@ class IgorDiscoveryPass implements CompilerPassInterface
         $decorates = $definition->hasTag('container.decorator') ? ($definition->getTag('container.decorator')[0]['inner'] ?? null) : null;
         if (is_string($decorates)) {
             $serviceMap['definitions'][$id]['decorates'] = $decorates;
+        }
+    }
+
+    /**
+     * Exports the tag names, in the format the Laravel map uses: igor folds the services that never
+     * run during a request (console.command, data_collector...) by tag. The tags of the request
+     * entry points also carry the parameters igor needs to start the reachability walk from them:
+     * the event and method of an event listener, the events of a subscriber, the method of a
+     * Messenger handler.
+     */
+    private function exportTags(Definition $definition, string $class): array
+    {
+        $tags = [];
+        foreach ($definition->getTags() as $name => $instances) {
+            $parameters = match ($name) {
+                'kernel.event_listener' => array_map(static fn (array $attributes): array => self::scalars($attributes, ['event', 'method']), $instances),
+                'messenger.message_handler' => array_map(static fn (array $attributes): array => self::scalars($attributes, ['method']), $instances),
+                'kernel.event_subscriber' => [['events' => $this->subscribedEvents($class)]],
+                default => [],
+            };
+            $parameters = array_values(array_filter($parameters, static fn (array $p): bool => $p !== [] && $p !== ['events' => []]));
+            if ($parameters === []) {
+                $tags[] = ['name' => $name];
+                continue;
+            }
+            foreach ($parameters as $p) {
+                $tags[] = ['name' => $name, 'parameters' => $p];
+            }
+        }
+
+        return $tags;
+    }
+
+    /** @return array<string, string> the string attributes among $keys */
+    private static function scalars(array $attributes, array $keys): array
+    {
+        $kept = [];
+        foreach ($keys as $key) {
+            if (isset($attributes[$key]) && is_string($attributes[$key]) && $attributes[$key] !== '') {
+                $kept[$key] = $attributes[$key];
+            }
+        }
+
+        return $kept;
+    }
+
+    /**
+     * Reads the events of a subscriber as RegisterListenersPass does.
+     *
+     * @return array<string, list<string>> the methods listening to each event
+     */
+    private function subscribedEvents(string $class): array
+    {
+        try {
+            if (!class_exists($class) || !is_subclass_of($class, 'Symfony\Component\EventDispatcher\EventSubscriberInterface')) {
+                return [];
+            }
+            $events = [];
+            foreach ($class::getSubscribedEvents() as $event => $params) {
+                $methods = [];
+                if (is_string($params)) {
+                    $methods[] = $params;
+                } elseif (is_array($params) && is_string($params[0] ?? null)) {
+                    $methods[] = $params[0];
+                } elseif (is_array($params)) {
+                    foreach ($params as $listener) {
+                        if (is_array($listener) && is_string($listener[0] ?? null)) {
+                            $methods[] = $listener[0];
+                        }
+                    }
+                }
+                if (is_string($event) && $methods !== []) {
+                    $events[$event] = $methods;
+                }
+            }
+
+            return $events;
+        } catch (\Throwable) {
+            return [];
         }
     }
 

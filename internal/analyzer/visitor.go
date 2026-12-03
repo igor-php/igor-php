@@ -145,6 +145,10 @@ func (v *PHPVisitor) walk(n *sitter.Node) {
 		v.handleFunctionCall(n)
 	case "member_call_expression":
 		v.handleMethodCall(n)
+	case "nullsafe_member_call_expression":
+		// $this->router?->getContext(): only recorded in the call graph, for reachability. The
+		// mutation rules keep to plain calls, as they did
+		v.recordMethodCall(n)
 	case "variable_name":
 		v.handleVariable(n)
 	case "static_variable_declaration":
@@ -1356,6 +1360,21 @@ func (v *PHPVisitor) hasAttribute(n *sitter.Node, target string) bool {
 	return false
 }
 
+// recordMethodCall records a method call in the call graph when the class of its receiver is known.
+func (v *PHPVisitor) recordMethodCall(n *sitter.Node) {
+	obj, nameNode := n.ChildByFieldName("object"), n.ChildByFieldName("name")
+	if v.engine == nil || obj == nil || nameNode == nil {
+		return
+	}
+	if receiverClass := v.resolveReceiverType(obj); receiverClass != "" {
+		fullName := v.curClass
+		if v.namespace != "" {
+			fullName = v.namespace + "\\" + v.curClass
+		}
+		v.engine.RecordMethodCall(fullName, v.curMethod, receiverClass, v.getContent(nameNode))
+	}
+}
+
 // handleMethodCall intercepts and analyzes method calls (e.g., $this->dispatcher->addListener() or $this->googleTagManager->addPush()).
 func (v *PHPVisitor) handleMethodCall(n *sitter.Node) {
 	if n == nil {
@@ -1379,11 +1398,7 @@ func (v *PHPVisitor) handleMethodCall(n *sitter.Node) {
 	}
 	methodName := v.getContent(nameNode)
 
-	if v.engine != nil {
-		if receiverClass := v.resolveReceiverType(obj); receiverClass != "" {
-			v.engine.RecordMethodCall(fullName, v.curMethod, receiverClass, methodName)
-		}
-	}
+	v.recordMethodCall(n)
 
 	// If the service is explicitly transient (non-shared), mutations are accepted
 	if v.nonSharedServices[strings.TrimPrefix(fullName, "\\")] {

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 
@@ -225,34 +226,65 @@ func (a *Auditor) resolveDeclaringAncestor(class, method string) string {
 	return ""
 }
 
+// MarkReachability ranks the findings by reachability: a finding whose method is reached by the call
+// graph from a request entry point (a controller, a kernel event listener...) is promoted to HIGH,
+// with the entry point it was reached from. Without a framework map listing the entry points, the
+// walk starts from every method of application code instead. Reachability only ever promotes: a
+// finding the walk does not reach keeps its level, as the walk misses dynamic calls.
 func (a *Auditor) MarkReachability(results []symbol.AuditStatus) {
 	a.mu.Lock()
+	defer a.mu.Unlock()
 	graph := a.callGraph
-	projectClasses := a.projectClasses
-	a.mu.Unlock()
 
-	reachableNodes := make(map[string]bool)
+	var roots []rootNode
+	if entries := a.requestEntryPoints(); len(entries) > 0 {
+		roots = a.rootNodes(entries, graph)
+	} else {
+		roots = applicationRoots(graph, a.projectClasses)
+	}
+
+	// Walk from the request entry points first, then from the others: a node reached from a request
+	// is reported in that context even when Messenger reaches it too. Within a pass, each node keeps
+	// the entry point it was first reached from.
+	sort.SliceStable(roots, func(i, j int) bool { return contextRank(roots[i].context) < contextRank(roots[j].context) })
+	reached := make(map[string]reach)
+	for start := 0; start < len(roots); {
+		end := start
+		for end < len(roots) && roots[end].context == roots[start].context {
+			end++
+		}
+		a.walk(graph, roots[start:end], reached)
+		start = end
+	}
+
+	markReachable(results, reached)
+}
+
+// walk records in reached every node the roots reach that no earlier walk reached.
+func (a *Auditor) walk(graph map[string]map[string]bool, roots []rootNode, reached map[string]reach) {
 	var queue []string
-	enqueue := func(node string) {
-		if !reachableNodes[node] {
-			reachableNodes[node] = true
+	enqueue := func(node string, r reach) {
+		if _, seen := reached[node]; !seen {
+			reached[node] = r
 			queue = append(queue, node)
 		}
 	}
-
-	for callerKey := range graph {
-		callerClass, _, found := strings.Cut(callerKey, "::")
-		if found && projectClasses[callerClass] {
-			enqueue(callerKey)
-		}
+	for _, root := range roots {
+		enqueue(root.node, reach{from: root.from, context: root.context})
 	}
 
 	for len(queue) > 0 {
 		node := queue[0]
 		queue = queue[1:]
+		r := reached[node]
 
+		callees := make([]string, 0, len(graph[node]))
 		for callee := range graph[node] {
-			enqueue(callee)
+			callees = append(callees, callee)
+		}
+		sort.Strings(callees)
+		for _, callee := range callees {
+			enqueue(callee, r)
 		}
 
 		class, method, found := strings.Cut(node, "::")
@@ -260,29 +292,10 @@ func (a *Auditor) MarkReachability(results []symbol.AuditStatus) {
 			continue
 		}
 		if concrete := a.resolveInterfaceClass(class); concrete != "" && concrete != class {
-			enqueue(concrete + "::" + method)
+			enqueue(concrete+"::"+method, r)
 		}
 		if ancestor := a.resolveDeclaringAncestor(class, method); ancestor != "" && ancestor != class {
-			enqueue(ancestor + "::" + method)
-		}
-	}
-
-	for i := range results {
-		for j := range results[i].Findings {
-			finding := &results[i].Findings[j]
-			if finding.ContextClass == "" || finding.ContextMethod == "" {
-				continue
-			}
-			class := normalizeClassName(finding.ContextClass)
-			reachable := reachableNodes[class+"::"+finding.ContextMethod]
-			for _, method := range finding.AlsoMethods {
-				reachable = reachable || reachableNodes[class+"::"+method]
-			}
-			if reachable {
-				finding.Reachability = "HIGH"
-			} else {
-				finding.Reachability = "INFO"
-			}
+			enqueue(ancestor+"::"+method, r)
 		}
 	}
 }
