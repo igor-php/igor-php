@@ -458,8 +458,9 @@ func (v *PHPVisitor) scanPropertyNode(n *sitter.Node) {
 }
 
 func (v *PHPVisitor) handleUnset(n *sitter.Node) {
-	// unset($x) drops the local reference that `global $x;` created: later writes are local
-	for i := uint(0); i < n.NamedChildCount(); i++ {
+	// unset($x) drops the local reference that `global $x;` created: later writes are local. Only
+	// an unset run on every path does: one under a condition or in a loop may not have run
+	for i := uint(0); i < n.NamedChildCount() && runsOnEveryPath(n); i++ {
 		if c := n.NamedChild(i); c.Kind() == "variable_name" {
 			delete(v.globalVars, v.getContent(c))
 		}
@@ -935,6 +936,24 @@ func (v *PHPVisitor) handleMutation(n *sitter.Node) {
 	}
 }
 
+// reportGlobalTargets reports the global variables written by an exempt destructuring
+// ([$this->items, $tenant] = [[], $value] in clear()): the exemption covers the emptied
+// properties, not the global scope.
+func (v *PHPVisitor) reportGlobalTargets(left *sitter.Node) {
+	if left == nil || left.Kind() != "list_literal" {
+		return
+	}
+	for _, target := range destructuringTargets(left) {
+		if target.Kind() == "list_literal" {
+			v.reportGlobalTargets(target)
+			continue
+		}
+		if base := globalWriteBase(target); base != nil && v.isGlobalVariable(base) {
+			v.handleGlobalVariableWrite(base)
+		}
+	}
+}
+
 // globalWriteBase returns the variable a write target starts from ($x, $x['a']['b']), or nil.
 func globalWriteBase(n *sitter.Node) *sitter.Node {
 	for n != nil && n.Kind() == "subscript_expression" {
@@ -1070,6 +1089,7 @@ func (v *PHPVisitor) handleAssignment(n *sitter.Node) {
 
 	// Writes that cannot carry state from one request to the next (#105)
 	if v.isExemptWrite(n, left, right) {
+		v.reportGlobalTargets(left)
 		return
 	}
 
@@ -2347,4 +2367,15 @@ func (v *PHPVisitor) counterStep(n, left *sitter.Node) int {
 		return -1
 	}
 	return 0
+}
+
+// runsOnEveryPath reports a statement written directly in the body of its function, not under a
+// condition, a loop, a switch or a try.
+func runsOnEveryPath(n *sitter.Node) bool {
+	body := n.Parent()
+	if body == nil || body.Kind() != "compound_statement" {
+		return false
+	}
+	fn := body.Parent()
+	return fn != nil && (fn.Kind() == "method_declaration" || fn.Kind() == "function_definition" || fn.Kind() == "anonymous_function")
 }

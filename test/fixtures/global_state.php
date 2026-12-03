@@ -58,6 +58,17 @@ class TenantContext
     }
 }
 
+class TenantCache
+{
+    private array $items = [];
+
+    public function clear(string $tenant): void
+    {
+        global $lastTenant;
+        [$this->items, $lastTenant] = [[], $tenant]; // reported once: the global, not the emptied property
+    }
+}
+
 final readonly class ReadonlyTenantContext
 {
     public function __construct(string $tenant)
@@ -93,6 +104,15 @@ class ScopeEdgeCases
         global $detached;
         unset($detached);
         $detached = 1; // not reported: a local again
+    }
+
+    public function conditionalUnsetKeepsTheBinding(bool $detach, string $tenant): void
+    {
+        global $maybeDetached;
+        if ($detach) {
+            unset($maybeDetached);
+        }
+        $maybeDetached = $tenant; // reported: the unset may not have run
     }
 }
 

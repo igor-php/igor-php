@@ -72,7 +72,7 @@ func TestAuditFixtures(t *testing.T) {
 		{
 			name:           "Global state ($GLOBALS, global $x, Locale::setDefault)",
 			fixture:        "global_state.php",
-			expectedErrors: 13, // 10 global writes + 3 ICU default locale changes; reads, locals, the ignored line, reset(), an arrow function's copy and an unset binding are not reported
+			expectedErrors: 15, // 12 global writes + 3 ICU default locale changes; reads, locals, the ignored line, reset(), a property emptied in clear(), an arrow function's copy and an unset binding are not reported
 			contains:       "Mutation of global variable '$GLOBALS['tenant']'",
 		}, {
 			name:           "Complex mutations (nested & dynamic)",
