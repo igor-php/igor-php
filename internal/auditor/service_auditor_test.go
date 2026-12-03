@@ -68,6 +68,12 @@ func TestAuditFixtures(t *testing.T) {
 			fixture:        "process_state.php",
 			expectedErrors: 15,
 			contains:       "modifies",
+		},
+		{
+			name:           "Global state ($GLOBALS, global $x, Locale::setDefault)",
+			fixture:        "global_state.php",
+			expectedErrors: 9, // 6 global writes + 3 ICU default locale changes; reads, locals, the ignored line and reset() are not reported
+			contains:       "Mutation of global variable '$GLOBALS['tenant']'",
 		}, {
 			name:           "Complex mutations (nested & dynamic)",
 			fixture:        "complex_mutations.php",

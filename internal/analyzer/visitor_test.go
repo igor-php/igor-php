@@ -2449,3 +2449,43 @@ namespace B {
 		t.Errorf("the write in B\\Second::on() must be reported: its Event is not a kernel event")
 	}
 }
+
+func TestPHPVisitor_GlobalStateWrites(t *testing.T) {
+	content, err := os.ReadFile(filepath.Join("..", "..", "test", "fixtures", "global_state.php"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := sitter.NewParser()
+	_ = p.SetLanguage(sitter.NewLanguage(php.LanguagePHP()))
+	tree := p.Parse(content, nil)
+	defer tree.Close()
+
+	v := NewVisitor(content, nil)
+	v.Walk(tree.RootNode())
+
+	got := map[int]string{}
+	for _, f := range v.Findings() {
+		got[f.Line] = f.Rule + ": " + f.Message
+	}
+	want := map[int]string{
+		11: "StateMutation: Mutation of global variable '$GLOBALS['tenant']' in TenantContext::viaGlobalsArray()",
+		12: "StateMutation: Mutation of global variable '$GLOBALS['config']' in TenantContext::viaGlobalsArray()",
+		18: "StateMutation: Mutation of global variable '$currentTenant' in TenantContext::viaGlobalKeyword()",
+		19: "StateMutation: Mutation of global variable '$requestCount' in TenantContext::viaGlobalKeyword()",
+		35: "StateMutation: Mutation of global variable '$inner' in TenantContext::closureScope()",
+		43: "ProcessStateMutation: Method 'Locale::setDefault' modifies the global PHP process state.",
+		44: "ProcessStateMutation: Method 'Locale::setDefault' modifies the global PHP process state.",
+		45: "ProcessStateMutation: Function 'locale_set_default' modifies the global PHP process state.",
+		64: "StateMutation: Mutation of global variable '$helperTenant' in app_helper()",
+	}
+	for line, msg := range want {
+		if got[line] != msg {
+			t.Errorf("line %d: want %q, got %q", line, msg, got[line])
+		}
+	}
+	for line, msg := range got {
+		if _, ok := want[line]; !ok {
+			t.Errorf("unexpected finding on line %d: %s", line, msg)
+		}
+	}
+}

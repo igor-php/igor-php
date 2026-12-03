@@ -7,13 +7,14 @@ the finding is a false positive. Framework details: `symfony.md`, `laravel-octan
 ## StateMutation
 
 **Messages**: `Mutation of state '<prop>' in <Class>::<method>()`,
-`Mutation of static state '<Class>::$<prop>' in ...`, with `category: cache` when the write is
-keyed (`$this->cache[$key] = ...`, see `cache_key`).
+`Mutation of static state '<Class>::$<prop>' in ...`, `Mutation of global variable '<var>' in ...`,
+with `category: cache` when the write is keyed (`$this->cache[$key] = ...`, see `cache_key`).
 
 **Why**: a shared service writes one of its properties (or a static) while serving a request. The
 value stays for the next requests. A write through a destructuring (`[$this->a, $this->b] = $row`,
 `list(...)`, keyed and nested forms) or a `foreach` target (`foreach ($rows as $this->current)`)
-counts the same as a plain assignment.
+counts the same as a plain assignment. A write to the global scope, through `$GLOBALS['x']` or a
+variable declared `global $x;`, persists too: the worker script keeps its global variables.
 
 **Fix**, from best to acceptable:
 1. Make the value local: return it, or pass it as a method argument instead of storing it.
@@ -23,7 +24,7 @@ counts the same as a plain assignment.
 4. Cache (`category: cache`): keep it only if the key space is bounded and does not depend on the
    user (formats, class names, config keys). Otherwise bound it (LRU, max size) or move it to a
    real cache (PSR-6/PSR-16, APCu, Redis) and reset it.
-5. Statics: replace them with a property of a shared service that is reset, or a real cache.
+5. Statics and globals: replace them with a property of a shared service that is reset, or a real cache.
 
 **False positive**: the value is computed once from configuration (lazy init at boot), the class
 is not shared (a DTO or entity scanned without the container map), or the write is cleaned up in
@@ -135,12 +136,13 @@ in `onClear`, or make the listener resettable (`ResetInterface` + `kernel.reset`
 ## ProcessStateMutation
 
 **Messages**: `Function '<fn>' modifies the global PHP process ...` (`date_default_timezone_set`,
-`setlocale`, `ini_set`, `chdir`, `umask`, `mb_internal_encoding`, `gc_disable`, `set_error_handler`...).
+`setlocale`, `ini_set`, `chdir`, `umask`, `mb_internal_encoding`, `gc_disable`, `set_error_handler`...),
+`Method 'Locale::setDefault' modifies ...` (and `locale_set_default()`).
 
 **Why**: the PHP process is shared by every request of the worker.
 
-**Fix**: pass the value explicitly (`new \DateTimeZone(...)`, `mb_strlen($s, 'UTF-8')`, absolute
-paths, `chmod()`), set it once in configuration (`php.ini`, FrankenPHP `php_ini`), or restore
+**Fix**: pass the value explicitly (`new \DateTimeZone(...)`, `mb_strlen($s, 'UTF-8')`, a locale
+given to `NumberFormatter`/`IntlDateFormatter`, absolute paths, `chmod()`), set it once in configuration (`php.ini`, FrankenPHP `php_ini`), or restore
 the previous value in `finally`: `restore_error_handler()` after `set_error_handler()`, and for
 `ini_set()` the value it returned (`$previous = ini_set('x', $v); try { ... } finally { if ($previous !== false) { ini_set('x', $previous); } }`).
 Not `ini_restore()`: it goes back to the startup value, not to the value set before.

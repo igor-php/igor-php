@@ -64,6 +64,7 @@ type PHPVisitor struct {
 	dependencies           []string
 	nonSharedServices      NonSharedServiceMap
 	localSharedVars        map[string]bool
+	globalVars             map[string]bool // variables bound to the global scope by `global $x;` in the current function
 	// localWrapperVars are locals holding a new object built around shared state (clone, new,
 	// collect()): the local itself is fresh, the objects reached through it may not be.
 	localWrapperVars map[string]bool
@@ -125,6 +126,7 @@ func (v *PHPVisitor) walk(n *sitter.Node) {
 	oldClass, oldMethod, oldIsRes, oldIsReadonly, oldReadonlyProps, oldDeclaredProps, oldIsWorkerSafeClass, oldIsWorkerSafeMethod, oldFinallyCleaned := v.curClass, v.curMethod, v.isReset, v.isReadonlyClass, v.readonlyProps, v.declaredProps, v.isWorkerSafeClass, v.isWorkerSafeMethod, v.finallyCleaned
 	oldSaveRestore, oldEndOfRequest := v.saveRestore, v.inEndOfRequestListener
 	v.leaveListenerForCallback(nodeType)
+	leaveGlobalScope := v.enterGlobalScope(nodeType)
 
 	switch nodeType {
 	case "namespace_definition":
@@ -159,6 +161,8 @@ func (v *PHPVisitor) walk(n *sitter.Node) {
 		if !inReturnedClosure(n) {
 			v.addFinding(n, symbol.RuleLocalStaticVariable, "Usage of local static variable is dangerous in Worker mode.", "Static variables persist across requests.", "ERROR")
 		}
+	default:
+		v.handleGlobalStateNode(n, nodeType)
 	}
 
 	for i := uint(0); i < n.ChildCount(); i++ {
@@ -176,6 +180,29 @@ func (v *PHPVisitor) walk(n *sitter.Node) {
 		v.saveRestore = oldSaveRestore
 	}
 	v.inEndOfRequestListener = oldEndOfRequest
+	leaveGlobalScope()
+}
+
+// enterGlobalScope gives a closure its own set of `global` variables: `global $x;` inside it does not
+// bind $x in the enclosing function. The returned function restores the enclosing set.
+func (v *PHPVisitor) enterGlobalScope(nodeType string) func() {
+	if nodeType != "anonymous_function" {
+		return func() {}
+	}
+	enclosing := v.globalVars
+	v.globalVars = make(map[string]bool)
+	return func() { v.globalVars = enclosing }
+}
+
+// handleGlobalStateNode handles the nodes that touch the process-wide scope: `global` declarations
+// and static calls such as Locale::setDefault().
+func (v *PHPVisitor) handleGlobalStateNode(n *sitter.Node, nodeType string) {
+	switch nodeType {
+	case "global_declaration":
+		v.recordGlobalDeclaration(n)
+	case "scoped_call_expression":
+		v.handleStaticCall(n)
+	}
 }
 
 func (v *PHPVisitor) recordMethodDeclaration(nodeType string) {
@@ -198,6 +225,7 @@ func (v *PHPVisitor) handleMethodOrFunction(n *sitter.Node, nodeType string) {
 	v.inEndOfRequestListener = nodeType == "method_declaration" && v.isEndOfRequestListener(n)
 	v.finallyCleaned = make(map[string]bool)
 	v.localSharedVars = make(map[string]bool)
+	v.globalVars = make(map[string]bool)
 	v.localWrapperVars = make(map[string]bool)
 	v.preScanFinallyCleanups(n)
 	v.saveRestore = v.scanSaveRestore(n)
@@ -446,7 +474,20 @@ type dangerousFuncRule struct {
 	needsArgs bool
 }
 
+// processStateStaticCalls are the static methods that change the PHP process, keyed by lowercased
+// "class::method" (the class without its leading backslash).
+var processStateStaticCalls = map[string]dangerousFuncRule{
+	"locale::setdefault": {
+		msg:  "Method 'Locale::setDefault' modifies the global PHP process state.",
+		hint: "The default ICU locale persists across requests in Worker mode: pass the locale explicitly (NumberFormatter, IntlDateFormatter, Collator) instead.",
+	},
+}
+
 var dangerousFunctions = map[string]dangerousFuncRule{
+	"locale_set_default": {
+		msg:  "Function 'locale_set_default' modifies the global PHP process state.",
+		hint: "The default ICU locale persists across requests in Worker mode: pass the locale explicitly (NumberFormatter, IntlDateFormatter, Collator) instead.",
+	},
 	"date_default_timezone_set": {
 		msg:  "Function 'date_default_timezone_set' modifies the global PHP process state.",
 		hint: "This change will persist across requests in Worker mode and might affect other users.",
@@ -867,7 +908,63 @@ func (v *PHPVisitor) handleMutation(n *sitter.Node) {
 				v.handleMutation(c)
 			}
 		}
+	case "variable_name":
+		v.handleGlobalVariableWrite(n)
 	}
+}
+
+// recordGlobalDeclaration remembers the variables that `global $a, $b;` binds to the global scope:
+// a later write to them in the same function changes the worker's global state.
+func (v *PHPVisitor) recordGlobalDeclaration(n *sitter.Node) {
+	if v.globalVars == nil {
+		v.globalVars = make(map[string]bool)
+	}
+	for i := uint(0); i < n.NamedChildCount(); i++ {
+		if c := n.NamedChild(i); c.Kind() == "variable_name" {
+			v.globalVars[v.getContent(c)] = true
+		}
+	}
+}
+
+// handleGlobalVariableWrite reports a write to the global scope, through $GLOBALS['x'] or a variable
+// declared `global`: the worker script keeps its global variables from one request to the next.
+func (v *PHPVisitor) handleGlobalVariableWrite(n *sitter.Node) {
+	name := v.getContent(n)
+	if name != "$GLOBALS" && !v.globalVars[name] {
+		return
+	}
+	if v.curMethod == "reset" {
+		return
+	}
+	target := name
+	if name == "$GLOBALS" {
+		// $GLOBALS['tenant'] = ...: name the entry written
+		if p := n.Parent(); p != nil && p.Kind() == "subscript_expression" && p.ChildCount() > 2 {
+			target = v.getContent(p)
+		}
+	}
+	where := v.curMethod + "()"
+	if v.curClass != "" {
+		where = v.curClass + "::" + where
+	}
+	msg := fmt.Sprintf("Mutation of global variable '%s' in %s", target, where)
+	v.addFinding(n, symbol.RuleStateMutation, msg, "Global variables persist across requests in Worker mode.", "ERROR")
+}
+
+// handleStaticCall reports static calls that change the PHP process, such as Locale::setDefault().
+func (v *PHPVisitor) handleStaticCall(n *sitter.Node) {
+	scope := n.ChildByFieldName("scope")
+	nameNode := n.ChildByFieldName("name")
+	if scope == nil || nameNode == nil || (scope.Kind() != "name" && scope.Kind() != "qualified_name") {
+		return
+	}
+	class := v.resolveFQCN(v.getContent(scope))
+	method := strings.ToLower(v.getContent(nameNode))
+	rule, exists := processStateStaticCalls[strings.ToLower(class)+"::"+method]
+	if !exists || (rule.needsArgs && countArguments(n) == 0) {
+		return
+	}
+	v.addFinding(n, symbol.RuleProcessStateMutation, rule.msg, v.hint(strings.ToLower(class)+"::"+method, rule.hint), "WARNING")
 }
 
 // skipsMutations reports code whose writes are not reported: a readonly class, a constructor
