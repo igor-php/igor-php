@@ -226,6 +226,21 @@ class Counters
         }
     }
 
+    public function conditionChanged(bool $enabled): void
+    {
+        if ($enabled) {
+            ++$this->calls; // calls incremented before the condition changes
+        }
+        $enabled = false;
+        if ($enabled) {
+            try {
+                $this->work();
+            } finally {
+                --$this->calls; // calls decremented after the condition changed
+            }
+        }
+    }
+
     public function sameOuterIf(bool $enabled): void
     {
         if ($enabled) {
@@ -420,39 +435,41 @@ class Settings
 `)
 
 	want := map[string][]string{
-		"depth key incremented":                   {"StateMutation"},
-		"another depth key decremented":           {"StateMutation"},
-		"level decremented":                       {"StateMutation"},
-		"level decremented again":                 {"StateMutation"},
-		"calls incremented":                       {"StateMutation"},
-		"calls incremented again":                 {"StateMutation"},
-		"calls decremented once":                  {"StateMutation"},
-		"locale changed":                          {"DetectSingletonMutation"},
-		"locale set to the timezone":              {"DetectSingletonMutation"},
-		"locale set for good":                     {"DetectSingletonMutation"},
-		"SOURCE read":                             {"SuperglobalsUsage"},
-		"TARGET written":                          {"SuperglobalsUsage"},
-		"TARGET put":                              {"ProcessStateMutation"},
-		"timezone changed":                        {"ProcessStateMutation"},
-		"X overwritten after its restore":         {"SuperglobalsUsage"},
-		"locale changed, saved value overwritten": {"DetectSingletonMutation"},
-		"locale left to fr":                       {"DetectSingletonMutation"},
-		"calls incremented only when enabled":     {"StateMutation"},
-		"calls always decremented":                {"StateMutation"},
-		"level incremented when enabled":          {"StateMutation"},
-		"level decremented when disabled":         {"StateMutation"},
-		"depth incremented always":                {"StateMutation"},
-		"depth decremented only when enabled":     {"StateMutation"},
-		"locale changed, restored for en only":    {"DetectSingletonMutation"},
-		"locale restored for en only":             {"DetectSingletonMutation"},
-		"locale changed, restore skippable":       {"DetectSingletonMutation"},
-		"locale restore skippable":                {"DetectSingletonMutation"},
-		"locale changed, return before try":       {"DetectSingletonMutation"},
-		"locale changed, restored only sometimes": {"DetectSingletonMutation"},
-		"locale restored only sometimes":          {"DetectSingletonMutation"},
-		"X read, a changed value written back":    {"SuperglobalsUsage"},
-		"X put with a changed value":              {"ProcessStateMutation"},
-		"X written with a changed value":          {"SuperglobalsUsage"},
+		"depth key incremented":                          {"StateMutation"},
+		"another depth key decremented":                  {"StateMutation"},
+		"level decremented":                              {"StateMutation"},
+		"level decremented again":                        {"StateMutation"},
+		"calls incremented":                              {"StateMutation"},
+		"calls incremented again":                        {"StateMutation"},
+		"calls decremented once":                         {"StateMutation"},
+		"locale changed":                                 {"DetectSingletonMutation"},
+		"locale set to the timezone":                     {"DetectSingletonMutation"},
+		"locale set for good":                            {"DetectSingletonMutation"},
+		"SOURCE read":                                    {"SuperglobalsUsage"},
+		"TARGET written":                                 {"SuperglobalsUsage"},
+		"TARGET put":                                     {"ProcessStateMutation"},
+		"timezone changed":                               {"ProcessStateMutation"},
+		"X overwritten after its restore":                {"SuperglobalsUsage"},
+		"locale changed, saved value overwritten":        {"DetectSingletonMutation"},
+		"locale left to fr":                              {"DetectSingletonMutation"},
+		"calls incremented only when enabled":            {"StateMutation"},
+		"calls always decremented":                       {"StateMutation"},
+		"calls incremented before the condition changes": {"StateMutation"},
+		"calls decremented after the condition changed":  {"StateMutation"},
+		"level incremented when enabled":                 {"StateMutation"},
+		"level decremented when disabled":                {"StateMutation"},
+		"depth incremented always":                       {"StateMutation"},
+		"depth decremented only when enabled":            {"StateMutation"},
+		"locale changed, restored for en only":           {"DetectSingletonMutation"},
+		"locale restored for en only":                    {"DetectSingletonMutation"},
+		"locale changed, restore skippable":              {"DetectSingletonMutation"},
+		"locale restore skippable":                       {"DetectSingletonMutation"},
+		"locale changed, return before try":              {"DetectSingletonMutation"},
+		"locale changed, restored only sometimes":        {"DetectSingletonMutation"},
+		"locale restored only sometimes":                 {"DetectSingletonMutation"},
+		"X read, a changed value written back":           {"SuperglobalsUsage"},
+		"X put with a changed value":                     {"ProcessStateMutation"},
+		"X written with a changed value":                 {"SuperglobalsUsage"},
 	}
 	for marker, rules := range want {
 		if strings.Join(got[marker], ",") != strings.Join(rules, ",") {

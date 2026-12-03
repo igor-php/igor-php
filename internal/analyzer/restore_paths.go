@@ -203,7 +203,10 @@ func (v *PHPVisitor) unsetOrRestore(n *sitter.Node, candidates map[string]bool) 
 // sameCounterPath tells whether a decrement runs on the same paths as an increment: under the
 // same ifs, except that Monolog's fiber check may be spelled two ways
 // (null !== ($fiber = \Fiber::getCurrent()) when incrementing, isset($fiber) when decrementing).
-func (v *PHPVisitor) sameCounterPath(inc, dec []guard) bool {
+//
+// Two separate ifs only count as one path when the locals they test are not written in between:
+// if ($on) { ++$x; } $on = false; if ($on) { try {} finally { --$x; } } is unbalanced.
+func (v *PHPVisitor) sameCounterPath(method *sitter.Node, inc, dec []guard, from, to uint) bool {
 	if len(inc) != len(dec) {
 		return false
 	}
@@ -211,11 +214,37 @@ func (v *PHPVisitor) sameCounterPath(inc, dec []guard) bool {
 		if inc[i].els != dec[i].els {
 			return false
 		}
+		if !sameNode(inc[i].cond, dec[i].cond) && v.writesLocalOf(method, inc[i].cond, from, to) {
+			return false
+		}
 		if compactCode(v.getContent(inc[i].cond)) != compactCode(v.getContent(dec[i].cond)) && !v.sameFiberCheck(inc[i].cond, dec[i].cond) {
 			return false
 		}
 	}
 	return true
+}
+
+// writesLocalOf tells whether the method writes, between from and to, a local that cond reads.
+func (v *PHPVisitor) writesLocalOf(method, cond *sitter.Node, from, to uint) bool {
+	locals := make(map[string]bool)
+	walkSameScope(cond, func(c *sitter.Node) {
+		if c.Kind() == "variable_name" && v.getContent(c) != "$this" {
+			locals[v.getContent(c)] = true
+		}
+	})
+	if len(locals) == 0 {
+		return false
+	}
+	writes := make(map[string][]uint)
+	v.recordAssigns(method.ChildByFieldName("body"), writes)
+	for local := range locals {
+		for _, end := range writes[local] {
+			if end > from && end <= to {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func compactCode(s string) string { return strings.Join(strings.Fields(s), "") }

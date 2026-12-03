@@ -2166,7 +2166,7 @@ func (v *PHPVisitor) pairedOnSamePaths(method *sitter.Node, increments, decremen
 				exitsBetween(method, inc.EndByte(), fin.Parent().StartByte()) || exitsBetween(fin, fin.StartByte(), dec.StartByte()) {
 				continue
 			}
-			if decGuards, ok := guardsOf(dec, method); ok && v.sameCounterPath(incGuards, decGuards) {
+			if decGuards, ok := guardsOf(dec, method); ok && v.sameCounterPath(method, incGuards, decGuards, inc.EndByte(), dec.StartByte()) {
 				used[i], paired = true, true
 				break
 			}
