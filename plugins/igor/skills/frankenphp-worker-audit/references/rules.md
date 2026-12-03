@@ -28,7 +28,10 @@ counts the same as a plain assignment.
 **False positive**: the value is computed once from configuration (lazy init at boot), the class
 is not shared (a DTO or entity scanned without the container map), or the write is cleaned up in
 `finally`. An empty value (`null`, `[]`, `''`) written in a `ResponseEvent`, `FinishRequestEvent`
-or `TerminateEvent` listener is already not reported: it is the end-of-request clear. Use `#[WorkerSafe(reason: ...)]` on the property.
+or `TerminateEvent` listener is already not reported: it is the end-of-request clear.
+The writes that fill a property that listener empties on every main-request path are WARNINGs
+(`emptied at the end of each request by onKernelResponse()`): a real leak only where the code runs
+outside HTTP (Messenger, console). Use `#[WorkerSafe(reason: ...)]` on the property.
 
 ## DetectSingletonMutation
 

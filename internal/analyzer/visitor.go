@@ -58,12 +58,14 @@ type PHPVisitor struct {
 	saveRestore saveRestore
 	// inEndOfRequestListener is set in a kernel.response, kernel.finish_request or kernel.terminate listener
 	inEndOfRequestListener bool
-	mutated                map[string]mutationInfo
-	resetted               map[string]bool
-	engine                 Engine
-	dependencies           []string
-	nonSharedServices      NonSharedServiceMap
-	localSharedVars        map[string]bool
+	// endOfRequestCleared maps the properties an end-of-request listener of the class empties to that listener
+	endOfRequestCleared map[string]string
+	mutated             map[string]mutationInfo
+	resetted            map[string]bool
+	engine              Engine
+	dependencies        []string
+	nonSharedServices   NonSharedServiceMap
+	localSharedVars     map[string]bool
 	// localWrapperVars are locals holding a new object built around shared state (clone, new,
 	// collect()): the local itself is fresh, the objects reached through it may not be.
 	localWrapperVars map[string]bool
@@ -123,7 +125,7 @@ func (v *PHPVisitor) walk(n *sitter.Node) {
 	nodeType := n.Kind()
 
 	oldClass, oldMethod, oldIsRes, oldIsReadonly, oldReadonlyProps, oldDeclaredProps, oldIsWorkerSafeClass, oldIsWorkerSafeMethod, oldFinallyCleaned := v.curClass, v.curMethod, v.isReset, v.isReadonlyClass, v.readonlyProps, v.declaredProps, v.isWorkerSafeClass, v.isWorkerSafeMethod, v.finallyCleaned
-	oldSaveRestore, oldEndOfRequest := v.saveRestore, v.inEndOfRequestListener
+	oldSaveRestore, oldEndOfRequest, oldCleared := v.saveRestore, v.inEndOfRequestListener, v.endOfRequestCleared
 	v.leaveListenerForCallback(nodeType)
 
 	switch nodeType {
@@ -171,6 +173,7 @@ func (v *PHPVisitor) walk(n *sitter.Node) {
 			v.performResetCheck()
 		}
 		v.curClass, v.isReset, v.isReadonlyClass, v.readonlyProps, v.declaredProps, v.isWorkerSafeClass = oldClass, oldIsRes, oldIsReadonly, oldReadonlyProps, oldDeclaredProps, oldIsWorkerSafeClass
+		v.endOfRequestCleared = oldCleared
 	case "method_declaration", "function_definition":
 		v.curMethod, v.isWorkerSafeMethod, v.finallyCleaned = oldMethod, oldIsWorkerSafeMethod, oldFinallyCleaned
 		v.saveRestore = oldSaveRestore
@@ -290,6 +293,9 @@ func (v *PHPVisitor) handleClass(n *sitter.Node) {
 		v.checkStaleDependencies(n, fullName)
 		v.checkMissingResetTag(n, fullName)
 		v.checkDoctrineFlushState(n)
+		v.scanEndOfRequestClears(n)
+	} else {
+		v.endOfRequestCleared = nil
 	}
 }
 
@@ -1211,6 +1217,11 @@ func (v *PHPVisitor) logMutation(n *sitter.Node, prop string, static bool) {
 			snippet:    v.getContent(n),
 			astDetails: n.ToSexp(),
 		})
+	case v.endOfRequestCleared[key] != "" && (v.curClass != "" || static):
+		// Emptied at the end of every HTTP request: it only outlives one outside HTTP
+		listener := v.endOfRequestCleared[key]
+		msg := fmt.Sprintf("Mutation of state '%s' in %s::%s(), emptied at the end of each request by %s(): it persists only in a worker that dispatches no kernel.response (Messenger, console).", key, v.curClass, v.curMethod, listener)
+		v.addFinding(n, symbol.RuleStateMutation, msg, fmt.Sprintf("If this code also runs outside HTTP requests, reset the property there too (ResetInterface tagged kernel.reset), not only in %s().", listener), "WARNING")
 	case v.curClass != "" || static:
 		msg := fmt.Sprintf("Mutation of state '%s' in %s::%s()", key, v.curClass, v.curMethod)
 		v.addFinding(n, symbol.RuleStateMutation, msg, "State mutations persist across requests in Worker mode.", "ERROR")
