@@ -2111,7 +2111,8 @@ func (v *PHPVisitor) thisPropertyOf(n *sitter.Node) (string, bool) {
 //	++$this->depth; / $this->depth += 1; / $this->depth[$f] = ($this->depth[$f] ?? 0) + 1;
 //	try { ... } finally { $this->depth--; }
 func (v *PHPVisitor) balancedCounter(method *sitter.Node, prop string) bool {
-	target, increments, decrements, other := "", 0, 0, false
+	target, other := "", false
+	var increments, decrements []*sitter.Node
 	write := func(n, left *sitter.Node, delta int) {
 		t := v.getContent(left)
 		inFinally := enclosingFinally(n, method) != nil
@@ -2119,9 +2120,9 @@ func (v *PHPVisitor) balancedCounter(method *sitter.Node, prop string) bool {
 		case target != "" && t != target:
 			other = true
 		case delta == 1 && !inFinally:
-			increments++
+			increments = append(increments, n)
 		case delta == -1 && inFinally:
-			decrements++
+			decrements = append(decrements, n)
 		default:
 			other = true
 		}
@@ -2145,7 +2146,36 @@ func (v *PHPVisitor) balancedCounter(method *sitter.Node, prop string) bool {
 			}
 		}
 	})
-	return !other && increments > 0 && increments == decrements
+	return !other && len(increments) > 0 && len(increments) == len(decrements) && v.pairedOnSamePaths(method, increments, decrements)
+}
+
+// pairedOnSamePaths tells whether each increment has its own decrement that runs on the same
+// paths, in the finally block of a try that starts after the increment: if ($enabled) { ++$x; }
+// is not undone by an unconditional $x-- (it would decrement when nothing was incremented).
+func (v *PHPVisitor) pairedOnSamePaths(method *sitter.Node, increments, decrements []*sitter.Node) bool {
+	used := make([]bool, len(decrements))
+	for _, inc := range increments {
+		incGuards, ok := guardsOf(inc, method)
+		if !ok {
+			return false
+		}
+		paired := false
+		for i, dec := range decrements {
+			fin := enclosingFinally(dec, method)
+			if used[i] || fin == nil || fin.Parent() == nil || inc.EndByte() > fin.Parent().StartByte() ||
+				exitsBetween(method, inc.EndByte(), fin.Parent().StartByte()) || exitsBetween(fin, fin.StartByte(), dec.StartByte()) {
+				continue
+			}
+			if decGuards, ok := guardsOf(dec, method); ok && v.sameCounterPath(method, incGuards, decGuards, inc.EndByte(), dec.StartByte()) {
+				used[i], paired = true, true
+				break
+			}
+		}
+		if !paired {
+			return false
+		}
+	}
+	return true
 }
 
 // counterStep returns +1 or -1 for an assignment that adds or removes one to its own target

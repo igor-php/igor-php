@@ -205,6 +205,8 @@ The same goes for the other balanced save/restore idioms:
 - a dependency setter called again in `finally` with the value read before (`$orig = $this->app->areExceptionsCaught(); $this->app->setCatchExceptions(false); try { ... } finally { $this->app->setCatchExceptions($orig); }`): no `DetectSingletonMutation` for that setter in the method;
 - a superglobal or `putenv()` value saved in a local and written back in `finally`: neither the save (`$prev = $_SERVER['X'] ?? null`) nor the restore (`$_SERVER['X'] = $prev`, `putenv('X='.$prev)`) is reported. The write the restore undoes still is, when it happens in another method.
 
+These restores must run on every path that needs them and write back the saved value unchanged. A `++` under an `if` paired with an unconditional `--`, a restore under an `if` that does not test the saved value (`if ($restore) { ... }`, only `\function_exists()` checks are allowed), and a changed value (`putenv('X='.$prev.'-x')`) keep their findings.
+
 A fluent chain on a dependency (`$this->context->setHost()->setPort()`) is one statement: it is reported once.
 
 ### Lazy Init & Reset Writes

@@ -188,6 +188,71 @@ class Counters
         }
     }
 
+    public function incrementedSometimes(bool $enabled): void
+    {
+        if ($enabled) {
+            ++$this->calls; // calls incremented only when enabled
+        }
+        try {
+            $this->work();
+        } finally {
+            $this->calls--; // calls always decremented
+        }
+    }
+
+    public function oppositePaths(bool $enabled): void
+    {
+        if ($enabled) {
+            ++$this->level; // level incremented when enabled
+        }
+        try {
+            $this->work();
+        } finally {
+            if (!$enabled) {
+                --$this->level; // level decremented when disabled
+            }
+        }
+    }
+
+    public function decrementedSometimes(bool $enabled): void
+    {
+        ++$this->depth['x']; // depth incremented always
+        if ($enabled) {
+            try {
+                $this->work();
+            } finally {
+                $this->depth['x']--; // depth decremented only when enabled
+            }
+        }
+    }
+
+    public function conditionChanged(bool $enabled): void
+    {
+        if ($enabled) {
+            ++$this->calls; // calls incremented before the condition changes
+        }
+        $enabled = false;
+        if ($enabled) {
+            try {
+                $this->work();
+            } finally {
+                --$this->calls; // calls decremented after the condition changed
+            }
+        }
+    }
+
+    public function sameOuterIf(bool $enabled): void
+    {
+        if ($enabled) {
+            ++$this->calls;
+            try {
+                $this->work();
+            } finally {
+                $this->calls--;
+            }
+        }
+    }
+
     private function work(): void
     {
     }
@@ -260,6 +325,91 @@ class Settings
         }
     }
 
+    public function restoredSometimes(bool $restore): void
+    {
+        $old = $this->translator->getLocale();
+        $this->translator->setLocale('fr'); // locale changed, restored only sometimes
+        try {
+            $this->work();
+        } finally {
+            if ($restore) {
+                $this->translator->setLocale($old); // locale restored only sometimes
+            }
+        }
+    }
+
+    public function restoredForOneValue(): void
+    {
+        $old = $this->translator->getLocale();
+        $this->translator->setLocale('fr'); // locale changed, restored for en only
+        try {
+            $this->work();
+        } finally {
+            if ($old === 'en') {
+                $this->translator->setLocale($old); // locale restored for en only
+            }
+        }
+    }
+
+    public function skippedRestore(bool $skip): void
+    {
+        $old = $this->translator->getLocale();
+        $this->translator->setLocale('fr'); // locale changed, restore skippable
+        try {
+            $this->work();
+        } finally {
+            if ($skip) {
+                return;
+            }
+            $this->translator->setLocale($old); // locale restore skippable
+        }
+    }
+
+    public function returnBeforeTry(bool $skip): void
+    {
+        $old = $this->translator->getLocale();
+        $this->translator->setLocale('fr'); // locale changed, return before try
+        if ($skip) {
+            return;
+        }
+        try {
+            $this->work();
+        } finally {
+            $this->translator->setLocale($old);
+        }
+    }
+
+    public function changedValue(): void
+    {
+        $old = getenv('X');
+        $server = $_SERVER['X']; // X read, a changed value written back
+        try {
+            $this->work();
+        } finally {
+            putenv('X='.$old.'-changed'); // X put with a changed value
+            $_SERVER['X'] = $server.'-changed'; // X written with a changed value
+        }
+    }
+
+    public function consoleIdiom(): void
+    {
+        $empty = new \stdClass();
+        $prev = [$_ENV['SHELL_VERBOSITY'] ?? $empty, $_SERVER['SHELL_VERBOSITY'] ?? $empty, getenv('SHELL_VERBOSITY')];
+        try {
+            $this->work();
+        } finally {
+            if ($empty === $_ENV['SHELL_VERBOSITY'] = $prev[0]) {
+                unset($_ENV['SHELL_VERBOSITY']);
+            }
+            if ($empty === $_SERVER['SHELL_VERBOSITY'] = $prev[1]) {
+                unset($_SERVER['SHELL_VERBOSITY']);
+            }
+            if (\function_exists('putenv')) {
+                @putenv('SHELL_VERBOSITY'.(false === ($prev[2] ?? false) ? '' : '='.$prev[2]));
+            }
+        }
+    }
+
     public function savedTwice(): void
     {
         $old = $this->translator->getLocale();
@@ -285,23 +435,41 @@ class Settings
 `)
 
 	want := map[string][]string{
-		"depth key incremented":                   {"StateMutation"},
-		"another depth key decremented":           {"StateMutation"},
-		"level decremented":                       {"StateMutation"},
-		"level decremented again":                 {"StateMutation"},
-		"calls incremented":                       {"StateMutation"},
-		"calls incremented again":                 {"StateMutation"},
-		"calls decremented once":                  {"StateMutation"},
-		"locale changed":                          {"DetectSingletonMutation"},
-		"locale set to the timezone":              {"DetectSingletonMutation"},
-		"locale set for good":                     {"DetectSingletonMutation"},
-		"SOURCE read":                             {"SuperglobalsUsage"},
-		"TARGET written":                          {"SuperglobalsUsage"},
-		"TARGET put":                              {"ProcessStateMutation"},
-		"timezone changed":                        {"ProcessStateMutation"},
-		"X overwritten after its restore":         {"SuperglobalsUsage"},
-		"locale changed, saved value overwritten": {"DetectSingletonMutation"},
-		"locale left to fr":                       {"DetectSingletonMutation"},
+		"depth key incremented":                          {"StateMutation"},
+		"another depth key decremented":                  {"StateMutation"},
+		"level decremented":                              {"StateMutation"},
+		"level decremented again":                        {"StateMutation"},
+		"calls incremented":                              {"StateMutation"},
+		"calls incremented again":                        {"StateMutation"},
+		"calls decremented once":                         {"StateMutation"},
+		"locale changed":                                 {"DetectSingletonMutation"},
+		"locale set to the timezone":                     {"DetectSingletonMutation"},
+		"locale set for good":                            {"DetectSingletonMutation"},
+		"SOURCE read":                                    {"SuperglobalsUsage"},
+		"TARGET written":                                 {"SuperglobalsUsage"},
+		"TARGET put":                                     {"ProcessStateMutation"},
+		"timezone changed":                               {"ProcessStateMutation"},
+		"X overwritten after its restore":                {"SuperglobalsUsage"},
+		"locale changed, saved value overwritten":        {"DetectSingletonMutation"},
+		"locale left to fr":                              {"DetectSingletonMutation"},
+		"calls incremented only when enabled":            {"StateMutation"},
+		"calls always decremented":                       {"StateMutation"},
+		"calls incremented before the condition changes": {"StateMutation"},
+		"calls decremented after the condition changed":  {"StateMutation"},
+		"level incremented when enabled":                 {"StateMutation"},
+		"level decremented when disabled":                {"StateMutation"},
+		"depth incremented always":                       {"StateMutation"},
+		"depth decremented only when enabled":            {"StateMutation"},
+		"locale changed, restored for en only":           {"DetectSingletonMutation"},
+		"locale restored for en only":                    {"DetectSingletonMutation"},
+		"locale changed, restore skippable":              {"DetectSingletonMutation"},
+		"locale restore skippable":                       {"DetectSingletonMutation"},
+		"locale changed, return before try":              {"DetectSingletonMutation"},
+		"locale changed, restored only sometimes":        {"DetectSingletonMutation"},
+		"locale restored only sometimes":                 {"DetectSingletonMutation"},
+		"X read, a changed value written back":           {"SuperglobalsUsage"},
+		"X put with a changed value":                     {"ProcessStateMutation"},
+		"X written with a changed value":                 {"SuperglobalsUsage"},
 	}
 	for marker, rules := range want {
 		if strings.Join(got[marker], ",") != strings.Join(rules, ",") {
