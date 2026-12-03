@@ -120,7 +120,7 @@ func (r *CLIReporter) PrintFindings(res symbol.AuditStatus, projectRoot string, 
 	findings := make([]symbol.Finding, len(res.Findings))
 	copy(findings, res.Findings)
 	sort.SliceStable(findings, func(i, j int) bool {
-		return findings[i].Reachability == "HIGH" && findings[j].Reachability != "HIGH"
+		return ReachabilityRank(findings[i]) < ReachabilityRank(findings[j])
 	})
 
 	sourceIndicator := "\033[34m[PROJECT]\033[0m"
@@ -171,6 +171,7 @@ func (r *CLIReporter) printFinding(f symbol.Finding, sourceIndicator string) {
 
 	fmt.Printf("  %s%s %s%s\033[0m\n", sourceIndicator, findingTags(f), severityColor(f), f.Message)
 	fmt.Printf("  \033[90m%d | %s\033[0m\n", f.Line, strings.TrimSpace(f.Code))
+	printReachedFrom(f.ReachedFrom, "")
 	if f.Remediation != "" {
 		fmt.Printf("  %s💡 Hint: %s\033[0m\n", "\033[36m", f.Remediation)
 	}
@@ -206,6 +207,14 @@ func printNotResetGroup(class string, findings []symbol.Finding, sourceIndicator
 	for _, line := range wrapList(items, 96) {
 		fmt.Printf("      %s\n", line)
 	}
+	// The entry point of each reached property, once when they all share it
+	if shared != "" && findings[0].ReachedFrom != "" && sameReachedFrom(findings) {
+		printReachedFrom(findings[0].ReachedFrom, "")
+	} else {
+		for _, f := range findings {
+			printReachedFrom(f.ReachedFrom, f.Property+" ")
+		}
+	}
 	fmt.Printf("  \033[36m💡 Hint: Clear these properties in the reset() method.\033[0m\n")
 }
 
@@ -214,6 +223,7 @@ func printCaches(caches []symbol.Finding, sourceIndicator string) {
 	for _, f := range caches {
 		fmt.Printf("  %s%s \033[36m🗄️  Cache\033[0m  %s::$%s  key: %s\n", sourceIndicator, findingTags(f), f.ContextClass, f.Property, f.CacheKey)
 		fmt.Printf("  \033[90m%d | %s\033[0m\n", f.Line, strings.TrimSpace(f.Code))
+		printReachedFrom(f.ReachedFrom, "")
 	}
 	fmt.Printf("  \033[36m💡 Hint: Keyed caches are usually bounded (keyed by class, format or route). Check that no key derives from the request (URI, user, query): such a cache grows with every request.\033[0m\n")
 }
@@ -254,11 +264,14 @@ func severityColor(f symbol.Finding) string {
 // findingTags returns the reachability and out-of-request tags shown before a finding.
 func findingTags(f symbol.Finding) string {
 	tags := ""
-	switch f.Reachability {
-	case "HIGH":
-		tags = " \033[1;31m[HIGH]\033[0m"
-	case "INFO":
-		tags = " \033[90m[INFO]\033[0m"
+	// Reachability only promotes: a finding the walk does not reach has no tag, not a lower one
+	if f.Reachability == "HIGH" {
+		label := "HIGH"
+		if f.ReachedContext != "" {
+			// [HIGH request] or [HIGH messenger]: where the entry point that reaches it runs
+			label += " " + f.ReachedContext
+		}
+		tags = " \033[1;31m[" + label + "]\033[0m"
 	}
 	// Only listed with --show-all: the code never runs during a request
 	if f.OutOfRequest != "" {
@@ -368,4 +381,35 @@ func (r *CLIReporter) PrintSummary(results []symbol.AuditStatus, projectRoot str
 
 	fmt.Println("\n\033[32m✨ CONGRATULATIONS: Your application and all its dependencies are compatible with Worker Mode!\033[0m")
 	return true
+}
+
+// printReachedFrom prints the request entry point a HIGH finding was reached from, if any.
+func printReachedFrom(from, subject string) {
+	if from != "" {
+		fmt.Printf("  \033[90m↳ %sreached from %s\033[0m\n", subject, from)
+	}
+}
+
+func sameReachedFrom(findings []symbol.Finding) bool {
+	for _, f := range findings[1:] {
+		if f.ReachedFrom != findings[0].ReachedFrom {
+			return false
+		}
+	}
+	return true
+}
+
+// ReachabilityRank orders findings by reachability: reached from a request first, then from a
+// Messenger worker, then from an entry point of unknown context (or from application code,
+// without entry points), then the others.
+func ReachabilityRank(f symbol.Finding) int {
+	switch {
+	case f.Reachability != "HIGH":
+		return 3
+	case f.ReachedContext == "request":
+		return 0
+	case f.ReachedContext == "messenger":
+		return 1
+	}
+	return 2
 }

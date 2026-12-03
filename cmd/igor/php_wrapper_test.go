@@ -372,6 +372,19 @@ use Symfony\Component\DependencyInjection\Argument\ServiceClosureArgument;
 use Symfony\Component\DependencyInjection\ContainerInterface;
 use Symfony\Component\DependencyInjection\TypedReference;
 use IgorPhp\IgorBundle\IgorPhpBundle;
+use Symfony\Component\EventDispatcher\EventSubscriberInterface;
+
+class IgorTestSubscriber implements EventSubscriberInterface
+{
+    public static function getSubscribedEvents(): array
+    {
+        return [
+            'kernel.request' => 'onRequest',
+            'kernel.response' => ['onResponse', 5],
+            'kernel.exception' => [['logException', 10], ['renderException']],
+        ];
+    }
+}
 
 $container = new ContainerBuilder();
 $cacheDir = sys_get_temp_dir() . '/igor_real_test_' . uniqid();
@@ -428,6 +441,21 @@ $consumer->setPublic(true);
 $consumer->setArguments([new TypedReference('SplFixedArray', 'SplFixedArray', ContainerInterface::RUNTIME_EXCEPTION_ON_INVALID_REFERENCE)]);
 $container->setDefinition('app.entity_consumer', $consumer);
 
+// 9. Request entry points: the tags carry the parameters the reachability walk starts from
+$listener = new Definition('SplTempFileObject');
+$listener->setPublic(true);
+$listener->addTag('kernel.event_listener', ['event' => 'kernel.request', 'method' => 'onRequest', 'priority' => 8]);
+$listener->addTag('kernel.event_listener', ['event' => 'kernel.response']);
+$container->setDefinition('app.listener', $listener);
+$subscriber = new Definition(IgorTestSubscriber::class);
+$subscriber->setPublic(true);
+$subscriber->addTag('kernel.event_subscriber');
+$container->setDefinition('app.subscriber', $subscriber);
+$handler = new Definition('SplMinHeap');
+$handler->setPublic(true);
+$handler->addTag('messenger.message_handler', ['handles' => 'App\\Message', 'method' => 'handle']);
+$container->setDefinition('app.handler', $handler);
+
 // Register bundle
 $bundle = new IgorPhpBundle();
 $bundle->build($container);
@@ -470,6 +498,26 @@ if (($data['definitions']['app.command']['tags'] ?? null) !== [['name' => 'conso
 if (!in_array(['name' => 'container.decorator'], $data['definitions']['debug.app.decorated']['tags'] ?? [], true)) {
     fwrite(STDERR, "A decorator must carry the container.decorator tag: " . json_encode($data['definitions']['debug.app.decorated'] ?? null) . "\n");
     exit(1);
+}
+$expectedTags = [
+    'app.listener' => [
+        ['name' => 'kernel.event_listener', 'parameters' => ['event' => 'kernel.request', 'method' => 'onRequest']],
+        ['name' => 'kernel.event_listener', 'parameters' => ['event' => 'kernel.response']],
+    ],
+    'app.subscriber' => [
+        ['name' => 'kernel.event_subscriber', 'parameters' => ['events' => [
+            'kernel.request' => ['onRequest'],
+            'kernel.response' => ['onResponse'],
+            'kernel.exception' => ['logException', 'renderException'],
+        ]]],
+    ],
+    'app.handler' => [['name' => 'messenger.message_handler', 'parameters' => ['method' => 'handle']]],
+];
+foreach ($expectedTags as $id => $expected) {
+    if (($data['definitions'][$id]['tags'] ?? null) !== $expected) {
+        fwrite(STDERR, "The tags of the entry point $id must carry their parameters: " . json_encode($data['definitions'][$id] ?? null) . "\n");
+        exit(1);
+    }
 }
 if (($data['definitions']['app.parent']['tags'] ?? null) !== []) {
     fwrite(STDERR, "An untagged service must export an empty tag list\n");

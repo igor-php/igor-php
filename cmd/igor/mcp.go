@@ -18,6 +18,7 @@ import (
 	igorphp "github.com/igor-php/igor-php"
 	"github.com/igor-php/igor-php/internal/auditor"
 	"github.com/igor-php/igor-php/internal/config"
+	"github.com/igor-php/igor-php/pkg/reporter"
 	"github.com/igor-php/igor-php/pkg/symbol"
 )
 
@@ -313,43 +314,45 @@ func requiresPackage(rootPath, name string) bool {
 // --- findings
 
 type mcpFinding struct {
-	File         string `json:"file"`
-	Line         int    `json:"line"`
-	RuleID       string `json:"rule_id"`
-	Severity     string `json:"severity" jsonschema:"ERROR or WARNING"`
-	Message      string `json:"message"`
-	Class        string `json:"class,omitempty"`
-	Method       string `json:"method,omitempty"`
-	Code         string `json:"code,omitempty"`
-	Remediation  string `json:"remediation,omitempty"`
-	Reachability string `json:"reachability,omitempty" jsonschema:"HIGH when application code calls it, INFO otherwise"`
-	OutOfRequest string `json:"out_of_request,omitempty" jsonschema:"why this code never runs during a request (console, profiler, kernel boot...)"`
+	File           string `json:"file"`
+	Line           int    `json:"line"`
+	RuleID         string `json:"rule_id"`
+	Severity       string `json:"severity" jsonschema:"ERROR or WARNING"`
+	Message        string `json:"message"`
+	Class          string `json:"class,omitempty"`
+	Method         string `json:"method,omitempty"`
+	Code           string `json:"code,omitempty"`
+	Remediation    string `json:"remediation,omitempty"`
+	Reachability   string `json:"reachability,omitempty" jsonschema:"HIGH when reachable from a request entry point (from application code without a framework map); empty otherwise, which does not mean dead code"`
+	ReachedFrom    string `json:"reached_from,omitempty" jsonschema:"the entry point a HIGH finding was reached from, with its event or tag"`
+	ReachedContext string `json:"reached_context,omitempty" jsonschema:"where that entry point runs: request (HTTP) or messenger (a Messenger worker); request when both reach it"`
+	OutOfRequest   string `json:"out_of_request,omitempty" jsonschema:"why this code never runs during a request (console, profiler, kernel boot...)"`
 }
 
 func (s *mcpServer) toFinding(file string, f symbol.Finding) mcpFinding {
 	return mcpFinding{
-		File:         s.relative(file),
-		Line:         f.Line,
-		RuleID:       f.Rule,
-		Severity:     f.Severity,
-		Message:      f.Message,
-		Class:        f.ContextClass,
-		Method:       f.ContextMethod,
-		Code:         strings.TrimSpace(f.Code),
-		Remediation:  f.Remediation,
-		Reachability: f.Reachability,
-		OutOfRequest: f.OutOfRequest,
+		File:           s.relative(file),
+		Line:           f.Line,
+		RuleID:         f.Rule,
+		Severity:       f.Severity,
+		Message:        f.Message,
+		Class:          f.ContextClass,
+		Method:         f.ContextMethod,
+		Code:           strings.TrimSpace(f.Code),
+		Remediation:    f.Remediation,
+		Reachability:   f.Reachability,
+		ReachedFrom:    f.ReachedFrom,
+		ReachedContext: f.ReachedContext,
+		OutOfRequest:   f.OutOfRequest,
 	}
 }
 
 func sortFindings(findings []mcpFinding) {
 	rank := func(f mcpFinding) int {
-		r := 0
+		// ERROR before WARNING, then reached from a request, from a Messenger worker, not reached
+		r := reporter.ReachabilityRank(symbol.Finding{Reachability: f.Reachability, ReachedContext: f.ReachedContext})
 		if f.Severity != "ERROR" {
-			r += 2
-		}
-		if f.Reachability != "HIGH" {
-			r++
+			r += 4
 		}
 		return r
 	}
