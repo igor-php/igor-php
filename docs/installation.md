@@ -49,7 +49,7 @@ On a Laravel project, Composer's package discovery registers `IgorPhp\Laravel\Ig
 
 **Octane is required.** A Laravel application runs in a FrankenPHP worker through Octane, and what persists depends on Octane's sandbox and listeners. When `laravel/octane` is not installed, Igor stops with an error that says how to install it (`composer require laravel/octane && php artisan octane:install --server=frankenphp`), instead of guessing: installing the package is enough for the audit, no server needs to run. To check whether an application is ready for worker mode, install Octane first, then run Igor.
 
-The `Illuminate\` and `Laravel\` namespaces are skipped: Octane resets the framework's own state. If `igor:dump` cannot run for another reason (the application does not boot from the CLI), Igor falls back to a standard directory scan. `--no-agent` skips the Laravel detection entirely.
+The `Illuminate\` and `Laravel\` namespaces are skipped: Octane resets the framework's own state. A `safe_namespaces` list in `igor.json` replaces them, so the framework itself can be audited (see [Configuration](configuration.md)). If `igor:dump` cannot run for another reason (the application does not boot from the CLI), Igor falls back to a standard directory scan. `--no-agent` skips the Laravel detection entirely.
 
 **Package discovery turned off?** If your `composer.json` lists `igor-php/igor-php` (or `*`) under `extra.laravel.dont-discover`, register the provider yourself. Igor is a dev dependency, so register it only when it is installed, for example in `AppServiceProvider::register()`:
 
