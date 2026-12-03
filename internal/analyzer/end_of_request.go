@@ -1,6 +1,7 @@
 package analyzer
 
 import (
+	"regexp"
 	"strings"
 
 	sitter "github.com/tree-sitter/go-tree-sitter"
@@ -87,4 +88,176 @@ func (v *PHPVisitor) leaveListenerForCallback(nodeType string) {
 	if nodeType == "anonymous_function" || nodeType == "arrow_function" {
 		v.inEndOfRequestListener = false
 	}
+}
+
+// scanEndOfRequestClears records the properties an end-of-request listener of the class empties on
+// every path it takes for a main request: `$this->nonce = null` written at the top level of
+// onKernelResponse(), after at most a `if (!$event->isMainRequest()) { return; }` guard and early
+// returns that empty the same properties first. The writes that fill them elsewhere in the class
+// last for one request in HTTP, but not in a Messenger or console worker, which never dispatches
+// these events: logMutation still reports them, as warnings that say so.
+func (v *PHPVisitor) scanEndOfRequestClears(classNode *sitter.Node) {
+	v.endOfRequestCleared = make(map[string]string)
+	body := v.getClassBody(classNode)
+	if body == nil {
+		return
+	}
+	for i := uint(0); i < body.NamedChildCount(); i++ {
+		method := body.NamedChild(i)
+		if method.Kind() != "method_declaration" || !v.isEndOfRequestListener(method) {
+			continue
+		}
+		name := method.ChildByFieldName("name")
+		block := method.ChildByFieldName("body")
+		if name == nil || block == nil {
+			continue
+		}
+		for prop := range v.clearedOnEveryPath(block) {
+			if _, seen := v.endOfRequestCleared[prop]; !seen {
+				v.endOfRequestCleared[prop] = v.getContent(name)
+			}
+		}
+	}
+}
+
+// clearedOnEveryPath returns the properties a block empties at its top level on every path out of
+// it. An `if` that returns adds a path: only the properties its own top-level statements empty
+// before the return survive it, except for the main-request guard, which concerns sub-requests.
+// Any other exit (a return or throw nested deeper, a loop, a try) ends the scan with what was
+// cleared on every path so far.
+func (v *PHPVisitor) clearedOnEveryPath(block *sitter.Node) map[string]bool {
+	cleared := make(map[string]bool)
+	var exits []map[string]bool
+	finish := func() map[string]bool {
+		for _, exit := range exits {
+			for prop := range cleared {
+				if !exit[prop] {
+					delete(cleared, prop)
+				}
+			}
+		}
+		return cleared
+	}
+	for i := uint(0); i < block.NamedChildCount(); i++ {
+		stmt := block.NamedChild(i)
+		if prop, ok := v.clearStatement(stmt); ok {
+			cleared[prop] = true
+			continue
+		}
+		switch {
+		case stmt.Kind() == "return_statement":
+			return finish()
+		case !hasExit(stmt):
+			continue
+		case stmt.Kind() == "if_statement" && v.isMainRequestGuard(stmt):
+			continue
+		case stmt.Kind() == "if_statement":
+			exit, ok := v.earlyReturnClears(stmt)
+			if !ok {
+				return finish()
+			}
+			// That path also went through what was emptied before the if
+			for prop := range cleared {
+				exit[prop] = true
+			}
+			exits = append(exits, exit)
+		default:
+			return finish()
+		}
+	}
+	return finish()
+}
+
+// clearStatement reports `$this->prop = null;` (or [] or ”, or self::/static::$prop) as a
+// statement, with the property's key as logMutation names it.
+func (v *PHPVisitor) clearStatement(stmt *sitter.Node) (string, bool) {
+	if stmt.Kind() != "expression_statement" || stmt.NamedChildCount() != 1 {
+		return "", false
+	}
+	assignment := stmt.NamedChild(0)
+	if assignment.Kind() != "assignment_expression" {
+		return "", false
+	}
+	left, right := assignment.ChildByFieldName("left"), assignment.ChildByFieldName("right")
+	if left == nil || right == nil || !v.isClearedValue(right) {
+		return "", false
+	}
+	switch {
+	case v.isThisProperty(left):
+		if name := left.ChildByFieldName("name"); name != nil {
+			return v.getContent(name), true
+		}
+	case v.isOwnStaticProperty(left):
+		if name := left.ChildByFieldName("name"); name != nil {
+			return "static::" + strings.TrimPrefix(v.getContent(name), "$"), true
+		}
+	}
+	return "", false
+}
+
+// earlyReturnClears reads `if (...) { $this->a = null; return; }` with no else: the properties the
+// path through it empties before it returns.
+func (v *PHPVisitor) earlyReturnClears(stmt *sitter.Node) (map[string]bool, bool) {
+	if stmt.ChildByFieldName("alternative") != nil {
+		return nil, false
+	}
+	body := stmt.ChildByFieldName("body")
+	if body == nil || body.Kind() != "compound_statement" || body.NamedChildCount() == 0 {
+		return nil, false
+	}
+	last := body.NamedChild(body.NamedChildCount() - 1)
+	if last.Kind() != "return_statement" {
+		return nil, false
+	}
+	cleared := make(map[string]bool)
+	for i := uint(0); i+1 < body.NamedChildCount(); i++ {
+		stmt := body.NamedChild(i)
+		if prop, ok := v.clearStatement(stmt); ok {
+			cleared[prop] = true
+			continue
+		}
+		if hasExit(stmt) {
+			return nil, false
+		}
+	}
+	return cleared, true
+}
+
+// mainRequestGuard matches the condition of a guard that leaves sub-requests out.
+var mainRequestGuard = regexp.MustCompile(`^\(!\$\w+->is(Main|Master)Request\(\)\)$`)
+
+// isMainRequestGuard reports `if (!$event->isMainRequest()) { return; }` (or isMasterRequest()):
+// a sub-request leaves the state to the main request's listener.
+func (v *PHPVisitor) isMainRequestGuard(stmt *sitter.Node) bool {
+	if stmt.ChildByFieldName("alternative") != nil {
+		return false
+	}
+	condition := strings.Join(strings.Fields(v.getContent(stmt.ChildByFieldName("condition"))), "")
+	if !mainRequestGuard.MatchString(condition) {
+		return false
+	}
+	body := stmt.ChildByFieldName("body")
+	if body == nil {
+		return false
+	}
+	if body.Kind() == "compound_statement" {
+		return body.NamedChildCount() == 1 && body.NamedChild(0).Kind() == "return_statement"
+	}
+	return body.Kind() == "return_statement"
+}
+
+// hasExit reports a return or a throw in a statement, outside the closures it defines.
+func hasExit(n *sitter.Node) bool {
+	switch n.Kind() {
+	case "return_statement", "throw_expression", "throw_statement", "exit_statement":
+		return true
+	case "anonymous_function", "arrow_function":
+		return false
+	}
+	for i := uint(0); i < n.NamedChildCount(); i++ {
+		if hasExit(n.NamedChild(i)) {
+			return true
+		}
+	}
+	return false
 }

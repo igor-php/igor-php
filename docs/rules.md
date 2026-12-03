@@ -226,6 +226,8 @@ public function clear() { $this->instances = []; }
 public function onKernelResponse(ResponseEvent $event): void { $this->nonce = null; }
 ```
 
+The writes that fill such a property in the other methods of the class are reported as a `StateMutation` **WARNING** instead of an error, when the listener empties it on every path a main request takes (after at most an `if (!$event->isMainRequest()) { return; }` guard, and early returns that empty it first). The message names the listener. In HTTP the value lasts one request; a Messenger or console worker never dispatches `kernel.response`, so there it still carries over: reset it there too (`ResetInterface` tagged `kernel.reset`) if the code also runs outside HTTP. A property emptied only under a condition, or after an early return that skips it, keeps its errors.
+
 ## Notes
 
 
