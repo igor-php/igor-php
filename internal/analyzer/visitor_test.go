@@ -2419,3 +2419,33 @@ func TestPHPVisitor_EndOfRequestClear(t *testing.T) {
 		}
 	}
 }
+
+// With two namespaces in a file, an import of the first one must not make the second one's
+// methods end-of-request listeners.
+func TestPHPVisitor_EndOfRequestClearIgnoresOtherNamespaces(t *testing.T) {
+	content := []byte(`<?php
+namespace A {
+    use Symfony\Component\HttpKernel\Event\ResponseEvent as Event;
+    final class First { private $x; public function on(Event $e): void { $this->x = null; } }
+}
+namespace B {
+    use App\Event as Event;
+    final class Second { private $x; public function on(Event $e): void { $this->x = null; } }
+}
+`)
+	p := sitter.NewParser()
+	_ = p.SetLanguage(sitter.NewLanguage(php.LanguagePHP()))
+	tree := p.Parse(content, nil)
+	defer tree.Close()
+
+	v := NewVisitor(content, &mockEngine{})
+	v.Walk(tree.RootNode())
+
+	reported := make(map[int]bool)
+	for _, f := range v.Findings() {
+		reported[f.Line] = true
+	}
+	if !reported[8] {
+		t.Errorf("the write in B\\Second::on() must be reported: its Event is not a kernel event")
+	}
+}

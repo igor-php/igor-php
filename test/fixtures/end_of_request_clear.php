@@ -58,6 +58,10 @@ final class NonceListener implements EventSubscriberInterface
         $this->count = 0;                                             // reported: 0 is a value, not an empty slot
         $this->label = 'done';                                        // reported: not an empty value
         $this->nonce = $event->getRequest()->headers->get('X-Nonce'); // reported: carries data
+        $event->getRequest()->attributes->set('later', function (): void {
+            $this->label = '';                                        // reported: a callback may run in another request
+        });
+        $later = fn () => $this->sha = [];                            // reported: an arrow function too
     }
 
     public function onKernelFinishRequest(FinishRequestEvent $event): void
@@ -78,6 +82,11 @@ final class NonceListener implements EventSubscriberInterface
     public function handle(?ResponseEvent $event = null): void
     {
         $this->nonce = null;                                          // reported: nullable, may be called directly
+    }
+
+    public function handleDefault(ResponseEvent $event = null): void
+    {
+        $this->nonce = null;                                          // reported: callable without an event
     }
 
     public function clearToken(): void

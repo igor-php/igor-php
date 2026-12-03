@@ -132,6 +132,9 @@ func (v *PHPVisitor) walk(n *sitter.Node) {
 		v.handleClass(n)
 	case "method_declaration", "function_definition":
 		v.handleMethodOrFunction(n, nodeType)
+	case "anonymous_function", "arrow_function":
+		// A callback built in a listener may run later, in another request
+		v.inEndOfRequestListener = false
 	case "assignment_expression", "augmented_assignment_expression":
 		v.handleAssignment(n)
 	case "update_expression", "foreach_statement":
@@ -173,6 +176,8 @@ func (v *PHPVisitor) walk(n *sitter.Node) {
 	case "method_declaration", "function_definition":
 		v.curMethod, v.isWorkerSafeMethod, v.finallyCleaned = oldMethod, oldIsWorkerSafeMethod, oldFinallyCleaned
 		v.saveRestore = oldSaveRestore
+		v.inEndOfRequestListener = oldEndOfRequest
+	case "anonymous_function", "arrow_function":
 		v.inEndOfRequestListener = oldEndOfRequest
 	}
 }

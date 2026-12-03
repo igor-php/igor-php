@@ -1,6 +1,8 @@
 package analyzer
 
 import (
+	"strings"
+
 	sitter "github.com/tree-sitter/go-tree-sitter"
 )
 
@@ -20,12 +22,15 @@ func (v *PHPVisitor) isEndOfRequestListener(method *sitter.Node) bool {
 	if params == nil {
 		return false
 	}
-	if params.NamedChildCount() == 0 {
+	if params.NamedChildCount() == 0 || v.namespaceCount() > 1 {
+		// With several namespaces in the file, the imports resolveFQCN reads may be another
+		// namespace's
 		return false
 	}
 	param := params.NamedChild(0)
-	if param.Kind() != "simple_parameter" {
-		// The event is the first parameter: a promoted or variadic one is not an event
+	if param.Kind() != "simple_parameter" || param.ChildByFieldName("default_value") != nil {
+		// The event is the first parameter: a promoted or variadic one is not an event, and
+		// one with a default (ResponseEvent $event = null) lets the method be called without it
 		return false
 	}
 	typeNode := param.ChildByFieldName("type")
@@ -63,4 +68,15 @@ func (v *PHPVisitor) isClearedValue(n *sitter.Node) bool {
 		return false
 	}
 	return true
+}
+
+// namespaceCount counts the namespace declarations of the file.
+func (v *PHPVisitor) namespaceCount() int {
+	count := 0
+	for _, line := range v.lines {
+		if strings.HasPrefix(strings.TrimSpace(line), "namespace ") {
+			count++
+		}
+	}
+	return count
 }
