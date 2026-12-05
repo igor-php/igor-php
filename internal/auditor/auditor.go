@@ -36,7 +36,15 @@ type Auditor struct {
 	FileContentOverrides map[string][]byte
 	classShapes          map[string]analyzer.ClassShape
 	methodStates         map[string]map[string]analyzer.MethodState
-	subclasses           map[string][]string
+	// sourceMarks holds, by class, what the rules made of its state changes where they happen.
+	sourceMarks map[string]analyzer.SourceMarks
+	subclasses  map[string][]string
+	// interfaceParents holds, by audited interface, the interfaces it extends.
+	interfaceParents map[string][]string
+	// subtypes holds, by class or interface, the audited classes and interfaces declared below it.
+	subtypes map[string][]string
+	// interfaceNames are the interfaces the audited classes and interfaces declare or name.
+	interfaceNames map[string]bool
 	// classFiles maps every audited class to its file: the closure rule reads the methods a
 	// closure is passed to, in files the container map does not list.
 	classFiles map[string]string

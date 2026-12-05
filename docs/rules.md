@@ -3,7 +3,7 @@
 During its static analysis of shared/singleton services, Igor recursively scans the AST to detect and flag several dangerous patterns that can lead to memory leaks or state pollution across requests:
 | Rule | Identifier | Impact |
 | :--- | :--- | :--- |
-| [Dependency Mutation](#dependency-mutation-detectsingletonmutation) | `DetectSingletonMutation` | 🔴 Critical |
+| [Dependency Mutation](#dependency-mutation-detectsingletonmutation) | `DetectSingletonMutation` | 🔴 Critical, 🟡 Warning when unread |
 | [Closure State Leak](#closure-state-leak-detectclosurestateleak) | `DetectClosureStateLeak` | 🔴 Critical, 🟡 Warning when unread |
 | [State Mutation](#state-mutation-statemutation) | `StateMutation` | 🔴 Critical |
 | [Stale Request Dependency](#stale-request-dependency-staledependency) | `StaleDependency` | 🔴 Critical |
@@ -23,20 +23,43 @@ Igor also recognizes [patterns that are safe](#patterns-igor-knows-are-safe) and
 
 ### Dependency Mutation (`DetectSingletonMutation`)
 
-**Impact:** 🔴 Critical
+**Impact:** 🔴 Critical, 🟡 Warning when unread
 
 Calling mutation methods (starting with `set`, `add`, `push`, `register`, `append`, `disable`, `enable`, `clear`, `remove`) on injected properties, chained method calls, or local references of shared services (with smart alias tracking).
-
-When the injected property is typed with a concrete class that igor audits, igor reads the called method and drops the finding if it changes neither the dependency's state nor global state (a `setRating()` that only writes to the database).
-
-Calls it makes on objects of a safe namespace, through a property (`$this->connection->insert()`) or a getter (`$this->getEntityManager()->persist()`), do not count, as they do not at the first level.
-
-Interfaces, abstract classes, trait methods and classes igor does not audit keep the name-based finding.
 
 ```php
 $this->googleTagManager->addPush($data);
 $entityManager->getFilters()->disable('softdeleteable');
 ```
+
+The method name is only a first guess. Igor reads the called method and the methods it calls in turn, and keeps the error only for a change that nothing else reports.
+
+Igor reads the method on the class the container injects into the caller, so a property typed with an interface is read through the service behind it. Without a container map, or when the container has no service for that type, igor reads every audited class of the declared type (the class itself, its subclasses, the implementations of an interface) and keeps the worst answer.
+
+| What the method does | Finding |
+| :--- | :--- |
+| Changes nothing that outlives the request: a `setRating()` that only writes to the database, a `setTheme()` that writes to the session | Dropped |
+| Writes state that igor already reports where it is written (a `StateMutation` in the dependency), or deliberately leaves alone there (`#[WorkerSafe]`, `@igor-ignore`, a lazy initialization, a value the method puts back in `finally`, a property of a resettable service) | Dropped: each write is reported once, in the class that makes it |
+| Makes a change that nothing reports where it happens, or changes an object the caller handed over from its own state | 🔴 Error |
+| Cannot be read | 🟡 Warning |
+
+Igor checks each write on its own: a finding that sits next to it for something else (another property, another statement on the same line) does not cover it. Removing an entry with `unset($this->items[$key])` is covered when the writes to that property are reported.
+
+A method cannot be read when its class is not audited: a vendor class outside the safe namespaces, an excluded file, or the other files of the project when igor [audits a single file](usage.md). The same goes for an interface or an abstract class with no audited implementation, for a method that comes from a trait or from a parent igor does not read, and for a caller that receives several services of the same type.
+
+A subclass that overrides the method is read like any other class. The warning only remains when igor cannot read that subclass, and its advice says so.
+
+The advice of the warning names the method to check. If it keeps nothing in the object, add the finding to the baseline.
+
+Calls with no method to name stay errors: an untyped property, a receiver returned by a getter (`$this->registry->current()->setName()`), a local reference.
+
+Calls on objects of a safe namespace never count, in the called method as at the first level. That covers a property (`$this->connection->insert()`), a getter (`$this->getEntityManager()->persist()`), a property of such an object whose declared type is in a safe namespace too (`$this->requestStack->getCurrentRequest()->attributes->set()`) and a local variable that only ever holds one (`$session = $this->requestStack->getSession(); $session->set()`).
+
+In the called method, calls on a `DateTimeImmutable` never count either: `add()` or `setTime()` return another object.
+
+The message of a finding does not change with its severity, so existing baseline entries still match.
+
+A baseline entry on the write itself also covers the calls that reach it: see [Findings settled where the write happens](baseline.md#findings-settled-where-the-write-happens).
 
 ### Closure State Leak (`DetectClosureStateLeak`)
 

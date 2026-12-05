@@ -79,8 +79,9 @@ class Repository
 
 // A dependency method that only writes to the database, through an object of a safe namespace,
 // does not change the dependency's state (#142). A real write, or an inherited method whose
-// name says it changes the object, keeps the finding.
-func TestDropStatelessDependencyCalls_SafeNamespaceObjects(t *testing.T) {
+// name says it changes the object, keeps the finding; a write of the dependency itself is reported
+// where it is made.
+func TestResolveDependencyMutations_SafeNamespaceObjects(t *testing.T) {
 	dir := t.TempDir()
 	paths := writeFiles(t, dir, map[string]string{
 		"EntityRepository.php": `<?php
@@ -210,31 +211,29 @@ class ChatCompletion {
 		results = append(results, symbol.AuditStatus{FilePath: paths[name], Findings: findings})
 	}
 	before := injectedMutations(results[0].Findings)
-	aud.DropStatelessDependencyCalls(results)
-	after := injectedMutations(results[0].Findings)
-
-	cases := []struct {
-		method string
-		kept   bool
-		why    string
-	}{
-		{"viaEntityManagerConnection", false, "appendIfAbsent() inserts through the entity manager's connection"},
-		{"viaPersistFlush", false, "addTurn() persists and flushes through the entity manager"},
-		{"viaInjectedConnection", false, "appendTurn() inserts through an injected Doctrine connection"},
-		{"realWrite", true, "addSeen() writes $this->seen"},
-		{"inheritedAdd", true, "Cart inherits add() from a class igor does not read: its name decides"},
-		{"inheritedRemoveElement", true, "removeElement() is a mutator name, however the call is spelled"},
-		{"viaUnionGetter", true, "getQueue() may return an App object: a union is not a safe namespace"},
-		{"viaMagicCall", true, "noteItem() is not declared: the repository's own __call() stores the item"},
-		{"viaMagicClassPersist", true, "with its own __call(), igor cannot tell an inherited getEntityManager() from a magic call without reading the parent: it keeps the finding"},
-		{"viaImportOfAnotherNamespace", true, "Queue is App\\Repository\\Queue: the ArrayCollection import belongs to another namespace"},
+	cases := []dependencyCallCase{
+		{"viaEntityManagerConnection", callDropped, "", "appendIfAbsent() inserts through the entity manager's connection"},
+		{"viaPersistFlush", callDropped, "", "addTurn() persists and flushes through the entity manager"},
+		{"viaInjectedConnection", callDropped, "", "appendTurn() inserts through an injected Doctrine connection"},
+		{"realWrite", callDropped, "TurnRepository::addSeen", "addSeen() writes $this->seen, which is reported there"},
+		{"inheritedAdd", callWarning, "", "Cart inherits add() from a class igor does not read: its name decides"},
+		{"inheritedRemoveElement", callWarning, "", "removeElement() is a mutator name, however the call is spelled"},
+		{"viaUnionGetter", callError, "", "getQueue() may return an App object: a union is not a safe namespace"},
+		{"viaMagicCall", callError, "", "noteItem() is not declared: the repository's own __call() stores the item"},
+		{"viaMagicClassPersist", callError, "", "with its own __call(), igor cannot tell an inherited getEntityManager() from a magic call without reading the parent: it keeps the finding"},
+		{"viaImportOfAnotherNamespace", callError, "", "Queue is App\\Repository\\Queue: the ArrayCollection import belongs to another namespace"},
 	}
 	for _, c := range cases {
 		if !before[c.method] {
-			t.Errorf("%s: expected the name-based finding before the drop", c.method)
-		}
-		if after[c.method] != c.kept {
-			t.Errorf("%s: kept = %v, want %v (%s)", c.method, after[c.method], c.kept, c.why)
+			t.Errorf("%s: expected the name-based finding before the method is read", c.method)
 		}
 	}
+
+	aud.ResolveDependencyMutations(results)
+
+	var findings []symbol.Finding
+	for _, r := range results {
+		findings = append(findings, r.Findings...)
+	}
+	assertDependencyCalls(t, findings, "ChatCompletion", cases)
 }
