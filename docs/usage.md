@@ -66,6 +66,7 @@ vendor/bin/igor-php --stdin-filepath src/Service/MyService.php --include-ignored
 - **`--stdin-filepath <path>`**: Reads the file content from standard input and audits it as if it were located at `<path>`. An empty input is audited as an empty file; the saved file on disk is never used instead.
 - **`--include-ignored`**: Keeps findings exempted by the baseline in the output, marked as ignored with the baseline reason. They do not affect the audit status or exit code.
 - In Symfony projects, a single file is only audited if one of its classes backs a shared service (or is a parent class or trait of one), exactly as in a full audit.
+- Igor reads only that file. A [dependency mutation](rules.md#dependency-mutation-detectsingletonmutation) that calls a method declared in another file is a warning here. The full audit reads that method and decides.
 - Baseline management flags (`--generate-baseline`, `--check-baseline`, `--prune-baseline`) cannot be combined with a single-file target or `--stdin-filepath`.
 - **`rule_id`**: Every finding of `--output json` and `--output llm` carries the stable identifier of its rule (the names of the [rules catalog](rules.md), e.g. `StateMutation`), which tools can rely on instead of the message. GitHub Actions annotations show it as their title.
 
