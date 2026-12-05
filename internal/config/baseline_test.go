@@ -16,8 +16,8 @@ func TestSaveAndLoadBaseline(t *testing.T) {
 	_ = os.WriteFile(filePath, []byte("<?php class Service {}"), 0644)
 
 	findings := []symbol.Finding{
-		{Message: "Error 1", Severity: "ERROR", Line: 12},
-		{Message: "Warning 1", Severity: "WARNING", Line: 34},
+		{Message: "Error 1", Severity: "ERROR", Line: 12, Rule: symbol.RuleStaleDependency},
+		{Message: "Warning 1", Severity: "WARNING", Line: 34, Rule: symbol.RuleSuperglobalsUsage},
 	}
 
 	results := []symbol.AuditStatus{
@@ -55,6 +55,11 @@ func TestSaveAndLoadBaseline(t *testing.T) {
 	lines := []int{baseline.Files[relPath][0].Line, baseline.Files[relPath][1].Line}
 	if lines[0] != 12 || lines[1] != 34 {
 		t.Errorf("Expected lines [12 34], got %v", lines)
+	}
+
+	ruleIDs := []string{baseline.Files[relPath][0].RuleID, baseline.Files[relPath][1].RuleID}
+	if ruleIDs[0] != symbol.RuleStaleDependency || ruleIDs[1] != symbol.RuleSuperglobalsUsage {
+		t.Errorf("Expected the rule ids of the findings, got %v", ruleIDs)
 	}
 }
 
@@ -361,15 +366,15 @@ func TestIdentifyStaleEntriesKeepsTheLineOfTheEntry(t *testing.T) {
 	rootPath := filepath.Join(os.TempDir(), "igor_baseline_test_stale_line")
 	baseline := Baseline{
 		Files: map[string][]BaselineEntry{
-			"service.php": {{Message: "Stale Error", Line: 12}},
+			"service.php": {{RuleID: symbol.RuleStaleDependency, Message: "Stale Error", Line: 12}},
 		},
 	}
 	results := []symbol.AuditStatus{{FilePath: filepath.Join(rootPath, "service.php")}}
 
 	stale := IdentifyStaleEntries(baseline, results, rootPath)
 
-	if len(stale) != 1 || stale[0].Line != 12 {
-		t.Errorf("Expected one stale entry at line 12, got %+v", stale)
+	if len(stale) != 1 || stale[0].Line != 12 || stale[0].RuleID != symbol.RuleStaleDependency {
+		t.Errorf("Expected one stale StaleDependency entry at line 12, got %+v", stale)
 	}
 }
 
