@@ -1,6 +1,8 @@
 package auditor
 
 import (
+	"fmt"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -36,37 +38,112 @@ func (a *Auditor) RecordMethodState(className, methodName string, state analyzer
 	a.methodStates[key][strings.ToLower(methodName)] = state
 }
 
-// DropStatelessDependencyCalls removes the dependency mutation findings whose called method,
-// read in the audited sources, changes neither the dependency's state nor global state. A call
-// it cannot resolve (unknown or abstract class, trait or magic method, unaudited parent) keeps
-// its finding. It reports whether it removed anything.
-func (a *Auditor) DropStatelessDependencyCalls(results []symbol.AuditStatus) bool {
+// unreadDependencyHint replaces the advice of a dependency mutation finding when the called method
+// could not be read (an interface or abstract class, a class igor does not audit, a trait or magic
+// method): its name is all the finding rests on.
+const unreadDependencyHint = "Igor could not read %s and goes by its name. If the method keeps nothing in the object (it only writes to a database, a cache or an API), add the finding to the baseline; if it changes the object, avoid the call at runtime or reset that state between requests."
+
+// overriddenDependencyHint replaces it when the method was read but a subclass overrides it.
+const overriddenDependencyHint = "A subclass overrides %s and may be the class injected here, so igor goes by the name of the method. If no override keeps anything in the object, add the finding to the baseline; if one changes the object, avoid the call at runtime or reset that state between requests."
+
+// callVerdict is what reading the method a dependency mutation finding calls says of the finding.
+type callVerdict uint8
+
+const (
+	// callSettled: the method changes nothing, or what it changes is dealt with where it happens.
+	callSettled callVerdict = iota
+	// callUnread: the method could not be read.
+	callUnread
+	// callOverridden: the method was read, but a subclass overrides it.
+	callOverridden
+	// callChanges: the method makes a change that nothing reports where it happens.
+	callChanges
+)
+
+// RecordSourceMarks stores what the rules made of the state changes of className, where they happen.
+func (a *Auditor) RecordSourceMarks(className string, marks analyzer.SourceMarks) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.sourceMarks == nil {
+		a.sourceMarks = make(map[string]analyzer.SourceMarks)
+	}
+	a.sourceMarks[normalizeClassName(className)] = marks
+}
+
+// ResolveDependencyMutations reads the method each dependency mutation finding calls, in the
+// audited sources. The finding is removed when the method changes nothing, and when each change
+// it makes is dealt with in the class making it: reported there, or left alone on purpose
+// (#[WorkerSafe], a reset, a lazy initialization). It becomes a warning when the method cannot be
+// read (unknown or abstract class, trait or magic method, method overridden by a subclass), and
+// stays an error for a change nothing reports where it happens. It reports whether it changed
+// anything.
+func (a *Auditor) ResolveDependencyMutations(results []symbol.AuditStatus) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
-	dropped := false
+	sources := a.reportedSources(results)
+	changed := false
 	for i := range results {
 		kept := results[i].Findings[:0]
 		// A fluent chain ($this->context->setHost()->setPort()) is one statement: once the calls
-		// that change nothing are dropped, its links are reported once
-		chains := make(map[string]bool)
+		// that change nothing are dropped, its links are reported once, as its worst link
+		chains := make(map[string]int)
 		for _, f := range results[i].Findings {
-			if f.Callee != nil && !a.mayMutate(normalizeClassName(f.Callee.Class), f.Callee.Method, f.Callee.SharedArgs, f.Callee.UnknownArgs) {
-				dropped = true
-				continue
+			if f.Callee != nil {
+				hint := ""
+				switch a.readCall(f.Callee, sources) {
+				case callSettled:
+					changed = true
+					continue
+				case callUnread:
+					hint = unreadDependencyHint
+				case callOverridden:
+					hint = overriddenDependencyHint
+				}
+				if hint != "" {
+					changed = changed || f.Severity != "WARNING"
+					f.Severity = "WARNING"
+					f.Remediation = fmt.Sprintf(hint, normalizeClassName(f.Callee.Class)+"::"+f.Callee.Method+"()")
+				}
 			}
 			if f.Rule == symbol.RuleSingletonMutation {
 				key := f.ContextClass + "::" + f.ContextMethod + ":" + strconv.Itoa(f.Line) + ":" + f.Message
-				if chains[key] {
+				if at, linked := chains[key]; linked {
+					if kept[at].Severity != "ERROR" && f.Severity == "ERROR" {
+						kept[at] = f
+					}
 					continue
 				}
-				chains[key] = true
+				chains[key] = len(kept)
 			}
 			kept = append(kept, f)
 		}
 		results[i].Findings = kept
 	}
-	return dropped
+	return changed
+}
+
+// reportedSources gives the source marks of the classes whose findings the report shows. A file
+// whose services only run outside a request has its findings folded away: what is settled there
+// would go unseen, so a call into it keeps its own finding.
+func (a *Auditor) reportedSources(results []symbol.AuditStatus) map[string]analyzer.SourceMarks {
+	folded := map[string]bool{}
+	for _, r := range results {
+		if r.OutOfRequest != "" {
+			folded[filepath.Clean(r.FilePath)] = true
+		}
+	}
+	if len(folded) == 0 {
+		return a.sourceMarks
+	}
+	shown := make(map[string]analyzer.SourceMarks, len(a.sourceMarks))
+	for class, marks := range a.sourceMarks {
+		path := a.classFiles[strings.ToLower(class)]
+		if path == "" || !folded[filepath.Clean(a.Config.NormalizePath(path))] {
+			shown[class] = marks
+		}
+	}
+	return shown
 }
 
 // stateNode is a method to look up: method resolved on start's parent chain, with $this bound to
@@ -78,6 +155,9 @@ type stateNode struct {
 	// name is the method as the call spells it: whether it reads as a mutator (removeElement)
 	// depends on its case
 	name string
+	// argsOnly is set below a call on a dependency the rules settled where it is made: what the
+	// called object keeps is that call's business, only the arguments handed down still matter
+	argsOnly bool
 }
 
 // sharedArgs is the set of argument positions of a call that hold persistent state.
@@ -138,12 +218,20 @@ func (s sharedArgs) hits(state analyzer.MethodState) bool {
 	return false
 }
 
+// none reports that no argument of the call holds persistent state.
+func (s sharedArgs) none() bool {
+	return !s.all && len(s.positions) == 0
+}
+
 // through gives the shared positions of a call made by the method: the arguments holding its own
-// state, and those passing on a parameter that received persistent state.
-func (s sharedArgs) through(args analyzer.CallArgs) sharedArgs {
+// state, unless ownSettled says that state is someone else's to report, and those passing on a
+// parameter that received persistent state.
+func (s sharedArgs) through(args analyzer.CallArgs, ownSettled bool) sharedArgs {
 	out := sharedArgs{positions: map[int]bool{}}
-	for _, p := range args.Shared {
-		out.positions[p] = true
+	if !ownSettled {
+		for _, p := range args.Shared {
+			out.positions[p] = true
+		}
 	}
 	for pos, params := range args.Params {
 		for _, param := range params {
@@ -158,16 +246,19 @@ func (s sharedArgs) through(args analyzer.CallArgs) sharedArgs {
 	return out
 }
 
-// mayMutate reports whether calling method on an instance of class can change state, following
-// the calls on $this, parent:: and on its own dependencies. A change to an argument counts when
-// the caller passed its own state there (sharedPositions, or any position with unknownArgs).
-func (a *Auditor) mayMutate(class, method string, sharedPositions []int, unknownArgs bool) bool {
-	root := sharedArgs{all: unknownArgs, positions: map[int]bool{}}
-	for _, p := range sharedPositions {
+// readCall follows what calling the method on an instance of its class can change, through the
+// calls on $this, parent:: and on its own dependencies. A change to the object or to global state
+// counts unless the class making it deals with it on that line; a change to an argument counts
+// when the caller passed its own state there (SharedArgs, or any position with UnknownArgs).
+func (a *Auditor) readCall(callee *symbol.CallRef, sources map[string]analyzer.SourceMarks) callVerdict {
+	class := normalizeClassName(callee.Class)
+	root := sharedArgs{all: callee.UnknownArgs, positions: map[int]bool{}}
+	for _, p := range callee.SharedArgs {
 		root.positions[p] = true
 	}
-	queue := []stateNode{{class, class, strings.ToLower(method), root.key(), method}}
-	seen := map[stateNode]bool{queue[0]: true}
+	called := stateNode{receiver: class, start: class, method: strings.ToLower(callee.Method), shared: root.key(), name: callee.Method}
+	queue := []stateNode{called}
+	seen := map[stateNode]bool{called: true}
 	push := func(n stateNode) {
 		if !seen[n] {
 			seen[n] = true
@@ -177,16 +268,25 @@ func (a *Auditor) mayMutate(class, method string, sharedPositions []int, unknown
 
 	for len(queue) > 0 {
 		if len(seen) > maxStateNodes {
-			return true
+			return callChanges
 		}
 		node := queue[0]
 		queue = queue[1:]
 		shared := parseShared(node.shared)
+		// Only the called method itself may go unread. Further down, igor read a method that
+		// leads where it cannot follow: that is something it found, not a name it goes by
+		unread, overridden := callChanges, callChanges
+		if node == called {
+			unread, overridden = callUnread, callOverridden
+		}
 
-		if shape, ok := a.classShapes[node.receiver]; !ok || shape.Abstract || a.overriddenBelow(node.receiver, node.method) {
-			// An unaudited class, an interface or an abstract class, or a method a subclass
-			// overrides: the instance may be a class whose method does something else
-			return true
+		if shape, ok := a.classShapes[node.receiver]; !ok || shape.Abstract {
+			// An unaudited class, an interface or an abstract class: the instance may be a class
+			// whose method does something else
+			return unread
+		}
+		if a.overriddenBelow(node.receiver, node.method) {
+			return overridden
 		}
 		declaring, state, ok, stoppedAt := a.resolveMethodState(node.start, node.method)
 		if !ok && stoppedAt != "" && a.IsSafeNamespace(stoppedAt) && !analyzer.IsMutatorName(node.name) {
@@ -194,39 +294,82 @@ func (a *Auditor) mayMutate(class, method string, sharedPositions []int, unknown
 			// An inherited add() (class Cart extends ArrayCollection) still counts: its name decides
 			continue
 		}
-		if !ok || state.Mutates || shared.hits(state) {
-			return true
+		if !ok {
+			return unread
 		}
-		if !a.pushCalls(node, declaring, state, shared, push) {
-			return true
+		marks := sources[declaring]
+		if shared.hits(state) || (!node.argsOnly && !settled(marks, state)) {
+			return callChanges
+		}
+		if !a.pushCalls(node, declaring, state, shared, marks, push) {
+			return callChanges
 		}
 	}
-	return false
+	return callSettled
+}
+
+// settled reports whether each change the method makes to its object or to global state is dealt
+// with where it is made: reported there, or left alone on purpose. Marks of another reading of
+// the file (a class declared twice) settle nothing.
+func settled(marks analyzer.SourceMarks, state analyzer.MethodState) bool {
+	if !state.Mutates {
+		return true
+	}
+	if len(state.Changes) == 0 || marks.Pass != state.Pass {
+		return false
+	}
+	for _, at := range state.Changes {
+		if marks.Writes[at] == 0 {
+			return false
+		}
+	}
+	return true
 }
 
 // pushCalls queues the calls a method makes. It reports false when one of them cannot be followed
-// and its name suggests a change.
-func (a *Auditor) pushCalls(node stateNode, declaring string, state analyzer.MethodState, shared sharedArgs, push func(stateNode)) bool {
+// and its name suggests a change. marks are those of the class declaring the method.
+func (a *Auditor) pushCalls(node stateNode, declaring string, state analyzer.MethodState, shared sharedArgs, marks analyzer.SourceMarks, push func(stateNode)) bool {
 	for _, c := range state.SelfCalls {
+		args := shared.through(c.Args, node.argsOnly)
+		if node.argsOnly && args.none() {
+			continue
+		}
 		start := node.receiver
 		if c.Self {
 			// self::touch() runs the method as seen from the class declaring the caller
 			start = declaring
 		}
-		push(stateNode{node.receiver, start, strings.ToLower(c.Method), shared.through(c.Args).key(), c.Method})
+		push(stateNode{node.receiver, start, strings.ToLower(c.Method), args.key(), c.Method, node.argsOnly})
 	}
 	for _, c := range state.ParentCalls {
+		args := shared.through(c.Args, node.argsOnly)
+		if node.argsOnly && args.none() {
+			continue
+		}
 		parent := a.classParents[declaring]
 		if parent == "" {
 			return false
 		}
-		push(stateNode{node.receiver, parent, strings.ToLower(c.Method), shared.through(c.Args).key(), c.Method})
+		push(stateNode{node.receiver, parent, strings.ToLower(c.Method), args.key(), c.Method, node.argsOnly})
 	}
 	for _, dep := range state.DepCalls {
 		c := normalizeClassName(dep.Class)
 		if c != "" && a.IsSafeNamespace(c) {
 			// $this->connection->insert(): the injected dependency rule does not report a call on
 			// a class of a safe namespace, so it does not count one level down either
+			continue
+		}
+		// A call carrying a finding of the injected dependency rule, reported or silenced, answers
+		// for what the called method does: only the state handed down through it still matters.
+		// A call the rule leaves alone (a resettable dependency) has no finding to do so: the
+		// method is read in full
+		var mark analyzer.SourceMark
+		if marks.Pass == state.Pass {
+			mark = marks.Calls[analyzer.SourceCall{Start: dep.Start, Method: strings.ToLower(dep.Method)}]
+		}
+		argsOnly := node.argsOnly || mark >= analyzer.SourceAccepted
+		args := shared.through(dep.Args, argsOnly)
+		if argsOnly && args.none() {
 			continue
 		}
 		if _, audited := a.classShapes[c]; c == "" || !audited {
@@ -236,7 +379,7 @@ func (a *Auditor) pushCalls(node stateNode, declaring string, state analyzer.Met
 			}
 			continue
 		}
-		push(stateNode{c, c, strings.ToLower(dep.Method), shared.through(dep.Args).key(), dep.Method})
+		push(stateNode{c, c, strings.ToLower(dep.Method), args.key(), dep.Method, argsOnly})
 	}
 	return true
 }

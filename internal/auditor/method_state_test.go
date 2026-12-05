@@ -9,96 +9,185 @@ import (
 	"github.com/igor-php/igor-php/pkg/symbol"
 )
 
-func TestDropStatelessDependencyCalls(t *testing.T) {
-	aud := NewAuditor(config.Config{})
-	path := filepath.Join("..", "..", "test", "fixtures", "stateless_dependency_calls.php")
+// What becomes of a dependency mutation finding once the called method is read.
+const (
+	callDropped = "dropped"
+	callError   = "ERROR"
+	callWarning = "WARNING"
+)
 
+// dependencyCallCase is a controller method calling a mutator-named method on a dependency.
+type dependencyCallCase struct {
+	method string
+	want   string
+	// source is the Class::method that reports the change itself when the call is dropped for
+	// being reported there: a call may only lose its finding to one that exists.
+	source string
+	why    string
+}
+
+// auditFixture audits a fixture file as a project without a container would.
+func auditFixture(t *testing.T, aud *Auditor, name string) []symbol.AuditStatus {
+	t.Helper()
+	path := filepath.Join("..", "..", "test", "fixtures", name)
 	findings, err := aud.Audit(path, nil)
 	if err != nil {
 		t.Fatalf("failed to audit fixture: %v", err)
 	}
-	before := dependencyMutations(findings)
-	for _, m := range []string{"rate", "renameFreshIndex", "renameHeldSharedIndex", "readEncoding"} {
-		if !before[m] {
-			t.Fatalf("%s: expected the name-based finding before the drop", m)
+	return []symbol.AuditStatus{{FilePath: path, Findings: findings}}
+}
+
+// callFindings gives the dependency mutation finding of each method of the class named controller.
+func callFindings(findings []symbol.Finding, controller string) map[string]symbol.Finding {
+	reported := map[string]symbol.Finding{}
+	for _, f := range findings {
+		if f.Rule == symbol.RuleSingletonMutation && strings.HasSuffix(f.ContextClass, controller) {
+			reported[f.ContextMethod] = f
 		}
 	}
+	return reported
+}
+
+// reportedAt tells whether a finding sits in the method written as Class::method.
+func reportedAt(findings []symbol.Finding, source string) bool {
+	class, method, _ := strings.Cut(source, "::")
 	for _, f := range findings {
+		if strings.HasSuffix(f.ContextClass, `\`+class) && f.ContextMethod == method {
+			return true
+		}
+	}
+	return false
+}
+
+// assertDependencyCalls checks what became of each call, and that a call dropped for being
+// reported at its source did not lose the only finding of that change.
+func assertDependencyCalls(t *testing.T, findings []symbol.Finding, controller string, cases []dependencyCallCase) {
+	t.Helper()
+	reported := callFindings(findings, controller)
+	for _, c := range cases {
+		f, kept := reported[c.method]
+		got := callDropped
+		if kept {
+			got = f.Severity
+		}
+		if got != c.want {
+			t.Errorf("%s: got %s, want %s (%s)", c.method, got, c.want, c.why)
+		}
+		if c.source != "" && !reportedAt(findings, c.source) {
+			t.Errorf("%s: no finding left in %s(), which makes the change (%s)", c.method, c.source, c.why)
+		}
+	}
+}
+
+func TestResolveDependencyMutations(t *testing.T) {
+	aud := NewAuditor(config.Config{})
+	results := auditFixture(t, aud, "stateless_dependency_calls.php")
+
+	before := callFindings(results[0].Findings, "StatelessCallsController")
+	for _, m := range []string{"rate", "renameFreshIndex", "renameHeldSharedIndex", "readEncoding", "switchLocale"} {
+		if before[m].Severity != "ERROR" {
+			t.Fatalf("%s: expected the name-based finding before the method is read", m)
+		}
+	}
+	for _, f := range results[0].Findings {
 		if strings.Contains(f.Message, "($statistics)") {
 			t.Errorf("a collection built by collect() is not a shared service: %s", f.Message)
 		}
 	}
 
-	results := []symbol.AuditStatus{{FilePath: path, Findings: findings}}
-	if !aud.DropStatelessDependencyCalls(results) {
-		t.Fatal("expected some dependency mutation findings to be dropped")
+	if !aud.ResolveDependencyMutations(results) {
+		t.Fatal("expected some dependency mutation findings to change")
 	}
 
-	reported := dependencyMutations(results[0].Findings)
+	assertDependencyCalls(t, results[0].Findings, "StatelessCallsController", []dependencyCallCase{
+		// Nothing changes behind the call
+		{"rate", callDropped, "", "RatingService::setRating() only writes to the database"},
+		{"renameFreshIndex", callDropped, "", "setRootName() only renames a new index"},
+		{"addSongsForSharedUser", callDropped, "", "addSongs() changes the playlist it is given, not the shared user"},
+		{"renameFreshIndexWithHelper", callDropped, "", "setNameWith() only hands a new index to a local helper"},
+		{"renameFromSharedFactory", callDropped, "", "setFreshName() renames a new index built by the shared factory"},
+		{"collectSharedIndex", callDropped, "", "setItems() only stores the shared index in a local collection"},
+		{"renameClone", callDropped, "", "setCopy() only changes the clone itself"},
+		{"advanceReplacedCursor", callDropped, "", "setQuiet() replaces the moving cursor before calling advance()"},
+		{"trimSharedOptions", callDropped, "", "setOptions() only changes its own copy of the array"},
+		{"readEncoding", callDropped, "", "setEncodingCheck() reads the encoding and calls the namespace's own setlocale()"},
+		{"listSharedIndex", callDropped, "", "setListed() only fills and empties a local array holding the shared index"},
+		{"checkSlug", callDropped, "", "setSlugCheck() only reads its properties in str_replace() and preg_match()"},
 
-	cases := []struct {
-		method string
-		kept   bool
-		why    string
-	}{
-		{"rate", false, "RatingService::setRating() only writes to the database"},
-		{"rateThroughInterface", true, "an interface says nothing of the injected class"},
-		{"switchLocale", true, "setLocale() assigns $this->locale"},
-		{"addLocales", true, "addLocales() assigns through a private method"},
-		{"addContext", true, "addContext() inserts into a queue the auditor cannot read"},
-		{"register", true, "registerHandler() writes a static property"},
-		{"notifyAbstract", true, "an abstract class may be any subclass"},
-		{"notifyParent", true, "MailNotifier::setRecipient() writes through parent::"},
-		{"flash", true, "addMessage() comes from a trait"},
-		{"renameSharedIndex", true, "setRootName() renames the shared index it is given"},
-		{"renameFreshIndex", false, "setRootName() only renames a new index"},
-		{"callUnknown", true, "an unaudited class keeps the name-based guess"},
-		{"writeThroughAlias", true, "setValue() writes $this->value through local aliases of $this"},
-		{"renameNestedSharedIndex", true, "setRoot() hands its own index to a method that renames it"},
-		{"changeTimezone", true, "setTimezone() changes the process timezone"},
-		{"setDynamicOption", true, "setOption() calls any method on its own options"},
-		{"setOverriddenValue", true, "a subclass overrides the empty setValue() with a write"},
-		{"clearStaticCache", true, "clearCache() flushes a static registry it cannot read"},
-		{"addSongsForSharedUser", false, "addSongs() changes the playlist it is given, not the shared user"},
-		{"addSongsToSharedPlaylist", true, "addSongs() changes the shared playlist it is given"},
-		{"switchTenant", true, "setTenant() writes $_ENV"},
-		{"renameHeldSharedIndex", true, "setHeldName() renames the index held by the shared holder it is given"},
-		{"renameSharedIndexWithHelper", true, "setNameWith() hands the shared index to a local helper's setter"},
-		{"renameFreshIndexWithHelper", false, "setNameWith() only hands a new index to a local helper"},
-		{"renameFromSharedFactory", false, "setFreshName() renames a new index built by the shared factory"},
-		{"collectSharedIndex", false, "setItems() only stores the shared index in a local collection"},
-		{"setSharedIndexWithHelper", true, "setWithHelper() hands the shared index to a helper's set(), which is not a collection"},
-		{"renameStoredSharedIndex", true, "setFirstName() renames the shared index through the collection it stored it in"},
-		{"renameAliasedSharedIndex", true, "setAliasName() renames the shared index through a local alias"},
-		{"pushThroughReusedLocal", true, "setQueued() appends to its own queue through a local that held a collection"},
-		{"touchInherited", true, "the inherited setValue() calls self::touch(), which is the parent's writing touch()"},
-		{"renameWrappedSharedIndex", true, "setItems() hands the shared index, wrapped in an array, to a method that renames it"},
-		{"bumpSharedCounter", true, "setCount() increments a property of the shared counter it is given"},
-		{"resetSharedCounters", true, "setAll() writes each shared counter it loops over"},
-		{"advanceCursor", true, "setNext() calls advance(), which moves its own cursor, through a local"},
-		{"pushCurrentQueue", true, "setCurrent() pushes onto a queue current() hands back from its own state"},
-		{"renameClonedChild", true, "setCopyName() renames the index a shallow clone still shares"},
-		{"renameClone", false, "setCopy() only changes the clone itself"},
-		{"advanceBranchCursor", true, "setNext() calls advance() on either cursor, one of which moves"},
-		{"advanceReplacedCursor", false, "setQuiet() replaces the moving cursor before calling advance()"},
-		{"advanceFluentCursor", true, "setFluent() calls advance() on the moving cursor before reassigning the local"},
-		{"trimSharedOptions", false, "setOptions() only changes its own copy of the array"},
-		{"readEncoding", false, "setEncodingCheck() reads the encoding and calls the namespace's own setlocale()"},
+		// The change is reported where it happens: the call does not repeat it
+		{"switchLocale", callDropped, "LocaleSwitcher::setLocale", "setLocale() assigns $this->locale"},
+		{"addLocales", callDropped, "LocaleSwitcher::storeLocale", "addLocales() assigns through a private method"},
+		{"register", callDropped, "StaticRegistry::registerHandler", "registerHandler() writes a static property"},
+		{"notifyParent", callDropped, "BaseNotifier::setRecipient", "MailNotifier::setRecipient() writes through parent::"},
+		{"renameNestedSharedIndex", callDropped, "RootRenamer::setRoot", "setRoot() hands its own index to a method that renames it: its own call says so"},
+		{"changeTimezone", callDropped, "TimezoneSetter::setTimezone", "setTimezone() changes the process timezone"},
+		{"switchTenant", callDropped, "TenantSwitcher::setTenant", "setTenant() writes $_ENV"},
+		{"pushThroughReusedLocal", callDropped, "ReusedLocal::setQueued", "setQueued() appends to its own queue through a local that held a collection"},
+		{"touchInherited", callDropped, "SelfToucher::touch", "the inherited setValue() calls self::touch(), which is the parent's writing touch()"},
+		{"advanceCursor", callDropped, "Cursor::advance", "setNext() calls advance(), which moves its own cursor, through a local"},
+		{"renameClonedChild", callDropped, "QueueHolder::setCopyName", "setCopyName() renames the index a shallow clone still shares"},
+		{"advanceBranchCursor", callDropped, "Cursor::advance", "setNext() calls advance() on either cursor, one of which moves"},
+		{"advanceFluentCursor", callDropped, "Cursor::advance", "setFluent() calls advance() on the moving cursor before reassigning the local"},
+
+		// The called method could not be read: its name is all igor has
+		{"rateThroughInterface", callWarning, "", "an interface says nothing of the injected class"},
+		{"notifyAbstract", callWarning, "", "an abstract class may be any subclass"},
+		{"flash", callWarning, "", "addMessage() comes from a trait"},
+		{"callUnknown", callWarning, "", "a class igor does not audit"},
+		{"setOverriddenValue", callWarning, "", "a subclass overrides the empty setValue()"},
+
+		// A change igor read, that nothing reports where it happens
+		{"addContext", callError, "", "addContext() inserts into a queue the auditor cannot read"},
+		{"renameSharedIndex", callError, "", "setRootName() renames the shared index it is given"},
+		{"writeThroughAlias", callError, "", "setValue() writes $this->value through local aliases of $this"},
+		{"setDynamicOption", callError, "", "setOption() calls any method on its own options"},
+		{"clearStaticCache", callError, "", "clearCache() flushes a static registry it cannot read"},
+		{"addSongsToSharedPlaylist", callError, "", "addSongs() changes the shared playlist it is given"},
+		{"renameHeldSharedIndex", callError, "", "setHeldName() renames the index held by the shared holder it is given"},
+		{"renameSharedIndexWithHelper", callError, "", "setNameWith() hands the shared index to a local helper's setter"},
+		{"setSharedIndexWithHelper", callError, "", "setWithHelper() hands the shared index to a helper's set(), which is not a collection"},
+		{"renameStoredSharedIndex", callError, "", "setFirstName() renames the shared index through the collection it stored it in"},
+		{"renameAliasedSharedIndex", callError, "", "setAliasName() renames the shared index through a local alias"},
+		{"renameWrappedSharedIndex", callError, "", "setItems() hands the shared index, wrapped in an array, to a method that renames it"},
+		{"bumpSharedCounter", callError, "", "setCount() increments a property of the shared counter it is given"},
+		{"resetSharedCounters", callError, "", "setAll() writes each shared counter it loops over"},
+		{"pushCurrentQueue", callError, "", "setCurrent() pushes onto a queue current() hands back from its own state"},
+		{"renameListedSharedIndex", callError, "", "setListedName() renames the shared index through the local array it put it in"},
+		{"countSharedEntries", callError, "", "setEntry() writes an entry of the shared collection through a local alias"},
+		{"countNestedSharedEntries", callError, "", "setNestedEntry() writes an entry of the shared collection held in a local array"},
+		{"matchSlug", callError, "", "setLastMatch() has preg_match() fill its own property, which nothing reports there"},
+		{"countReplacements", callError, "", "setReplacedCount() has str_replace() count into its own property, which nothing reports there"},
+	})
+}
+
+// A call igor could not read keeps its message, so that a baseline entry still matches, and says
+// in its advice which method it could not read.
+func TestResolveDependencyMutations_UnreadCallExplainsItself(t *testing.T) {
+	aud := NewAuditor(config.Config{})
+	results := auditFixture(t, aud, "stateless_dependency_calls.php")
+	before := callFindings(results[0].Findings, "StatelessCallsController")["rateThroughInterface"]
+
+	aud.ResolveDependencyMutations(results)
+
+	after := callFindings(results[0].Findings, "StatelessCallsController")["rateThroughInterface"]
+	if after.Message != before.Message {
+		t.Errorf("message changed: %q, was %q", after.Message, before.Message)
 	}
-	for _, c := range cases {
-		if reported[c.method] != c.kept {
-			t.Errorf("%s: reported=%v, want %v (%s)", c.method, reported[c.method], c.kept, c.why)
-		}
+	if !strings.Contains(after.Remediation, `App\Stateless\RatingServiceInterface::setRating()`) || !strings.Contains(after.Remediation, "could not read") {
+		t.Errorf("the advice does not name the method igor could not read: %q", after.Remediation)
 	}
 }
 
-// dependencyMutations lists the controller methods with a dependency mutation finding.
-func dependencyMutations(findings []symbol.Finding) map[string]bool {
-	reported := map[string]bool{}
-	for _, f := range findings {
-		if strings.Contains(f.Message, "injected dependency") && strings.HasSuffix(f.ContextClass, "StatelessCallsController") {
-			reported[f.ContextMethod] = true
-		}
+// A change igor read keeps the advice of the rule: there is something to fix.
+func TestResolveDependencyMutations_ReadCallKeepsItsAdvice(t *testing.T) {
+	aud := NewAuditor(config.Config{})
+	results := auditFixture(t, aud, "stateless_dependency_calls.php")
+	before := callFindings(results[0].Findings, "StatelessCallsController")["renameSharedIndex"]
+
+	aud.ResolveDependencyMutations(results)
+
+	after := callFindings(results[0].Findings, "StatelessCallsController")["renameSharedIndex"]
+	if after.Remediation != before.Remediation || after.Severity != "ERROR" {
+		t.Errorf("got %s %q, want ERROR %q", after.Severity, after.Remediation, before.Remediation)
 	}
-	return reported
 }
