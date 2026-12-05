@@ -4,10 +4,15 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync/atomic"
 
 	"github.com/igor-php/igor-php/pkg/symbol"
 	sitter "github.com/tree-sitter/go-tree-sitter"
 )
+
+// passes numbers the visitors: byte offsets of two readings of a file, or of two files, do not
+// compare.
+var passes atomic.Uint64
 
 // Engine defines the required interface for the auditor to interact with the visitor.
 type Engine interface {
@@ -61,11 +66,20 @@ type PHPVisitor struct {
 	// endOfRequestCleared maps the properties an end-of-request listener of the class empties to that listener
 	endOfRequestCleared map[string]string
 	mutated             map[string]mutationInfo
-	resetted            map[string]bool
-	engine              Engine
-	dependencies        []string
-	nonSharedServices   NonSharedServiceMap
-	localSharedVars     map[string]bool
+	// source holds what the rules made of the state changes of the file: a method calling into
+	// the class does not report again what is settled here
+	source SourceMarks
+	// pass identifies this reading of the file among those the engine records
+	pass uint64
+	// settledProps are the properties, as Class::prop, whose writes the class answers for in
+	// every method; unsets are the unset() of properties, which no rule reports
+	settledProps      map[string]bool
+	unsets            []unsetNote
+	resetted          map[string]bool
+	engine            Engine
+	dependencies      []string
+	nonSharedServices NonSharedServiceMap
+	localSharedVars   map[string]bool
 	// localWrapperVars are locals holding a new object built around shared state (clone, new,
 	// collect()): the local itself is fresh, the objects reached through it may not be.
 	localWrapperVars map[string]bool
@@ -92,6 +106,9 @@ func NewVisitor(content []byte, engine Engine) *PHPVisitor {
 		localVarTypes:    make(map[string]string),
 		declaredProps:    make(map[string]bool),
 		finallyCleaned:   make(map[string]bool),
+		source:           SourceMarks{Writes: make(map[int]SourceMark), Calls: make(map[SourceCall]SourceMark)},
+		pass:             passes.Add(1),
+		settledProps:     make(map[string]bool),
 		localSharedVars:  make(map[string]bool),
 		localWrapperVars: make(map[string]bool),
 		engine:           engine,
@@ -169,6 +186,7 @@ func (v *PHPVisitor) walk(n *sitter.Node) {
 
 	switch nodeType {
 	case "class_declaration", "trait_declaration", "anonymous_class":
+		v.recordSourceMarks(n)
 		if v.isReset {
 			v.performResetCheck()
 		}
@@ -428,6 +446,7 @@ func (v *PHPVisitor) scanPropertyNode(n *sitter.Node) {
 
 func (v *PHPVisitor) handleUnset(n *sitter.Node) {
 	if v.curMethod != "reset" {
+		v.noteUnset(n)
 		return
 	}
 
@@ -942,6 +961,7 @@ func (v *PHPVisitor) handleAssignment(n *sitter.Node) {
 
 	// Writes that cannot carry state from one request to the next (#105)
 	if v.isExemptWrite(n, left, right) {
+		v.markExempt(n, left)
 		return
 	}
 
@@ -1164,14 +1184,17 @@ func (v *PHPVisitor) logForeignStaticMutation(n *sitter.Node, target, prop strin
 		if !dynamic {
 			v.resetted[key] = true
 		}
+		v.markSource(n, SourceExempt)
 		return
 	}
 	// Explicit exclusions apply before the write is tracked for the reset check
 	if v.isWorkerSafeClass || v.isWorkerSafeMethod || v.isIgnoredLine(n) {
+		v.markSource(n, SourceExempt)
 		return
 	}
 	switch {
 	case v.isReset && !dynamic:
+		v.markSource(n, SourceExempt)
 		v.recordMutation(key, mutationInfo{
 			method:     v.curMethod,
 			line:       int(n.StartPosition().Row) + 1,
@@ -1195,20 +1218,27 @@ func (v *PHPVisitor) logMutation(n *sitter.Node, prop string, static bool) {
 	}
 
 	// Skip if property is readonly, WorkerSafe, or cleaned up in a finally block
-	if !static && (v.readonlyProps[prop] || v.workerSafeProps[prop] || v.finallyCleaned[prop]) {
-		return
-	}
-	if static && v.workerSafeProps[prop] {
+	if v.skipsWrite(n, prop, static) {
 		return
 	}
 
 	switch {
 	case v.curMethod == "reset":
 		v.resetted[key] = true
+		v.markSource(n, SourceExempt)
+		if v.isReset {
+			v.settleProperty(n, prop, static)
+		}
 	case v.isReset:
 		// Explicit exclusions apply before the write is tracked for the reset check
 		if v.isWorkerSafeClass || v.isWorkerSafeMethod || v.isIgnoredLine(n) {
+			v.markSource(n, SourceAccepted)
 			return
+		}
+		// The reset check answers for the properties the class declares, and for static ones
+		if static || v.declaredProps[prop] {
+			v.markSource(n, SourceExempt)
+			v.settleProperty(n, prop, static)
 		}
 		v.recordMutation(key, mutationInfo{
 			method:     v.curMethod,
@@ -1221,11 +1251,36 @@ func (v *PHPVisitor) logMutation(n *sitter.Node, prop string, static bool) {
 		// Emptied at the end of every HTTP request: it only outlives one outside HTTP
 		listener := v.endOfRequestCleared[key]
 		msg := fmt.Sprintf("Mutation of state '%s' in %s::%s(), emptied at the end of each request by %s(): it persists only in a worker that dispatches no kernel.response (Messenger, console).", key, v.curClass, v.curMethod, listener)
-		v.addFinding(n, symbol.RuleStateMutation, msg, fmt.Sprintf("If this code also runs outside HTTP requests, reset the property there too (ResetInterface tagged kernel.reset), not only in %s().", listener), "WARNING")
+		if v.addFinding(n, symbol.RuleStateMutation, msg, fmt.Sprintf("If this code also runs outside HTTP requests, reset the property there too (ResetInterface tagged kernel.reset), not only in %s().", listener), "WARNING") == SourceReported {
+			v.settleProperty(n, prop, static)
+		}
 	case v.curClass != "" || static:
 		msg := fmt.Sprintf("Mutation of state '%s' in %s::%s()", key, v.curClass, v.curMethod)
-		v.addFinding(n, symbol.RuleStateMutation, msg, "State mutations persist across requests in Worker mode.", "ERROR")
+		if v.addFinding(n, symbol.RuleStateMutation, msg, "State mutations persist across requests in Worker mode.", "ERROR") == SourceReported {
+			v.settleProperty(n, prop, static)
+		}
 	}
+}
+
+// skipsWrite reports a write to a property the state rule leaves alone, and marks it when that
+// is on purpose.
+func (v *PHPVisitor) skipsWrite(n *sitter.Node, prop string, static bool) bool {
+	switch {
+	case v.workerSafeProps[prop]:
+		v.markSource(n, SourceExempt)
+		v.settleProperty(n, prop, static)
+	case static:
+		return false
+	case v.readonlyProps[prop]:
+		// Never assigned twice, but the object it holds may take entries ($this->items[] = $x):
+		// the rule says nothing of that write, so it is not marked
+	case v.finallyCleaned[prop]:
+		// Put back by the method making the write, which says nothing of the other methods
+		v.markSource(n, SourceExempt)
+	default:
+		return false
+	}
+	return true
 }
 
 // recordMutation keeps the last write of a property for the report, and every method that
@@ -1294,10 +1349,13 @@ func (v *PHPVisitor) isIgnoredLine(n *sitter.Node) bool {
 	return row > 0 && strings.Contains(v.lines[row-1], "@igor-ignore")
 }
 
-// addFinding reports a finding of the given rule (a symbol.Rule* identifier) on the node.
-func (v *PHPVisitor) addFinding(n *sitter.Node, rule, msg, hint, severity string) {
+// addFinding reports a finding of the given rule (a symbol.Rule* identifier) on the node. It
+// tells what became of it: reported, silenced by the developer, or nothing for a class of a safe
+// namespace.
+func (v *PHPVisitor) addFinding(n *sitter.Node, rule, msg, hint, severity string) SourceMark {
 	if v.isWorkerSafeClass || v.isWorkerSafeMethod {
-		return
+		v.markSourceOf(rule, n, SourceAccepted)
+		return SourceAccepted
 	}
 
 	fullName := v.curClass
@@ -1305,12 +1363,14 @@ func (v *PHPVisitor) addFinding(n *sitter.Node, rule, msg, hint, severity string
 		fullName = v.namespace + "\\" + v.curClass
 	}
 	if v.engine != nil && v.engine.IsSafeNamespace(fullName) {
-		return
+		return 0
 	}
 
 	if v.isIgnoredLine(n) {
-		return
+		v.markSourceOf(rule, n, SourceAccepted)
+		return SourceAccepted
 	}
+	v.markSourceOf(rule, n, SourceReported)
 
 	row := int(n.StartPosition().Row)
 	v.findings = append(v.findings, symbol.Finding{
@@ -1326,6 +1386,7 @@ func (v *PHPVisitor) addFinding(n *sitter.Node, rule, msg, hint, severity string
 		ContextClass:  fullName,
 		ContextMethod: v.curMethod,
 	})
+	return SourceReported
 }
 
 func (v *PHPVisitor) getContent(n *sitter.Node) string {
@@ -1450,7 +1511,11 @@ func (v *PHPVisitor) dependencyMutationMessage(propName string) string {
 
 // detectSingletonMutation flags runtime mutations on injected dependencies unless they are resettable.
 func (v *PHPVisitor) detectSingletonMutation(n *sitter.Node, propName, methodName string, isDirectProp bool) {
-	if !hasMutationPrefix(methodName) || v.restoresDependencyCall(n) {
+	if !hasMutationPrefix(methodName) {
+		return
+	}
+	if v.restoresDependencyCall(n) {
+		v.markSourceCall(n, methodName, SourceExempt)
 		return
 	}
 
@@ -1458,6 +1523,10 @@ func (v *PHPVisitor) detectSingletonMutation(n *sitter.Node, propName, methodNam
 	// It is allowed as long as the property itself is cleared/reset in the reset() method.
 	if v.isReset {
 		if isDirectProp {
+			// The reset check answers for the dependencies the class declares
+			if v.declaredProps[propName] {
+				v.markSourceCall(n, methodName, SourceExempt)
+			}
 			v.recordMutation(propName, mutationInfo{
 				method:     v.curMethod,
 				line:       int(n.StartPosition().Row) + 1,
@@ -1493,10 +1562,14 @@ func (v *PHPVisitor) detectSingletonMutation(n *sitter.Node, propName, methodNam
 		}
 	}
 
+	if isResettable {
+		v.markSourceCall(n, methodName, SourceExempt)
+	}
 	if !isResettable {
 		msg := v.dependencyMutationMessage(propName)
 		before := len(v.findings)
-		v.addFinding(n, symbol.RuleSingletonMutation, msg, v.hint("dependency_mutation", "Avoid modifying injected dependencies at runtime, or use a ResetInterface."), "ERROR")
+		mark := v.addFinding(n, symbol.RuleSingletonMutation, msg, v.hint("dependency_mutation", "Avoid modifying injected dependencies at runtime, or use a ResetInterface."), "ERROR")
+		v.markSourceCall(n, methodName, mark)
 		// The method name is only a guess: let the auditor drop the finding once it has read that method
 		if len(v.findings) > before && isDirectProp && !v.localSharedVars["$"+propName] {
 			if class := v.propertyClass(propName); class != "" {
@@ -2097,6 +2170,7 @@ func (v *PHPVisitor) preScanFinallyCleanups(n *sitter.Node) {
 						}
 						v.finallyCleaned[prop] = true
 					}
+					v.markFinallyPops(n, child)
 				}
 			}
 		}
@@ -2105,6 +2179,25 @@ func (v *PHPVisitor) preScanFinallyCleanups(n *sitter.Node) {
 		}
 	}
 	preScanFinally(body)
+}
+
+// markFinallyPops marks the array_pop() or array_shift() of a finally block that takes back what
+// the method added to a property: the rules leave both alone, the property ends as it started.
+func (v *PHPVisitor) markFinallyPops(method, finally *sitter.Node) {
+	written := make(map[string]bool)
+	v.collectThisWrites(method, written)
+	walkSameScope(finally, func(node *sitter.Node) {
+		if node.Kind() != "function_call_expression" {
+			return
+		}
+		popped := make(map[string]bool)
+		v.checkFinallyFunctionCall(node, popped)
+		for prop := range popped {
+			if written[prop] && v.finallyCleaned[prop] {
+				v.markSource(node, SourceExempt)
+			}
+		}
+	})
 }
 
 // thisPropertyOf returns the property of $this that n reads or writes, through any subscripts:

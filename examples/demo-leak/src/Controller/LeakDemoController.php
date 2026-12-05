@@ -12,6 +12,8 @@ use App\Service\DestructorLeakService;
 use App\Service\ProcessStateLeakService;
 use App\Service\UnwiredClearService;
 use App\Service\DestructuringLeakService;
+use App\Service\ShippingOptions;
+use App\Service\WishlistInterface;
 use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
 use Symfony\Component\DependencyInjection\Attribute\Autowire;
 use Symfony\Component\EventDispatcher\EventDispatcherInterface;
@@ -32,6 +34,8 @@ class LeakDemoController extends AbstractController
         private ProcessStateLeakService $processStateLeakService,
         private UnwiredClearService $unwiredClearService,
         private DestructuringLeakService $destructuringLeakService,
+        private ShippingOptions $shippingOptions,
+        private WishlistInterface $wishlist,
         private EventDispatcherInterface $eventDispatcher,
         #[Autowire(env: 'IGOR_RUNTIME_MODE')]
         private string $runtimeMode,
@@ -63,6 +67,8 @@ class LeakDemoController extends AbstractController
                 <li><a href='/process-state-leak' style='color: #e83e8c; font-weight: bold;'>12. Dangerous Process State Mutations (NEW)</a></li>
                 <li><a href='/unwired-clear'>13. clear() Never Called (missing kernel.reset tag)</a></li>
                 <li><a href='/destructuring-leak'>14. State Written Through a Destructuring</a></li>
+                <li><a href='/dependency-mutation'>15. Dependency Mutation</a>
+                    (<a href='/dependency-mutation-interface'>15b. behind an interface: Igor warns</a>)</li>
             </ul>
         ");
     }
@@ -572,6 +578,80 @@ class LeakDemoController extends AbstractController
                           "}";
 
         return $this->renderLayout($html, true, 'src/Service/DestructuringLeakService.php', $controllerCode);
+    }
+
+    #[Route('/dependency-mutation')]
+    public function dependencyMutation(Request $request): Response
+    {
+        $isBulky = $request->query->get('cart') === 'sofa';
+        if ($isBulky) {
+            $this->shippingOptions->removeCarrier('pickup');
+        }
+
+        $html = \sprintf(
+            "<h2>15. Dependency Mutation</h2>
+                 <p>Your cart: <b>%s</b>. Carriers offered for it:</p>
+                 <pre style='background: #f8f9fa; padding: 10px; border: 1px solid #ddd;'>%s</pre>
+                 <div style='background: #f8f9fa; padding: 15px; border-left: 5px solid #007bff; margin-bottom: 20px;'>
+                    <b>🧠 The Leak scenario:</b> A sofa cannot go to a pickup point, so the controller removes that carrier
+                    from the injected <code>ShippingOptions</code>. The service is shared. In <b>Worker Mode (port 8080)</b>,
+                    the pickup point is gone for every cart that follows, books included, until the worker restarts.
+                    In <b>Classic Mode (port 8081)</b>, the next request gets it back.<br>
+                    Igor reads <code>removeCarrier()</code>. Its <code>unset()</code> is a change that no rule reports
+                    in the service, so Igor reports the call in the controller as an error.
+                 </div>
+                 <a href='/dependency-mutation?cart=sofa' style='display: inline-block; padding: 10px 20px; background: #dc3545; color: white; text-decoration: none; border-radius: 5px; font-weight: bold;'>🛋️ Order a Sofa (removes the pickup point)</a>
+                 <a href='/dependency-mutation' style='display: inline-block; padding: 10px 20px; background: #6c757d; color: white; text-decoration: none; border-radius: 5px; font-weight: bold; margin-left: 10px;'>📚 Order a Book</a>",
+            $isBulky ? 'a sofa' : 'a book',
+            htmlspecialchars(print_r($this->shippingOptions->getCarriers(), true), ENT_QUOTES, 'UTF-8'),
+        );
+
+        $controllerCode = "<?php\n" .
+                          "// Inside LeakDemoController.php:\n" .
+                          "#[Route('/dependency-mutation')]\n" .
+                          "public function dependencyMutation(Request \$request): Response {\n" .
+                          "    // Meant for this cart only, but ShippingOptions is shared by every request\n" .
+                          "    if (\$request->query->get('cart') === 'sofa') {\n" .
+                          "        \$this->shippingOptions->removeCarrier('pickup');\n" .
+                          "    }\n" .
+                          "}";
+
+        return $this->renderLayout($html, true, 'src/Service/ShippingOptions.php', $controllerCode);
+    }
+
+    #[Route('/dependency-mutation-interface')]
+    public function dependencyMutationInterface(): Response
+    {
+        $this->wishlist->addItem(\sprintf('Product #%d', random_int(1, 1000)));
+
+        $html = \sprintf(
+            "<h2>15b. Dependency Mutation behind an interface</h2>
+                 <p>Your wishlist:</p>
+                 <pre style='background: #f8f9fa; padding: 10px; border: 1px solid #ddd;'>%s</pre>
+                 <div style='background: #f8f9fa; padding: 15px; border-left: 5px solid #ffc107; margin-bottom: 20px;'>
+                    <b>🧠 The Leak scenario:</b> Each request adds one product to its wishlist. The controller only knows
+                    <code>WishlistInterface</code>, and the container gives it <code>InMemoryWishlist</code>, a shared service
+                    that keeps the products in an array. In <b>Worker Mode (port 8080)</b>, you get the wishes of every
+                    visitor before you.<br>
+                    Igor cannot read <code>addItem()</code> through the interface, so it goes by the method name and
+                    reports the call as a warning that names the method to check. The write itself is reported
+                    where it happens, in <code>InMemoryWishlist::addItem()</code>.
+                 </div>
+                 <button onclick='window.location.reload()' style='padding: 10px 20px; background: #007bff; color: white; border: none; border-radius: 5px; cursor: pointer; font-weight: bold;'>🎁 Wish for a Product (F5)</button>",
+            htmlspecialchars(print_r($this->wishlist->getItems(), true), ENT_QUOTES, 'UTF-8'),
+        );
+
+        $controllerCode = "<?php\n" .
+                          "// Inside LeakDemoController.php:\n" .
+                          "public function __construct(private WishlistInterface \$wishlist) {}\n" .
+                          "\n" .
+                          "#[Route('/dependency-mutation-interface')]\n" .
+                          "public function dependencyMutationInterface(): Response {\n" .
+                          "    // The interface does not say what addItem() keeps: Igor warns\n" .
+                          "    \$this->wishlist->addItem(\sprintf('Product #%d', random_int(1, 1000)));\n" .
+                          "}";
+
+        return $this->renderLayout($html, true, 'src/Service/InMemoryWishlist.php', $controllerCode);
     }
 
     private function renderModeBanner(): string

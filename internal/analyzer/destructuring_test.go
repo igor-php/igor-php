@@ -175,9 +175,17 @@ class Cursor {
 type stateEngine struct {
 	mockEngine
 	states map[string]MethodState
+	marks  map[string]SourceMarks
 }
 
 func (e *stateEngine) RecordClassShape(string, ClassShape) {}
+
+func (e *stateEngine) RecordSourceMarks(class string, marks SourceMarks) {
+	if e.marks == nil {
+		e.marks = map[string]SourceMarks{}
+	}
+	e.marks[class] = marks
+}
 
 func (e *stateEngine) RecordMethodState(_ string, method string, state MethodState) {
 	if e.states == nil {

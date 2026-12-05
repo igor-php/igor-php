@@ -47,11 +47,15 @@ outside HTTP (Messenger, console). Use `#[WorkerSafe(reason: ...)]` on the prope
 the value per call (`$translator->trans($id, [], null, $locale)`), or build a dedicated instance
 (clone, factory) for this request.
 
-**False positive**: the dependency is reset between requests. Igor already ignores dependencies
-it knows are resettable (Symfony `kernel.reset`); without the container map it cannot know.
-When the dependency is a concrete class igor audits, igor reads the called method and drops the
-finding if it only writes to the database: calls on objects of a safe namespace
-(`$this->getEntityManager()->persist()`, an injected Doctrine `Connection`) do not count.
+**Severity**: the method name is only a first guess. When the dependency is a concrete class igor audits, igor reads the called method and the methods it calls in turn. It reports nothing when the method changes nothing that outlives the request (it only writes to the database, the session or the current request), or when its writes are already reported, or left alone on purpose, in the class that makes them. Fix the `StateMutation` of the dependency, not its callers.
+
+An ERROR means igor read the method and found a change that nothing else reports. It also means igor could not name a method to read (untyped property, receiver returned by a getter, local reference).
+
+A WARNING means igor could not read the method and goes by its name. That happens when the property is typed with an interface or an abstract class, when the class is not audited (vendor code, or another file when igor audits a single file), when the method comes from a trait or an unread parent, or when a subclass overrides it. The advice names the method: read it yourself.
+
+**False positive**: the dependency is reset between requests. Igor already ignores dependencies it knows are resettable (Symfony `kernel.reset`), but without the container map it cannot know.
+
+For a WARNING, the method may keep nothing in the object (it only writes to a database, a cache or an API). In that case, add the finding to the baseline. Calls on objects of a safe namespace (`$this->getEntityManager()->persist()`, an injected Doctrine `Connection`, the session or the current request reached from the `RequestStack`) never count.
 
 ## DetectClosureStateLeak
 

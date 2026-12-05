@@ -3,6 +3,7 @@ package analyzer
 import (
 	"strings"
 
+	"github.com/igor-php/igor-php/pkg/symbol"
 	sitter "github.com/tree-sitter/go-tree-sitter"
 )
 
@@ -18,6 +19,8 @@ type MethodCallRef struct {
 	// Args says what the call passes: a callee that changes its arguments changes the object's
 	// own state when it is given some ($this->index).
 	Args CallArgs
+	// Start is the byte offset the call starts at, in the file declaring the calling method.
+	Start int
 }
 
 // CallArgs describes the arguments of a call by position.
@@ -38,6 +41,13 @@ type MethodState struct {
 	// Mutates is true when the body writes a property of $this, a static property,
 	// a global or a static variable, or does something the summary cannot follow.
 	Mutates bool
+	// Changes locates what makes Mutates true: the byte offset each written target starts at, or
+	// each call the summary cannot follow. The auditor checks each against what the rules made of
+	// that very write in the class itself.
+	Changes []int
+	// Pass identifies the reading of the file the offsets come from: they only compare with the
+	// marks of the same one.
+	Pass uint64
 	// MutatesArgs is true when the body changes an object passed as an argument (a mutating call
 	// or a property write on a parameter). It matters when the caller passes its own shared state;
 	// a parameter handed on to a method the auditor reads is followed through CallArgs.
@@ -55,6 +65,36 @@ type MethodState struct {
 	DepCalls []MethodCallRef
 }
 
+// SourceMark is what the rules made of a state change, in the class making it.
+type SourceMark uint8
+
+const (
+	// SourceExempt marks a change the rules saw and left unreported for what the code does: a
+	// reset, a lazy initialization, a balanced restore, a resettable dependency.
+	SourceExempt SourceMark = iota + 1
+	// SourceAccepted marks a finding the developer silenced: #[WorkerSafe] or @igor-ignore.
+	SourceAccepted
+	// SourceReported marks a change that carries a finding.
+	SourceReported
+)
+
+// SourceCall is a call on a dependency: the byte offset it starts at and the method, in lower case.
+type SourceCall struct {
+	Start  int
+	Method string
+}
+
+// SourceMarks is what the rules made of the state changes of a class, where they happen.
+type SourceMarks struct {
+	// Pass identifies the reading of the file the offsets come from.
+	Pass uint64
+	// Writes holds the changes the rules reported or left alone on purpose, by the byte offset
+	// the written target, or the call, starts at: a mark answers for that change alone.
+	Writes map[int]SourceMark
+	// Calls holds the calls on a dependency the injected dependency rule settled.
+	Calls map[SourceCall]SourceMark
+}
+
 // ClassShape is what the auditor needs to know about a class to resolve a call on it.
 type ClassShape struct {
 	Abstract   bool
@@ -65,6 +105,7 @@ type ClassShape struct {
 type stateRecorder interface {
 	RecordClassShape(className string, shape ClassShape)
 	RecordMethodState(className, methodName string, state MethodState)
+	RecordSourceMarks(className string, marks SourceMarks)
 }
 
 // recordClassShape reports the shape of a class_declaration to the engine.
@@ -144,6 +185,9 @@ type stateSummarizer struct {
 	// containers are local variables created as a collection (collect(), new \ArrayObject(), []):
 	// storing an object in them does not change it.
 	containers map[string]bool
+	// safeLocals are local variables only ever assigned an object of a safe namespace
+	// ($session = $this->requestStack->getSession()): false once they may hold anything else.
+	safeLocals map[string]bool
 }
 
 // summarizeMethodState walks a method declaration. It errs on the side of Mutates: anything
@@ -154,8 +198,10 @@ func (v *PHPVisitor) summarizeMethodState(method *sitter.Node) MethodState {
 		v: v, tainted: map[string]bool{}, params: map[string]int{}, self: map[string]bool{},
 		aliases: map[string][]int{}, containers: map[string]bool{}, wrappers: map[string]bool{},
 		sources: map[string][]string{}, opaque: map[string]bool{}, arrayParams: map[string]bool{},
+		safeLocals: map[string]bool{},
 	}
 	s.st.VariadicFrom = -1
+	s.st.Pass = v.pass
 	if list := method.ChildByFieldName("parameters"); list != nil {
 		index := 0
 		for i := uint(0); i < list.NamedChildCount(); i++ {
@@ -179,9 +225,70 @@ func (v *PHPVisitor) summarizeMethodState(method *sitter.Node) MethodState {
 	return s.st
 }
 
-func (s *stateSummarizer) walk(n *sitter.Node) {
-	if n == nil || s.st.Mutates {
+// change records that the method changes the object's own state or global state at n, or does
+// something there the summary cannot follow. The walk goes on: the auditor needs every change
+// and every call.
+func (s *stateSummarizer) change(n *sitter.Node) {
+	s.st.Mutates = true
+	s.st.Changes = append(s.st.Changes, int(n.StartByte()))
+}
+
+// changeTargets records the change a writing node makes at each target it writes of the object's
+// own state, where the rules mark a write. A node that is the change itself (a static variable,
+// a loop by reference over a property) is recorded as such.
+func (s *stateSummarizer) changeTargets(n *sitter.Node) {
+	var targets []*sitter.Node
+	switch n.Kind() {
+	case "assignment_expression", "augmented_assignment_expression":
+		s.ownTargets(n.ChildByFieldName("left"), &targets)
+	case "update_expression":
+		s.ownTargets(n.ChildByFieldName("argument"), &targets)
+	case "unset_statement", "by_ref":
+		for i := uint(0); i < n.NamedChildCount(); i++ {
+			s.ownTargets(n.NamedChild(i), &targets)
+		}
+	case "foreach_statement":
+		for _, target := range foreachTargets(n) {
+			s.ownTargets(target, &targets)
+		}
+	}
+	if len(targets) == 0 {
+		targets = []*sitter.Node{n}
+	}
+	for _, target := range targets {
+		s.change(target)
+	}
+}
+
+// ownTargets collects the targets of a write that are the object's own state, through a
+// destructuring or a reference.
+func (s *stateSummarizer) ownTargets(target *sitter.Node, out *[]*sitter.Node) {
+	if target == nil {
 		return
+	}
+	switch target.Kind() {
+	case "list_literal":
+		for _, element := range destructuringTargets(target) {
+			s.ownTargets(element, out)
+		}
+		return
+	case "by_ref", "array_creation_expression", "array_element_initializer", "pair":
+		for i := uint(0); i < target.NamedChildCount(); i++ {
+			s.ownTargets(target.NamedChild(i), out)
+		}
+		return
+	}
+	if s.writesState(target) {
+		*out = append(*out, target)
+	}
+}
+
+func (s *stateSummarizer) walk(n *sitter.Node) {
+	if n == nil {
+		return
+	}
+	if loopKinds[n.Kind()] {
+		s.enterLoop(n)
 	}
 	switch n.Kind() {
 	case "class_declaration", "anonymous_class":
@@ -196,8 +303,7 @@ func (s *stateSummarizer) walk(n *sitter.Node) {
 		return
 	default:
 		if s.writes(n) {
-			s.st.Mutates = true
-			return
+			s.changeTargets(n)
 		}
 	}
 	for i := uint(0); i < n.ChildCount(); i++ {
@@ -210,12 +316,8 @@ func (s *stateSummarizer) walk(n *sitter.Node) {
 func (s *stateSummarizer) assignmentInOrder(n *sitter.Node) {
 	right := n.ChildByFieldName("right")
 	s.walk(right)
-	if s.st.Mutates {
-		return
-	}
 	if s.writes(n) {
-		s.st.Mutates = true
-		return
+		s.changeTargets(n)
 	}
 	for i := uint(0); i < n.ChildCount(); i++ {
 		c := n.Child(i)
@@ -235,6 +337,7 @@ func (s *stateSummarizer) writes(n *sitter.Node) bool {
 	case "assignment_expression", "augmented_assignment_expression":
 		return s.assignment(n)
 	case "reference_assignment_expression":
+		s.bindByReference(n)
 		// $x = &$this->prop, or $this->prop = &$x
 		return v.derivesFromOwnState(n.ChildByFieldName("left")) || v.derivesFromOwnState(n.ChildByFieldName("right"))
 	case "update_expression":
@@ -262,10 +365,29 @@ func (s *stateSummarizer) writesTarget(target *sitter.Node) bool {
 	if s.writesState(target) {
 		return true
 	}
+	if _, local := s.fillsLocal(target); local {
+		return false
+	}
 	if target != nil && target.Kind() != "variable_name" && !s.copiesParam(target) {
 		s.mutateParam(rootVariable(s.v, target))
 	}
 	return false
+}
+
+// fillsLocal reports a write to an entry of a collection the method built itself
+// ($entries = ['first' => $index]; $entries['count'] = 1), and names that local: what the
+// collection holds is unchanged.
+func (s *stateSummarizer) fillsLocal(target *sitter.Node) (string, bool) {
+	if target == nil || target.Kind() != "subscript_expression" || target.ChildCount() == 0 {
+		return "", false
+	}
+	root := target.Child(0)
+	if root.Kind() != "variable_name" {
+		return "", false
+	}
+	name := s.v.getContent(root)
+	_, param := s.params[name]
+	return name, !param && s.containers[name]
 }
 
 // unconditional reports an assignment that is a statement of the method body itself, outside any
@@ -329,6 +451,7 @@ func (s *stateSummarizer) foreach(n *sitter.Node) bool {
 	indexes := s.paramIndexes(source)
 	for name := range bound {
 		s.alias(name, indexes)
+		s.safeLocals[name], s.containers[name] = false, false
 	}
 	if !s.holdsOwnState(source) {
 		return false
@@ -358,6 +481,7 @@ func (s *stateSummarizer) assignment(n *sitter.Node) bool {
 			s.tainted[name] = true
 		}
 		s.wrappers[name] = v.wrapsSharedState(right, s.holdsOwnState)
+		s.safeLocals[name] = s.keptThrough(n, s.safeLocals, name, right != nil && s.onSafeNamespace(right))
 		if s.unconditional(n) {
 			// $cursor = $this->quiet at the top of the body replaces whatever $cursor held
 			s.sources[name], s.opaque[name] = nil, false
@@ -369,13 +493,101 @@ func (s *stateSummarizer) assignment(n *sitter.Node) bool {
 			s.opaque[name] = true
 		}
 		// A local reassigned to anything else ($items = $this->queue) is no longer a fresh collection
-		s.containers[name] = s.isContainerCreation(right)
+		s.containers[name] = s.keptThrough(n, s.containers, name, s.isContainerCreation(right))
 		// $local = $index: a change through $local is a change to the parameter
 		s.alias(name, s.paramIndexes(right))
+	} else if name, local := s.fillsLocal(left); local {
+		// $entries['first'] = $index: a change through $entries is a change to the parameter
+		s.alias(name, s.paramIndexes(right))
+	} else if left.Kind() == "list_literal" {
+		// [$session, $palette] = $pair: either local now holds whatever the pair held
+		s.distrust(left)
 	} else if !s.copiesParam(left) {
 		s.mutateParam(rootVariable(v, left))
 	}
 	return false
+}
+
+// keptThrough gives what an assignment makes of a fact about a local, now being what the assigned
+// value says of it. An assignment in a branch may not run: it can keep the fact the local already
+// had, not give it one ($entries = $target; if ($full) { $entries = new \ArrayObject(); }).
+func (s *stateSummarizer) keptThrough(assignment *sitter.Node, facts map[string]bool, name string, now bool) bool {
+	if held, assigned := facts[name]; assigned && !s.unconditional(assignment) {
+		return now && held
+	}
+	return now
+}
+
+// distrust stops taking the variables n assigns for an object of a safe namespace or for a
+// collection the method built.
+func (s *stateSummarizer) distrust(n *sitter.Node) {
+	if n.Kind() == "variable_name" {
+		name := s.v.getContent(n)
+		s.safeLocals[name], s.containers[name] = false, false
+		return
+	}
+	for i := uint(0); i < n.NamedChildCount(); i++ {
+		s.distrust(n.NamedChild(i))
+	}
+}
+
+// bindByReference stops following the two variables a reference assignment ties together
+// ($target = &$palette): a write through one name reaches what the other holds. Neither is taken
+// for an object of a safe namespace or for a collection the method built any more, and a change
+// made through either counts.
+func (s *stateSummarizer) bindByReference(n *sitter.Node) {
+	for _, side := range []string{"left", "right"} {
+		name := rootVariable(s.v, n.ChildByFieldName(side))
+		if name == "" || name == "$this" {
+			continue
+		}
+		s.safeLocals[name], s.containers[name] = false, false
+		s.tainted[name], s.opaque[name] = true, true
+	}
+}
+
+// loopKinds are the statements whose body may run again after it reassigned a local.
+var loopKinds = map[string]bool{
+	"foreach_statement": true, "for_statement": true, "while_statement": true, "do_statement": true,
+}
+
+// enterLoop looks ahead at what a loop assigns to its locals: from its second turn, the top of
+// the body sees what the end of the body assigned. A local the loop may give anything but an
+// object of a safe namespace, or anything but a new collection, is not taken for one in the loop.
+func (s *stateSummarizer) enterLoop(loop *sitter.Node) {
+	var scan func(n *sitter.Node)
+	scan = func(n *sitter.Node) {
+		switch n.Kind() {
+		case "class_declaration", "anonymous_class":
+			return
+		case "assignment_expression":
+			left, right := n.ChildByFieldName("left"), n.ChildByFieldName("right")
+			switch {
+			case left == nil:
+			case left.Kind() == "list_literal":
+				s.distrust(left)
+			case left.Kind() == "variable_name":
+				name := s.v.getContent(left)
+				if right == nil || !s.onSafeNamespace(right) {
+					s.safeLocals[name] = false
+				}
+				if !s.isContainerCreation(right) {
+					s.containers[name] = false
+				}
+				s.alias(name, s.paramIndexes(right))
+			}
+		case "augmented_assignment_expression":
+			if left := n.ChildByFieldName("left"); left != nil && left.Kind() == "variable_name" {
+				s.distrust(left)
+			}
+		case "reference_assignment_expression":
+			s.bindByReference(n)
+		}
+		for i := uint(0); i < n.ChildCount(); i++ {
+			scan(n.Child(i))
+		}
+	}
+	scan(loop)
 }
 
 // mutateParam records a change to the parameter named name, or to those a local holds.
@@ -433,13 +645,14 @@ var containerClasses = map[string]bool{
 }
 
 // isContainerCreation reports a value that is a new collection: collect(...), an array literal,
-// or a new \ArrayObject, \SplObjectStorage or collection class.
+// or a new \ArrayObject, \SplObjectStorage or collection class. So is null, which a write to an
+// entry turns into a new array.
 func (s *stateSummarizer) isContainerCreation(n *sitter.Node) bool {
 	if n == nil {
 		return false
 	}
 	switch n.Kind() {
-	case "array_creation_expression":
+	case "array_creation_expression", "null":
 		return true
 	case "function_call_expression":
 		fn := n.ChildByFieldName("function")
@@ -500,12 +713,39 @@ func (s *stateSummarizer) holdsOwnState(n *sitter.Node) bool {
 		}
 		return false
 	}
+	if s.returnsScalar(n) {
+		// $this->source->nextSerial(): a string is no object the method could change
+		return false
+	}
 	if s.v.derivesFromOwnState(n) || s.v.returnsArgument(n, s.holdsOwnState) {
 		return true
 	}
 	root := rootVariable(s.v, n)
 	// A wrapper is fresh, but what is reached through it ($copy->queue) may be shared
 	return root != "" && (s.tainted[root] || s.self[root] || (s.wrappers[root] && n.Kind() != "variable_name"))
+}
+
+// returnsScalar reports a method call whose declared return type only names scalars, null or void.
+func (s *stateSummarizer) returnsScalar(n *sitter.Node) bool {
+	if s.v.engine == nil || (n.Kind() != "member_call_expression" && n.Kind() != "nullsafe_member_call_expression") {
+		return false
+	}
+	declared := strings.TrimPrefix(s.v.resolveReceiverType(n), "?")
+	if declared == "" {
+		return false
+	}
+	for _, t := range strings.Split(declared, "|") {
+		if !scalarTypes[strings.ToLower(strings.TrimSpace(t))] {
+			return false
+		}
+	}
+	return true
+}
+
+// scalarTypes are the return types that hold no object: an array may hold some.
+var scalarTypes = map[string]bool{
+	"string": true, "int": true, "float": true, "bool": true, "true": true, "false": true,
+	"null": true, "void": true, "never": true,
 }
 
 // callArgs describes the arguments of a call: which hold the object's own state, and which
@@ -565,13 +805,14 @@ func (s *stateSummarizer) memberCall(n *sitter.Node) {
 	if nameNode.Kind() != "name" {
 		// $this->{$method}(), $this->options->{$method}(): any method, setters included
 		if s.isSelf(obj) || s.holdsOwnState(obj) {
-			st.Mutates = true
+			s.change(n)
 		}
 		return
 	}
 	method := v.getContent(nameNode)
+	start := int(n.StartByte())
 	if s.isSelf(obj) {
-		st.SelfCalls = append(st.SelfCalls, MethodCallRef{Method: method, Args: s.callArgs(n)})
+		st.SelfCalls = append(st.SelfCalls, MethodCallRef{Method: method, Args: s.callArgs(n), Start: start})
 		return
 	}
 	mutator := isMutatorName(method)
@@ -585,6 +826,7 @@ func (s *stateSummarizer) memberCall(n *sitter.Node) {
 			Method:  method,
 			Mutator: mutator,
 			Args:    args,
+			Start:   start,
 		})
 	}
 	if mutator && (len(props) == 0 || opaque) {
@@ -600,8 +842,21 @@ func (s *stateSummarizer) memberCall(n *sitter.Node) {
 // onSafeNamespace reports a receiver whose class, resolved through the return types of the calls
 // leading to it ($this->getEntityManager()->getConnection()), belongs to a safe namespace.
 func (s *stateSummarizer) onSafeNamespace(obj *sitter.Node) bool {
-	if s.v.engine == nil || obj.Kind() == "variable_name" {
+	if s.v.engine == nil {
 		return false
+	}
+	// $request->attributes, $this->requestStack->getCurrentRequest()?->cookies: what an object
+	// of a safe namespace holds in a property is that namespace's as well
+	for obj.Kind() == "member_access_expression" || obj.Kind() == "nullsafe_member_access_expression" {
+		holder := obj.ChildByFieldName("object")
+		if holder == nil || isThisVariable(s.v, holder) {
+			break
+		}
+		obj = holder
+	}
+	if obj.Kind() == "variable_name" {
+		_, param := s.params[s.v.getContent(obj)]
+		return !param && s.safeLocals[s.v.getContent(obj)]
 	}
 	class := s.v.resolveReceiverType(obj)
 	// A union or an intersection (Collection|Mutable) may be a class outside the safe namespace
@@ -626,7 +881,7 @@ func (s *stateSummarizer) receiverProperties(obj *sitter.Node) ([]string, bool) 
 // localCall handles a mutator-named call on a receiver the summary does not follow: a
 // parameter, a local variable or a longer chain.
 func (s *stateSummarizer) localCall(call, obj *sitter.Node, method string, args CallArgs) {
-	v, st := s.v, &s.st
+	v := s.v
 	root := rootVariable(v, obj)
 	_, onParam := s.params[root]
 	onParam = onParam || len(s.aliases[root]) > 0
@@ -645,7 +900,7 @@ func (s *stateSummarizer) localCall(call, obj *sitter.Node, method string, args 
 	// summary cannot tell whose state it changes. A helper's result (session()->forget($this->key))
 	// is left to its name: it is not an object of the method
 	if s.holdsOwnState(obj) || (root != "" && len(args.Shared) > 0) {
-		st.Mutates = true
+		s.change(call)
 		return
 	}
 	// A local receiver the auditor does not follow ($helper = new Helper()) may change what it is
@@ -725,10 +980,10 @@ func (s *stateSummarizer) scopedCall(n *sitter.Node) {
 		return
 	}
 	if nameNode.Kind() != "name" {
-		st.Mutates = true
+		s.change(n)
 		return
 	}
-	call := MethodCallRef{Method: v.getContent(nameNode), Args: s.callArgs(n)}
+	call := MethodCallRef{Method: v.getContent(nameNode), Args: s.callArgs(n), Start: int(n.StartByte())}
 	switch strings.ToLower(v.getContent(scope)) {
 	case "self":
 		call.Self = true
@@ -740,7 +995,7 @@ func (s *stateSummarizer) scopedCall(n *sitter.Node) {
 	default:
 		// Foo::register(...), Registry::flush(): a static registry the summary does not read
 		if isMutatorName(call.Method) {
-			st.Mutates = true
+			s.change(n)
 		}
 	}
 }
@@ -831,29 +1086,24 @@ var superglobals = map[string]bool{
 // handed to a function (call_user_func([$this, 'set']), tap($this, ...)).
 func (v *PHPVisitor) callWritesOwnState(n *sitter.Node) bool {
 	fn := n.ChildByFieldName("function")
-	name := ""
 	if fn != nil && (fn.Kind() == "name" || fn.Kind() == "qualified_name") {
 		raw := v.getContent(fn)
 		// Matched as the process state rule matches it: shadowing and getter calls included
 		if _, ok := v.processStateRule(n, strings.ToLower(strings.TrimPrefix(raw, "\\")), strings.HasPrefix(raw, "\\")); ok {
 			return true
 		}
-		name = strings.ToLower(raw)
-		if i := strings.LastIndex(name, "\\"); i >= 0 {
-			name = name[i+1:]
-		}
 	}
 	args := n.ChildByFieldName("arguments")
 	if args == nil {
 		return false
 	}
-	_, byRef := envByRefFunctions[name]
 	for i := uint(0); i < args.ChildCount(); i++ {
 		arg := args.Child(i)
 		if arg.Kind() != "argument" {
 			continue
 		}
-		if byRef && v.writesOwnState(lastNamedChild(arg)) {
+		// preg_match($this->pattern, $slug) only reads the property: the by-reference position decides
+		if isByRefCallArgument(arg, v.getContent) && v.writesOwnState(lastNamedChild(arg)) {
 			return true
 		}
 		if v.passesThis(arg) {
@@ -1106,4 +1356,126 @@ func (v *PHPVisitor) wrapsSharedState(n *sitter.Node, shared func(*sitter.Node) 
 		return freshBuilders[v.functionName(n)] && anyArgument(n, shared)
 	}
 	return false
+}
+
+// stateChangeRules are the rules whose finding reports a change of state where it is made.
+var stateChangeRules = map[string]bool{
+	symbol.RuleStateMutation: true, symbol.RuleSingletonMutation: true, symbol.RuleProcessStateMutation: true,
+	symbol.RuleSuperglobalsUsage: true, symbol.RuleLocalStaticVariable: true, symbol.RuleUnsafeStateRestore: true,
+	symbol.RuleDoctrineFlushState: true,
+}
+
+// markSource notes what the rules made of the state change that starts where n does. A reported
+// change stays reported, whatever else the rules leave alone there.
+func (v *PHPVisitor) markSource(n *sitter.Node, mark SourceMark) {
+	if n == nil {
+		return
+	}
+	if at := int(n.StartByte()); v.source.Writes[at] < mark {
+		v.source.Writes[at] = mark
+	}
+}
+
+// markExempt marks a write the rules leave alone on purpose. A destructuring is marked at each
+// target it writes, where the summary of the method locates the change.
+func (v *PHPVisitor) markExempt(n, left *sitter.Node) {
+	if left.Kind() != "list_literal" {
+		v.markSource(n, SourceExempt)
+		return
+	}
+	for _, target := range destructuringTargets(left) {
+		v.markExempt(target, target)
+	}
+}
+
+// markSourceOf is markSource for the finding of a rule: only a rule about a change of state counts.
+func (v *PHPVisitor) markSourceOf(rule string, n *sitter.Node, mark SourceMark) {
+	if stateChangeRules[rule] {
+		v.markSource(n, mark)
+	}
+}
+
+// markSourceCall notes what the injected dependency rule made of the call n to method.
+func (v *PHPVisitor) markSourceCall(n *sitter.Node, method string, mark SourceMark) {
+	if n == nil || mark == 0 {
+		return
+	}
+	v.markSource(n, mark)
+	call := SourceCall{Start: int(n.StartByte()), Method: strings.ToLower(method)}
+	if v.source.Calls[call] < mark {
+		v.source.Calls[call] = mark
+	}
+}
+
+// recordSourceMarks hands the engine the marks of a class, once it is walked.
+func (v *PHPVisitor) recordSourceMarks(class *sitter.Node) {
+	rec, ok := v.engine.(stateRecorder)
+	if !ok || class.Kind() != "class_declaration" || v.curClass == "" {
+		return
+	}
+	from, to := int(class.StartByte()), int(class.EndByte())
+	marks := SourceMarks{Pass: v.pass, Writes: make(map[int]SourceMark), Calls: make(map[SourceCall]SourceMark)}
+	for at, mark := range v.source.Writes {
+		if at >= from && at < to {
+			marks.Writes[at] = mark
+		}
+	}
+	for call, mark := range v.source.Calls {
+		if call.Start >= from && call.Start < to {
+			marks.Calls[call] = mark
+		}
+	}
+	for _, unset := range v.unsets {
+		if unset.class == v.curClass && unset.at >= from && unset.at < to && marks.Writes[unset.at] == 0 && v.settledProps[unset.class+"::"+unset.prop] {
+			marks.Writes[unset.at] = SourceExempt
+		}
+	}
+	fullName := v.curClass
+	if v.namespace != "" {
+		fullName = v.namespace + "\\" + v.curClass
+	}
+	rec.RecordSourceMarks(fullName, marks)
+}
+
+// unsetNote is a property of the object an unset() removes or empties, outside reset().
+type unsetNote struct {
+	class string
+	at    int
+	prop  string
+}
+
+// noteUnset keeps an unset() of the object's own properties for recordSourceMarks: no rule
+// reports an unset(), which only takes back what a write put there. One the developer vouches
+// for is marked at once.
+func (v *PHPVisitor) noteUnset(n *sitter.Node) {
+	if v.curClass == "" {
+		return
+	}
+	vouched := v.isWorkerSafeClass || v.isWorkerSafeMethod || v.isIgnoredLine(n)
+	for i := uint(0); i < n.NamedChildCount(); i++ {
+		target := n.NamedChild(i)
+		prop, ok := v.thisPropertyOf(target)
+		switch {
+		case !ok:
+		case vouched:
+			v.markSource(target, SourceAccepted)
+		default:
+			v.unsets = append(v.unsets, unsetNote{class: v.curClass, at: int(target.StartByte()), prop: prop})
+		}
+	}
+}
+
+// settleProperty notes that the class answers for the property n writes, whichever method
+// writes it: its writes are reported, or undone between requests. An unset() of the property
+// then only takes back what such a write put there. A write the rules leave alone for what its
+// method does (a restore in a finally), or one the developer silenced, says nothing of the
+// other methods; a property nothing reports (set once in the constructor) keeps its unset()
+// unsettled.
+func (v *PHPVisitor) settleProperty(n *sitter.Node, prop string, static bool) {
+	if static || v.curClass == "" {
+		return
+	}
+	if obj := n.ChildByFieldName("object"); isThisVariable(v, obj) {
+		v.settledProps[v.curClass+"::"+prop] = true
+	}
 }

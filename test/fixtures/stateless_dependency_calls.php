@@ -502,6 +502,62 @@ class OptionsTrimmer
     }
 }
 
+class IndexLister
+{
+    public function setListed(Index $index): array
+    {
+        $entries = ['first' => $index];
+        $entries['count'] = 1;
+        $entries['count']++;
+        unset($entries['first']);
+
+        return $entries;
+    }
+
+    public function setListedName(Index $index): void
+    {
+        $entries = [];
+        $entries['first'] = $index;
+        $entries['first']->setName('renamed');
+    }
+
+    public function setEntry(\ArrayObject $entries): void
+    {
+        $alias = $entries;
+        $alias['count'] = 1;
+    }
+
+    public function setNestedEntry(\ArrayObject $entries): void
+    {
+        $nested = ['inner' => $entries];
+        $nested['inner']['count'] = 1;
+    }
+}
+
+class SlugMatcher
+{
+    private string $pattern = '/^[a-z-]+$/';
+    private array $replacements = ['_' => '-'];
+    private array $lastMatch = [];
+
+    public function setSlugCheck(string $slug): bool
+    {
+        $slug = str_replace('_', $this->replacements['_'], $slug);
+
+        return preg_match($this->pattern, $slug) === 1;
+    }
+
+    public function setLastMatch(string $slug): void
+    {
+        preg_match('/^[a-z-]+$/', $slug, $this->lastMatch);
+    }
+
+    public function setReplacedCount(string $slug): void
+    {
+        str_replace('_', '-', $slug, $this->lastMatch['count']);
+    }
+}
+
 class EncodingReader
 {
     public function setEncodingCheck(): string
@@ -553,6 +609,9 @@ final class StatelessCallsController
         private BranchCursor $branchCursor,
         private OptionsTrimmer $optionsTrimmer,
         private array $options,
+        private IndexLister $indexLister,
+        private \ArrayObject $entries,
+        private SlugMatcher $slugMatcher,
     ) {
     }
 
@@ -769,5 +828,40 @@ final class StatelessCallsController
     public function advanceFluentCursor(): void
     {
         $this->branchCursor->setFluent();
+    }
+
+    public function listSharedIndex(): void
+    {
+        $this->indexLister->setListed($this->index);
+    }
+
+    public function renameListedSharedIndex(): void
+    {
+        $this->indexLister->setListedName($this->index);
+    }
+
+    public function countSharedEntries(): void
+    {
+        $this->indexLister->setEntry($this->entries);
+    }
+
+    public function countNestedSharedEntries(): void
+    {
+        $this->indexLister->setNestedEntry($this->entries);
+    }
+
+    public function checkSlug(): void
+    {
+        $this->slugMatcher->setSlugCheck('a_b');
+    }
+
+    public function matchSlug(): void
+    {
+        $this->slugMatcher->setLastMatch('a-b');
+    }
+
+    public function countReplacements(): void
+    {
+        $this->slugMatcher->setReplacedCount('a_b');
     }
 }

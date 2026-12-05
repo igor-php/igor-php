@@ -35,6 +35,7 @@ The leak demonstrations use **PHP's RAM only**, except experiment 11, which writ
 12. **Dangerous Process State Mutations**: Functions altering process-wide C/PHP state (`chdir`, `umask`, `mb_internal_encoding`, `gc_disable`).
 13. **clear() Never Called**: A service with a `clear()` method but no `kernel.reset` tag, so nothing calls it between requests.
 14. **State Written Through a Destructuring**: `[$this->lastVisitor, $this->visits] = [...]` writes the properties like plain assignments, and each request sees the visitor of the one before.
+15. **Dependency Mutation**: A controller changes an injected service through one of its methods. There are two pages. On the first (15), `ShippingOptions::removeCarrier()` only does an `unset()`, a change no rule reports in the service, so Igor reports the call as an error. On the second (15b), a wishlist is injected as `WishlistInterface` and Igor cannot read its `addItem()`, so it reports the call as a warning that names the method to check.
 
 ## 🛡️ How Igor-Php helps
 
