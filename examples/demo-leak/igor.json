@@ -1,4 +1,4 @@
 {
-  "exclude": ["vendor", "var"],
+  "exclude": ["vendor", "var", "src/ThirdParty"],
   "safe_namespaces": ["Symfony\\", "Doctrine\\"]
 }
