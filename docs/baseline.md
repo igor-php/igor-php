@@ -13,6 +13,7 @@ This generates an `igor-baseline.json` file (or writes to the file path specifie
   "files": {
     "src/Service/MyService.php": [
       {
+        "rule_id": "StateMutation",
         "message": "Mutation of state 'static::$cache' in MyService::cache()",
         "line": 42,
         "reason": "TODO: Explain why this state mutation is a false positive or safe"
@@ -22,7 +23,7 @@ This generates an `igor-baseline.json` file (or writes to the file path specifie
 }
 ```
 
-The `line` field tells you where the finding was when the baseline was written. Igor matches an entry by its `message` only, so an entry stays valid when the code above it moves, and a baseline without `line` keeps working.
+The `rule_id` field names the rule that reported the finding (run `vendor/bin/igor-php rule <RuleId>` to read about it), and the `line` field tells you where the finding was when the baseline was written. Igor matches an entry by its `message` only, so an entry stays valid when the code above it moves, and a baseline without `rule_id` or `line` keeps working.
 
 Subsequent audits will ignore findings present in this baseline file. If no `baseline` is configured and no `--baseline` flag is passed, Igor automatically loads `igor-baseline.json` from the project root when it exists.
 
