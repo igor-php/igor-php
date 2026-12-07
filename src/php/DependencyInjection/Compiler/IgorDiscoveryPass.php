@@ -89,7 +89,46 @@ class IgorDiscoveryPass implements CompilerPassInterface
         $decorates = $definition->hasTag('container.decorator') ? ($definition->getTag('container.decorator')[0]['inner'] ?? null) : null;
         if (is_string($decorates)) {
             $serviceMap['definitions'][$id]['decorates'] = $decorates;
+            // Its id is usually gone by now (inlined into the decorator): export its class too
+            $decoratedClass = $container->hasDefinition($decorates)
+                ? $container->getParameterBag()->resolveValue($container->getDefinition($decorates)->getClass())
+                : $this->aliasSnapshot?->getDecoratedClass($decorates);
+            if (is_string($decoratedClass) && $decoratedClass !== '') {
+                $serviceMap['definitions'][$id]['decorates_class'] = $decoratedClass;
+            }
         }
+
+        $implements = self::entryInterfaces($class);
+        if ($implements !== []) {
+            $serviceMap['definitions'][$id]['implements'] = $implements;
+        }
+    }
+
+    /**
+     * The request entry points that are not tagged: authenticators are referenced by the firewall,
+     * middlewares by the bus configuration, and voters may be registered without autoconfiguration.
+     */
+    private const ENTRY_INTERFACES = [
+        'Symfony\\Component\\Security\\Http\\Authenticator\\AuthenticatorInterface',
+        'Symfony\\Component\\Security\\Core\\Authorization\\Voter\\VoterInterface',
+        'Symfony\\Component\\Messenger\\Middleware\\MiddlewareInterface',
+    ];
+
+    /** @return list<string> the entry point interfaces the class implements */
+    private static function entryInterfaces(string $class): array
+    {
+        $found = [];
+        foreach (self::ENTRY_INTERFACES as $interface) {
+            try {
+                if (interface_exists($interface) && is_a($class, $interface, true)) {
+                    $found[] = $interface;
+                }
+            } catch (\Throwable) {
+                // A class whose parent cannot be loaded: not an entry point igor can follow
+            }
+        }
+
+        return $found;
     }
 
     /**

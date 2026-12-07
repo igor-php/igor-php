@@ -233,13 +233,17 @@ func (a *Auditor) resolveDeclaringAncestor(class, method string) string {
 // walk starts from every method of application code instead. Reachability only ever promotes: a
 // finding the walk does not reach keeps its level, as the walk misses dynamic calls.
 func (a *Auditor) MarkReachability(results []symbol.AuditStatus) {
+	// Read before locking: classDeclaration parses class files under the lock
+	entries := a.requestEntryPoints()
+	nonPublic := a.nonPublicMethods(entries)
+
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	graph := a.callGraph
 
 	var roots []rootNode
-	if entries := a.requestEntryPoints(); len(entries) > 0 {
-		roots = a.rootNodes(entries, graph)
+	if len(entries) > 0 {
+		roots = a.rootNodes(entries, graph, nonPublic)
 	} else {
 		roots = applicationRoots(graph, a.projectClasses)
 	}
@@ -249,12 +253,13 @@ func (a *Auditor) MarkReachability(results []symbol.AuditStatus) {
 	// the entry point it was first reached from.
 	sort.SliceStable(roots, func(i, j int) bool { return contextRank(roots[i].context) < contextRank(roots[j].context) })
 	reached := make(map[string]reach)
+	decorated := a.decoratedClasses()
 	for start := 0; start < len(roots); {
 		end := start
 		for end < len(roots) && roots[end].context == roots[start].context {
 			end++
 		}
-		a.walk(graph, roots[start:end], reached)
+		a.walk(graph, roots[start:end], reached, decorated)
 		start = end
 	}
 
@@ -262,7 +267,8 @@ func (a *Auditor) MarkReachability(results []symbol.AuditStatus) {
 }
 
 // walk records in reached every node the roots reach that no earlier walk reached.
-func (a *Auditor) walk(graph map[string]map[string]bool, roots []rootNode, reached map[string]reach) {
+// A decorator also reaches the method of the service it decorates, which its $this->inner calls.
+func (a *Auditor) walk(graph map[string]map[string]bool, roots []rootNode, reached map[string]reach, decorated map[string][]string) {
 	var queue []string
 	enqueue := func(node string, r reach) {
 		if _, seen := reached[node]; !seen {
@@ -278,6 +284,11 @@ func (a *Auditor) walk(graph map[string]map[string]bool, roots []rootNode, reach
 		node := queue[0]
 		queue = queue[1:]
 		r := reached[node]
+		// A dev-only debug wrapper (TraceableEventDispatcher) only runs in the dev container: what
+		// it calls on its own (wrapping listeners with addListener()) is not a production path
+		if class, _, found := strings.Cut(node, "::"); found && isDevOnlyClass(class) && len(decorated[class]) > 0 {
+			continue
+		}
 
 		callees := make([]string, 0, len(graph[node]))
 		for callee := range graph[node] {
@@ -293,12 +304,63 @@ func (a *Auditor) walk(graph map[string]map[string]bool, roots []rootNode, reach
 			continue
 		}
 		if concrete := a.resolveInterfaceClass(class); concrete != "" && concrete != class {
+			// Through the dev-only wrappers, to the service they decorate in production
+			for seen := map[string]bool{}; isDevOnlyClass(concrete) && len(decorated[concrete]) == 1 && !seen[concrete]; {
+				seen[concrete] = true
+				concrete = decorated[concrete][0]
+			}
 			enqueue(concrete+"::"+method, r)
 		}
 		if ancestor := a.resolveDeclaringAncestor(class, method); ancestor != "" && ancestor != class {
 			enqueue(ancestor+"::"+method, r)
 		}
+		if len(decorated[class]) > 0 && a.forwardsCall(graph, class, method) {
+			for _, inner := range decorated[class] {
+				enqueue(inner+"::"+method, r)
+			}
+		}
 	}
+}
+
+// forwardsCall tells whether a decorator's method calls the same method on another type: its
+// $this->inner->send(), typed with the interface. The call may be in the method the decorator
+// inherits, or in a helper of its own ($this->doSend()). A decorator that returns without
+// forwarding does not reach the service it decorates.
+func (a *Auditor) forwardsCall(graph map[string]map[string]bool, class, method string) bool {
+	// The decorator and its ancestors: a call on one of them stays on the decorator itself
+	own := make(map[string]bool)
+	for c := class; c != "" && !own[c]; c = a.classParents[c] {
+		own[c] = true
+	}
+	visited := make(map[string]bool)
+	var queue []string
+	visit := func(c, m string) {
+		for _, node := range []string{c + "::" + m, a.resolveDeclaringAncestor(c, m) + "::" + m} {
+			if !visited[node] && !strings.HasPrefix(node, "::") {
+				visited[node] = true
+				queue = append(queue, node)
+			}
+		}
+	}
+	visit(class, method)
+	for len(queue) > 0 {
+		node := queue[0]
+		queue = queue[1:]
+		for callee := range graph[node] {
+			c, m, found := strings.Cut(callee, "::")
+			switch {
+			case !found:
+			case !own[c]:
+				if m == method {
+					return true
+				}
+			default:
+				// $this->helper(), resolved on the decorator
+				visit(class, m)
+			}
+		}
+	}
+	return false
 }
 
 func (a *Auditor) SetFileOverride(path string, content []byte) {
@@ -966,6 +1028,8 @@ type classDecl struct {
 	abstract bool
 	// supertypes are the interfaces it implements, and the interfaces an interface extends.
 	supertypes []string
+	// nonPublic are its private and protected methods, which a template cannot call.
+	nonPublic map[string]bool
 	// insteadof gives the trait a method is taken from when traits conflict (B::current insteadof A).
 	insteadof map[string]string
 	// aliases are the methods renamed from a trait (A::current as oldCurrent).
@@ -978,7 +1042,7 @@ type traitMethod struct {
 }
 
 func (a *Auditor) parseClassDecl(className, filePath string) (classDecl, error) {
-	decl := classDecl{methods: map[string]string{}, props: map[string]string{}}
+	decl := classDecl{methods: map[string]string{}, props: map[string]string{}, nonPublic: map[string]bool{}}
 	content, err := a.getFileContent(filePath)
 	if err != nil {
 		return decl, err
@@ -1067,6 +1131,11 @@ func readClassMembers(n *sitter.Node, content []byte, lines []string, namespace,
 				continue
 			}
 			decl.methods[mName] = retType
+			for j := uint(0); j < member.ChildCount(); j++ {
+				if c := member.Child(j); c.Kind() == "visibility_modifier" && text(c) != "public" {
+					decl.nonPublic[mName] = true
+				}
+			}
 			if !strings.EqualFold(mName, "__construct") {
 				continue
 			}

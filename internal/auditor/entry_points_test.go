@@ -156,7 +156,18 @@ func TestRequestEntryPoints(t *testing.T) {
 			{"name": "kernel.event_listener", "parameters": {"event": "Symfony\\Component\\Messenger\\Event\\WorkerStartedEvent", "method": "onStart"}},
 			{"name": "kernel.event_listener", "parameters": {"event": "Symfony\\Component\\Messenger\\Event\\WorkerStoppedEvent", "method": "onStop"}}]},
 		"worker_listener": {"class": "App\\WorkerListener", "tags": [
-			{"name": "kernel.event_listener", "parameters": {"event": "Symfony\\Component\\Messenger\\Event\\WorkerRunningEvent", "method": "onWorkerRunning"}}]}
+			{"name": "kernel.event_listener", "parameters": {"event": "Symfony\\Component\\Messenger\\Event\\WorkerRunningEvent", "method": "onWorkerRunning"}}]},
+		"authenticator": {"class": "App\\Security\\LoginAuthenticator", "tags": [],
+			"implements": ["Symfony\\Component\\Security\\Http\\Authenticator\\AuthenticatorInterface"]},
+		"voter": {"class": "App\\Security\\PostVoter", "tags": [{"name": "security.voter"}],
+			"implements": ["Symfony\\Component\\Security\\Core\\Authorization\\Voter\\VoterInterface"]},
+		"untagged_voter": {"class": "App\\Security\\UntaggedVoter", "tags": [],
+			"implements": ["Symfony\\Component\\Security\\Core\\Authorization\\Voter\\VoterInterface"]},
+		"twig_runtime": {"class": "App\\Twig\\PriceRuntime", "tags": [{"name": "twig.runtime"}]},
+		"twig_extension": {"class": "App\\Twig\\PriceExtension", "tags": [{"name": "twig.extension"}]},
+		"dump_extension": {"class": "Symfony\\Bridge\\Twig\\Extension\\DumpExtension", "tags": [{"name": "twig.extension"}]},
+		"middleware": {"class": "App\\Messenger\\AuditMiddleware", "tags": [],
+			"implements": ["Symfony\\Component\\Messenger\\Middleware\\MiddlewareInterface"]}
 	}}`
 	aud := NewAuditor(config.Config{})
 	aud.Symfony = loadEntryPointContainer(t, raw)
@@ -168,10 +179,16 @@ func TestRequestEntryPoints(t *testing.T) {
 		{Class: `App\Handler`, Methods: []string{"__invoke"}, Via: "messenger.message_handler", Context: ContextMessenger},
 		{Class: `App\Listener`, Methods: []string{"onRequest"}, Via: "kernel.request", Context: ContextRequest},
 		{Class: `App\Listener`, Methods: []string{"__invoke", "onKernelResponse"}, Via: "kernel.response", Context: ContextRequest},
+		{Class: `App\Messenger\AuditMiddleware`, Methods: []string{"handle"}, Via: "messenger.middleware", Context: ContextRequest},
 		{Class: `App\NamedHandler`, Methods: []string{"handle"}, Via: "messenger.message_handler", Context: ContextMessenger},
 		{Class: `App\OldListener`, Via: "kernel.event_listener"},
 		{Class: `App\OldSubscriber`, Via: "kernel.event_subscriber"},
+		{Class: `App\Security\LoginAuthenticator`, Methods: authenticatorMethods, Via: "security.authenticator", Context: ContextRequest},
+		{Class: `App\Security\PostVoter`, Methods: voterMethods, Via: "security.voter", Context: ContextRequest},
+		{Class: `App\Security\UntaggedVoter`, Methods: voterMethods, Via: "security.voter", Context: ContextRequest},
 		{Class: `App\Subscriber`, Methods: []string{"onException", "logException"}, Via: "kernel.exception", Context: ContextRequest},
+		{Class: `App\Twig\PriceExtension`, Except: twigRegistrationMethods, PublicOnly: true, Via: "twig.extension", Context: ContextRequest},
+		{Class: `App\Twig\PriceRuntime`, Except: twigRegistrationMethods, PublicOnly: true, Via: "twig.runtime", Context: ContextRequest},
 		{Class: `App\WorkerListener`, Methods: []string{"onWorkerRunning"}, Via: `Symfony\Component\Messenger\Event\WorkerRunningEvent`, Context: ContextMessenger},
 	}
 	if got := aud.requestEntryPoints(); !reflect.DeepEqual(got, want) {
@@ -288,5 +305,70 @@ func TestMarkReachability_NeverPromotesOutOfRequest(t *testing.T) {
 	aud.MarkReachability(results)
 	if f := results[0].Findings[0]; f.Reachability != "" || f.ReachedFrom != "" {
 		t.Errorf("an out-of-request finding must not be promoted, got %q from %q", f.Reachability, f.ReachedFrom)
+	}
+}
+
+// Voters, Twig extensions and decorated services are reached during a request too: the walk
+// starts from the voter's voteOnAttribute() (Voter::vote() cannot dispatch down to it), from the
+// extension's callables but not getFilters(), and goes through a decorator to the service behind it.
+func TestMarkReachability_SecurityTwigAndDecorators(t *testing.T) {
+	const raw = `{"definitions": {
+		"counter": {"class": "Vendor\\State\\Counter", "shared": true, "tags": []},
+		"registry": {"class": "Vendor\\State\\FilterRegistry", "shared": true, "tags": []},
+		"voter": {"class": "App\\Security\\PostVoter", "shared": true, "tags": [{"name": "security.voter"}],
+			"implements": ["Symfony\\Component\\Security\\Core\\Authorization\\Voter\\VoterInterface"]},
+		"twig_ext": {"class": "App\\Twig\\PriceExtension", "shared": true, "tags": [{"name": "twig.extension"}]},
+		"mailer": {"class": "App\\Mailer\\LoggingMailer", "shared": true, "decorates": "mailer.inner", "decorates_class": "Vendor\\Mailer\\Mailer",
+			"tags": [{"name": "container.decorator", "parameters": {"id": "mailer.inner"}}]},
+		"queue": {"class": "App\\Queue\\DisabledQueue", "shared": true, "decorates": "queue.inner", "decorates_class": "Vendor\\Queue\\Queue",
+			"tags": [{"name": "container.decorator", "parameters": {"id": "queue.inner"}}]},
+		"cache": {"class": "App\\Cache\\TracedCache", "shared": true, "decorates": "cache.inner", "decorates_class": "Vendor\\Cache\\Cache",
+			"tags": [{"name": "container.decorator", "parameters": {"id": "cache.inner"}}]},
+		"logger": {"class": "App\\Log\\BufferedLogger", "shared": true, "decorates": "logger.inner", "decorates_class": "Vendor\\Log\\Logger",
+			"tags": [{"name": "container.decorator", "parameters": {"id": "logger.inner"}}]},
+		"event_dispatcher": {"class": "Symfony\\Component\\EventDispatcher\\EventDispatcher", "shared": true, "tags": []},
+		"debug.event_dispatcher": {"class": "Symfony\\Component\\EventDispatcher\\Debug\\TraceableEventDispatcher", "shared": true,
+			"decorates": "debug.event_dispatcher.inner", "decorates_class": "Symfony\\Component\\EventDispatcher\\EventDispatcher",
+			"tags": [{"name": "container.decorator", "parameters": {"id": "event_dispatcher"}}]},
+		"App\\Controller\\ContactController": {"class": "App\\Controller\\ContactController", "shared": true, "tags": [
+			{"name": "controller.service_arguments"}]}
+	}, "aliases": {"Vendor\\Mailer\\MailerInterface": "mailer", "Vendor\\Queue\\QueueInterface": "queue", "Vendor\\Cache\\CacheInterface": "cache", "Vendor\\Log\\LoggerInterface": "logger",
+		"Symfony\\Component\\EventDispatcher\\EventDispatcherInterface": "debug.event_dispatcher"}}`
+
+	aud := NewAuditor(config.Config{})
+	path := filepath.Join("..", "..", "test", "fixtures", "reachability_entry_more.php")
+	bridge := loadEntryPointContainer(t, raw)
+	// The visibility of the extension's methods is read from its file
+	bridge.ClassToFile[`App\Twig\PriceExtension`] = path
+	aud.UseFramework(bridge)
+	findings, err := aud.Audit(path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	results := []symbol.AuditStatus{{FilePath: path, Findings: findings}}
+	aud.MarkReachability(results)
+
+	got := make(map[string][2]string)
+	for _, f := range results[0].Findings {
+		got[f.ContextClass+"::"+f.ContextMethod] = [2]string{f.Reachability, f.ReachedFrom}
+	}
+	want := map[string][2]string{
+		`Vendor\State\Counter::hit`:             {"HIGH", `App\Security\PostVoter::voteOnAttribute (security.voter)`},
+		`Vendor\Mailer\Mailer::send`:            {"HIGH", `App\Controller\ContactController::contact (controller)`},
+		`Vendor\State\FilterRegistry::register`: {"", ""},
+		// Forwarded through an inherited method, and through a helper
+		`Vendor\Cache\Cache::get`: {"HIGH", `App\Controller\ContactController::contact (controller)`},
+		`Vendor\Log\Logger::log`:  {"HIGH", `App\Controller\ContactController::contact (controller)`},
+		// The disabled queue decorator never forwards push()
+		`Vendor\Queue\Queue::push`: {"", ""},
+		// The dev container's TraceableEventDispatcher is skipped: the walk goes to the real
+		// dispatcher, without the addListener() calls the wrapper makes
+		`Symfony\Component\EventDispatcher\EventDispatcher::dispatch`:    {"HIGH", `App\Controller\ContactController::contact (controller)`},
+		`Symfony\Component\EventDispatcher\EventDispatcher::addListener`: {"", ""},
+	}
+	for method, w := range want {
+		if g, ok := got[method]; !ok || g != w {
+			t.Errorf("%s: got %v (reported: %v), want %v", method, g, ok, w)
+		}
 	}
 }
