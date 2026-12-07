@@ -127,3 +127,20 @@ function app_helper(string $tenant): void
 
     $helperTenant .= '!'; // reported: declaring a nested function does not drop the binding
 }
+
+class CallableEdgeCases
+{
+    public function referenceCapture(string $tenant): void
+    {
+        global $byReference, $byValue;
+        (function () use (&$byReference, $byValue, $tenant): void {
+            $byReference = $tenant; // reported: captured by reference, the closure writes the global
+            $byValue = $tenant; // not reported: the closure writes its own copy
+        })();
+    }
+
+    public function callables(): array
+    {
+        return [\Locale::setDefault(...), locale_set_default(...)]; // not reported: nothing is called
+    }
+}

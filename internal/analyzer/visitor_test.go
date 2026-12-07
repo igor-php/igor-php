@@ -2534,6 +2534,7 @@ func TestPHPVisitor_GlobalStateWrites(t *testing.T) {
 		115: "StateMutation: Mutation of global variable '$maybeDetached' in ScopeEdgeCases::conditionalUnsetKeepsTheBinding()",
 		122: "StateMutation: Mutation of global variable '$helperTenant' in app_helper()",
 		128: "StateMutation: Mutation of global variable '$helperTenant' in app_helper()",
+		137: "StateMutation: Mutation of global variable '$byReference' in CallableEdgeCases::referenceCapture()",
 	}
 	for line, msg := range want {
 		if got[line] != msg {

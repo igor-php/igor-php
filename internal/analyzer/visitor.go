@@ -128,7 +128,7 @@ func (v *PHPVisitor) walk(n *sitter.Node) {
 	oldClass, oldMethod, oldIsRes, oldIsReadonly, oldReadonlyProps, oldDeclaredProps, oldIsWorkerSafeClass, oldIsWorkerSafeMethod, oldFinallyCleaned := v.curClass, v.curMethod, v.isReset, v.isReadonlyClass, v.readonlyProps, v.declaredProps, v.isWorkerSafeClass, v.isWorkerSafeMethod, v.finallyCleaned
 	oldSaveRestore, oldEndOfRequest, oldCleared := v.saveRestore, v.inEndOfRequestListener, v.endOfRequestCleared
 	v.leaveListenerForCallback(nodeType)
-	leaveGlobalScope := v.enterGlobalScope(nodeType)
+	leaveGlobalScope := v.enterGlobalScope(n)
 
 	switch nodeType {
 	case "namespace_definition":
@@ -187,17 +187,39 @@ func (v *PHPVisitor) walk(n *sitter.Node) {
 }
 
 // enterGlobalScope gives each function its own set of `global` variables: `global $x;` binds $x in
-// that function only, and an arrow function captures the enclosing variables by value. The
-// returned function restores the enclosing set.
-func (v *PHPVisitor) enterGlobalScope(nodeType string) func() {
-	switch nodeType {
+// that function only, and an arrow function captures the enclosing variables by value. A closure
+// keeps the ones it captures by reference (use (&$x)). The returned function restores the
+// enclosing set.
+func (v *PHPVisitor) enterGlobalScope(n *sitter.Node) func() {
+	switch n.Kind() {
 	case "anonymous_function", "arrow_function", "function_definition", "method_declaration":
 	default:
 		return func() {}
 	}
 	enclosing := v.globalVars
-	v.globalVars = make(map[string]bool)
+	v.globalVars = v.globalsCapturedByReference(n, enclosing)
 	return func() { v.globalVars = enclosing }
+}
+
+// globalsCapturedByReference lists the enclosing global variables in the use (&$x) of a closure.
+func (v *PHPVisitor) globalsCapturedByReference(fn *sitter.Node, enclosing map[string]bool) map[string]bool {
+	captured := make(map[string]bool)
+	for i := uint(0); i < fn.NamedChildCount(); i++ {
+		clause := fn.NamedChild(i)
+		if clause.Kind() != "anonymous_function_use_clause" {
+			continue
+		}
+		for j := uint(0); j < clause.NamedChildCount(); j++ {
+			c := clause.NamedChild(j)
+			if c.Kind() != "by_ref" {
+				continue
+			}
+			if name := lastNamedChild(c); name != nil && enclosing[v.getContent(name)] {
+				captured[v.getContent(name)] = true
+			}
+		}
+	}
+	return captured
 }
 
 // handleGlobalStateNode handles the nodes that touch the process-wide scope: `global` declarations
@@ -662,7 +684,8 @@ func (v *PHPVisitor) processStateRule(n *sitter.Node, name string, isFullyQualif
 		return rule, false
 	}
 
-	if rule.needsArgs && countArguments(n) == 0 {
+	// ini_set(...) only creates a callable
+	if hasVariadicPlaceholder(n) || (rule.needsArgs && countArguments(n) == 0) {
 		return rule, false
 	}
 	return rule, true
@@ -1017,7 +1040,8 @@ func (v *PHPVisitor) handleStaticCall(n *sitter.Node) {
 	class := v.resolveFQCN(v.getContent(scope))
 	method := strings.ToLower(v.getContent(nameNode))
 	rule, exists := processStateStaticCalls[strings.ToLower(class)+"::"+method]
-	if !exists || (rule.needsArgs && countArguments(n) == 0) {
+	// Locale::setDefault(...) only creates a callable
+	if !exists || hasVariadicPlaceholder(n) || (rule.needsArgs && countArguments(n) == 0) {
 		return
 	}
 	v.addFinding(n, symbol.RuleProcessStateMutation, rule.msg, v.hint(strings.ToLower(class)+"::"+method, rule.hint), "WARNING")
