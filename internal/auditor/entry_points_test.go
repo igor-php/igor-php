@@ -322,9 +322,14 @@ func TestMarkReachability_SecurityTwigAndDecorators(t *testing.T) {
 			"tags": [{"name": "container.decorator", "parameters": {"id": "mailer.inner"}}]},
 		"queue": {"class": "App\\Queue\\DisabledQueue", "shared": true, "decorates": "queue.inner", "decorates_class": "Vendor\\Queue\\Queue",
 			"tags": [{"name": "container.decorator", "parameters": {"id": "queue.inner"}}]},
+		"event_dispatcher": {"class": "Symfony\\Component\\EventDispatcher\\EventDispatcher", "shared": true, "tags": []},
+		"debug.event_dispatcher": {"class": "Symfony\\Component\\EventDispatcher\\Debug\\TraceableEventDispatcher", "shared": true,
+			"decorates": "debug.event_dispatcher.inner", "decorates_class": "Symfony\\Component\\EventDispatcher\\EventDispatcher",
+			"tags": [{"name": "container.decorator", "parameters": {"id": "event_dispatcher"}}]},
 		"App\\Controller\\ContactController": {"class": "App\\Controller\\ContactController", "shared": true, "tags": [
 			{"name": "controller.service_arguments"}]}
-	}, "aliases": {"Vendor\\Mailer\\MailerInterface": "mailer", "Vendor\\Queue\\QueueInterface": "queue"}}`
+	}, "aliases": {"Vendor\\Mailer\\MailerInterface": "mailer", "Vendor\\Queue\\QueueInterface": "queue",
+		"Symfony\\Component\\EventDispatcher\\EventDispatcherInterface": "debug.event_dispatcher"}}`
 
 	aud := NewAuditor(config.Config{})
 	path := filepath.Join("..", "..", "test", "fixtures", "reachability_entry_more.php")
@@ -349,6 +354,10 @@ func TestMarkReachability_SecurityTwigAndDecorators(t *testing.T) {
 		`Vendor\State\FilterRegistry::register`: {"", ""},
 		// The disabled queue decorator never forwards push()
 		`Vendor\Queue\Queue::push`: {"", ""},
+		// The dev container's TraceableEventDispatcher is skipped: the walk goes to the real
+		// dispatcher, without the addListener() calls the wrapper makes
+		`Symfony\Component\EventDispatcher\EventDispatcher::dispatch`:    {"HIGH", `App\Controller\ContactController::contact (controller)`},
+		`Symfony\Component\EventDispatcher\EventDispatcher::addListener`: {"", ""},
 	}
 	for method, w := range want {
 		if g, ok := got[method]; !ok || g != w {

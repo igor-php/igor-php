@@ -20,7 +20,7 @@ type EntryPoint struct {
 	// runs when the environment is built.
 	Except []string
 	// PublicOnly keeps, when Methods is empty, only the public methods that do not configure the
-	// class: a template calls a Twig callable, never a private helper or setEscaper().
+	// class: a template calls a Twig callable, never a private helper or EscaperRuntime::setEscaper().
 	PublicOnly bool
 	// Via is what calls the entry point: the event, or the tag.
 	Via string
@@ -110,16 +110,18 @@ var voterMethods = []string{"vote", "supports", "voteOnAttribute", "supportsAttr
 // is built, once per worker.
 var twigRegistrationMethods = []string{"getFilters", "getFunctions", "getTests", "getTokenParsers", "getNodeVisitors", "getOperators", "getExpressionParsers"}
 
+// twigConfigurationMethods are the public methods of Twig's own runtimes that configure them when
+// the environment is built, rather than serve a template. A name is not enough: FormRenderer's
+// setTheme() is what {% form_theme %} compiles to.
+var twigConfigurationMethods = map[string][]string{
+	`Twig\Runtime\EscaperRuntime`: {"setEscaper", "setSafeClasses", "addSafeClass"},
+}
+
 // isConfigurationMethod tells whether a public method of a Twig extension or runtime configures
-// it rather than serving a template: setEscaper(), addSafeClass(), getTranslationNodeVisitor().
-// Such methods are not entry points; a finding in them keeps its level.
-func isConfigurationMethod(method string) bool {
-	for _, prefix := range []string{"set", "add"} {
-		if rest, ok := strings.CutPrefix(method, prefix); ok && rest != "" && unicode.IsUpper(rune(rest[0])) {
-			return true
-		}
-	}
-	return method == "__construct" || strings.HasSuffix(method, "NodeVisitor")
+// it rather than serving a template: the constructor, getTranslationNodeVisitor(), and Twig's own
+// configuration methods. Such methods are not entry points; a finding in them keeps its level.
+func isConfigurationMethod(class, method string) bool {
+	return method == "__construct" || strings.HasSuffix(method, "NodeVisitor") || slices.Contains(twigConfigurationMethods[class], method)
 }
 
 // taggedEntryPoints returns the security, Twig and Messenger middleware entry points of a service:
@@ -301,7 +303,7 @@ func (a *Auditor) rootNodes(entries []EntryPoint, graph map[string]map[string]bo
 		if len(methods) == 0 {
 			methods = without(a.classMethods(e.Class, methodsByClass), e.Except)
 			if e.PublicOnly {
-				methods = slices.DeleteFunc(methods, func(m string) bool { return nonPublic[e.Class][m] || isConfigurationMethod(m) })
+				methods = slices.DeleteFunc(methods, func(m string) bool { return nonPublic[e.Class][m] || isConfigurationMethod(e.Class, m) })
 			}
 		}
 		for _, method := range methods {

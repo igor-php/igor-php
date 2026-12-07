@@ -284,6 +284,11 @@ func (a *Auditor) walk(graph map[string]map[string]bool, roots []rootNode, reach
 		node := queue[0]
 		queue = queue[1:]
 		r := reached[node]
+		// A dev-only debug wrapper (TraceableEventDispatcher) only runs in the dev container: what
+		// it calls on its own (wrapping listeners with addListener()) is not a production path
+		if class, _, found := strings.Cut(node, "::"); found && isDevOnlyClass(class) && len(decorated[class]) > 0 {
+			continue
+		}
 
 		callees := make([]string, 0, len(graph[node]))
 		for callee := range graph[node] {
@@ -299,6 +304,11 @@ func (a *Auditor) walk(graph map[string]map[string]bool, roots []rootNode, reach
 			continue
 		}
 		if concrete := a.resolveInterfaceClass(class); concrete != "" && concrete != class {
+			// Through the dev-only wrappers, to the service they decorate in production
+			for seen := map[string]bool{}; isDevOnlyClass(concrete) && len(decorated[concrete]) == 1 && !seen[concrete]; {
+				seen[concrete] = true
+				concrete = decorated[concrete][0]
+			}
 			enqueue(concrete+"::"+method, r)
 		}
 		if ancestor := a.resolveDeclaringAncestor(class, method); ancestor != "" && ancestor != class {

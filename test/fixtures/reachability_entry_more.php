@@ -104,12 +104,6 @@ namespace App\Twig {
             return (string) $price;
         }
 
-        // Configuration, not a template callable
-        public function setDefaultCurrency(string $currency): void
-        {
-            $this->registry->register('currency');
-        }
-
         private function format(float $price): string
         {
             $this->registry->register('format');
@@ -155,6 +149,7 @@ namespace Vendor\Queue {
 
 namespace App\Queue {
     use Vendor\Queue\QueueInterface;
+    use Symfony\Component\EventDispatcher\EventDispatcherInterface;
 
     // Decorates the queue without forwarding: the queue behind it is never called
     class DisabledQueue implements QueueInterface
@@ -169,13 +164,64 @@ namespace App\Queue {
     }
 }
 
+namespace Symfony\Component\EventDispatcher {
+    interface EventDispatcherInterface
+    {
+        public function dispatch(object $event): object;
+
+        public function addListener(string $name, callable $listener): void;
+    }
+
+    class EventDispatcher implements EventDispatcherInterface
+    {
+        private array $listeners = [];
+        private array $sorted = [];
+
+        public function dispatch(object $event): object
+        {
+            $this->sorted[$event::class] = true;
+
+            return $event;
+        }
+
+        public function addListener(string $name, callable $listener): void
+        {
+            $this->listeners[$name][] = $listener;
+        }
+    }
+}
+
+namespace Symfony\Component\EventDispatcher\Debug {
+    use Symfony\Component\EventDispatcher\EventDispatcherInterface;
+
+    // The dev container's wrapper: it wraps the listeners with addListener() on every dispatch
+    class TraceableEventDispatcher implements EventDispatcherInterface
+    {
+        public function __construct(private EventDispatcherInterface $dispatcher)
+        {
+        }
+
+        public function dispatch(object $event): object
+        {
+            $this->dispatcher->addListener('wrapped', static fn () => null);
+
+            return $this->dispatcher->dispatch($event);
+        }
+
+        public function addListener(string $name, callable $listener): void
+        {
+            $this->dispatcher->addListener($name, $listener);
+        }
+    }
+}
+
 namespace App\Controller {
     use Vendor\Mailer\MailerInterface;
     use Vendor\Queue\QueueInterface;
 
     class ContactController
     {
-        public function __construct(private MailerInterface $mailer, private QueueInterface $queue)
+        public function __construct(private MailerInterface $mailer, private QueueInterface $queue, private EventDispatcherInterface $dispatcher)
         {
         }
 
@@ -183,6 +229,7 @@ namespace App\Controller {
         {
             $this->mailer->send('hello');
             $this->queue->push('contact');
+            $this->dispatcher->dispatch(new \stdClass());
         }
     }
 }
