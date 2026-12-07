@@ -89,6 +89,13 @@ class IgorDiscoveryPass implements CompilerPassInterface
         $decorates = $definition->hasTag('container.decorator') ? ($definition->getTag('container.decorator')[0]['inner'] ?? null) : null;
         if (is_string($decorates)) {
             $serviceMap['definitions'][$id]['decorates'] = $decorates;
+            // Its id is usually gone by now (inlined into the decorator): export its class too
+            $decoratedClass = $container->hasDefinition($decorates)
+                ? $container->getParameterBag()->resolveValue($container->getDefinition($decorates)->getClass())
+                : $this->aliasSnapshot?->getDecoratedClass($decorates);
+            if (is_string($decoratedClass) && $decoratedClass !== '') {
+                $serviceMap['definitions'][$id]['decorates_class'] = $decoratedClass;
+            }
         }
 
         $implements = self::entryInterfaces($class);

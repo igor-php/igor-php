@@ -140,6 +140,9 @@ type SymfonyService struct {
 	Tags       any    `json:"tags"`
 	// Decorates is the id of the service this decorator decorates, from its container.decorator tag
 	Decorates string `json:"decorates,omitempty"`
+	// DecoratesClass is the class of the service it decorates, recorded before Symfony inlines
+	// that service (renamed <decorator>.inner) and drops its id from the map
+	DecoratesClass string `json:"decorates_class,omitempty"`
 	// Implements are the request entry point interfaces its class implements (an authenticator,
 	// a voter, a Messenger middleware), which IgorDiscoveryPass checks: they are not tagged
 	Implements []string `json:"implements,omitempty"`

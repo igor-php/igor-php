@@ -103,6 +103,19 @@ namespace App\Twig {
 
             return (string) $price;
         }
+
+        // Configuration, not a template callable
+        public function setDefaultCurrency(string $currency): void
+        {
+            $this->registry->register('currency');
+        }
+
+        private function format(float $price): string
+        {
+            $this->registry->register('format');
+
+            return (string) $price;
+        }
     }
 }
 

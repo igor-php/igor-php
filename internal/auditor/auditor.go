@@ -233,13 +233,17 @@ func (a *Auditor) resolveDeclaringAncestor(class, method string) string {
 // walk starts from every method of application code instead. Reachability only ever promotes: a
 // finding the walk does not reach keeps its level, as the walk misses dynamic calls.
 func (a *Auditor) MarkReachability(results []symbol.AuditStatus) {
+	// Read before locking: classDeclaration parses class files under the lock
+	entries := a.requestEntryPoints()
+	nonPublic := a.nonPublicMethods(entries)
+
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	graph := a.callGraph
 
 	var roots []rootNode
-	if entries := a.requestEntryPoints(); len(entries) > 0 {
-		roots = a.rootNodes(entries, graph)
+	if len(entries) > 0 {
+		roots = a.rootNodes(entries, graph, nonPublic)
 	} else {
 		roots = applicationRoots(graph, a.projectClasses)
 	}
@@ -971,6 +975,8 @@ type classDecl struct {
 	abstract bool
 	// supertypes are the interfaces it implements, and the interfaces an interface extends.
 	supertypes []string
+	// nonPublic are its private and protected methods, which a template cannot call.
+	nonPublic map[string]bool
 	// insteadof gives the trait a method is taken from when traits conflict (B::current insteadof A).
 	insteadof map[string]string
 	// aliases are the methods renamed from a trait (A::current as oldCurrent).
@@ -983,7 +989,7 @@ type traitMethod struct {
 }
 
 func (a *Auditor) parseClassDecl(className, filePath string) (classDecl, error) {
-	decl := classDecl{methods: map[string]string{}, props: map[string]string{}}
+	decl := classDecl{methods: map[string]string{}, props: map[string]string{}, nonPublic: map[string]bool{}}
 	content, err := a.getFileContent(filePath)
 	if err != nil {
 		return decl, err
@@ -1072,6 +1078,11 @@ func readClassMembers(n *sitter.Node, content []byte, lines []string, namespace,
 				continue
 			}
 			decl.methods[mName] = retType
+			for j := uint(0); j < member.ChildCount(); j++ {
+				if c := member.Child(j); c.Kind() == "visibility_modifier" && text(c) != "public" {
+					decl.nonPublic[mName] = true
+				}
+			}
 			if !strings.EqualFold(mName, "__construct") {
 				continue
 			}

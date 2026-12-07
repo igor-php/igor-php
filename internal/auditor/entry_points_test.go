@@ -165,6 +165,7 @@ func TestRequestEntryPoints(t *testing.T) {
 			"implements": ["Symfony\\Component\\Security\\Core\\Authorization\\Voter\\VoterInterface"]},
 		"twig_runtime": {"class": "App\\Twig\\PriceRuntime", "tags": [{"name": "twig.runtime"}]},
 		"twig_extension": {"class": "App\\Twig\\PriceExtension", "tags": [{"name": "twig.extension"}]},
+		"dump_extension": {"class": "Symfony\\Bridge\\Twig\\Extension\\DumpExtension", "tags": [{"name": "twig.extension"}]},
 		"middleware": {"class": "App\\Messenger\\AuditMiddleware", "tags": [],
 			"implements": ["Symfony\\Component\\Messenger\\Middleware\\MiddlewareInterface"]}
 	}}`
@@ -178,7 +179,7 @@ func TestRequestEntryPoints(t *testing.T) {
 		{Class: `App\Handler`, Methods: []string{"__invoke"}, Via: "messenger.message_handler", Context: ContextMessenger},
 		{Class: `App\Listener`, Methods: []string{"onRequest"}, Via: "kernel.request", Context: ContextRequest},
 		{Class: `App\Listener`, Methods: []string{"__invoke", "onKernelResponse"}, Via: "kernel.response", Context: ContextRequest},
-		{Class: `App\Messenger\AuditMiddleware`, Methods: []string{"handle"}, Via: "messenger.middleware", Context: ContextMessenger},
+		{Class: `App\Messenger\AuditMiddleware`, Methods: []string{"handle"}, Via: "messenger.middleware", Context: ContextRequest},
 		{Class: `App\NamedHandler`, Methods: []string{"handle"}, Via: "messenger.message_handler", Context: ContextMessenger},
 		{Class: `App\OldListener`, Via: "kernel.event_listener"},
 		{Class: `App\OldSubscriber`, Via: "kernel.event_subscriber"},
@@ -186,8 +187,8 @@ func TestRequestEntryPoints(t *testing.T) {
 		{Class: `App\Security\PostVoter`, Methods: voterMethods, Via: "security.voter", Context: ContextRequest},
 		{Class: `App\Security\UntaggedVoter`, Methods: voterMethods, Via: "security.voter", Context: ContextRequest},
 		{Class: `App\Subscriber`, Methods: []string{"onException", "logException"}, Via: "kernel.exception", Context: ContextRequest},
-		{Class: `App\Twig\PriceExtension`, Except: twigRegistrationMethods, Via: "twig.extension", Context: ContextRequest},
-		{Class: `App\Twig\PriceRuntime`, Via: "twig.runtime", Context: ContextRequest},
+		{Class: `App\Twig\PriceExtension`, Except: twigRegistrationMethods, PublicOnly: true, Via: "twig.extension", Context: ContextRequest},
+		{Class: `App\Twig\PriceRuntime`, Except: twigRegistrationMethods, PublicOnly: true, Via: "twig.runtime", Context: ContextRequest},
 		{Class: `App\WorkerListener`, Methods: []string{"onWorkerRunning"}, Via: `Symfony\Component\Messenger\Event\WorkerRunningEvent`, Context: ContextMessenger},
 	}
 	if got := aud.requestEntryPoints(); !reflect.DeepEqual(got, want) {
@@ -317,16 +318,18 @@ func TestMarkReachability_SecurityTwigAndDecorators(t *testing.T) {
 		"voter": {"class": "App\\Security\\PostVoter", "shared": true, "tags": [{"name": "security.voter"}],
 			"implements": ["Symfony\\Component\\Security\\Core\\Authorization\\Voter\\VoterInterface"]},
 		"twig_ext": {"class": "App\\Twig\\PriceExtension", "shared": true, "tags": [{"name": "twig.extension"}]},
-		"mailer.inner": {"class": "Vendor\\Mailer\\Mailer", "shared": true, "tags": []},
-		"mailer": {"class": "App\\Mailer\\LoggingMailer", "shared": true, "decorates": "mailer.inner",
+		"mailer": {"class": "App\\Mailer\\LoggingMailer", "shared": true, "decorates": "mailer.inner", "decorates_class": "Vendor\\Mailer\\Mailer",
 			"tags": [{"name": "container.decorator", "parameters": {"id": "mailer.inner"}}]},
 		"App\\Controller\\ContactController": {"class": "App\\Controller\\ContactController", "shared": true, "tags": [
 			{"name": "controller.service_arguments"}]}
 	}, "aliases": {"Vendor\\Mailer\\MailerInterface": "mailer"}}`
 
 	aud := NewAuditor(config.Config{})
-	aud.UseFramework(loadEntryPointContainer(t, raw))
 	path := filepath.Join("..", "..", "test", "fixtures", "reachability_entry_more.php")
+	bridge := loadEntryPointContainer(t, raw)
+	// The visibility of the extension's methods is read from its file
+	bridge.ClassToFile[`App\Twig\PriceExtension`] = path
+	aud.UseFramework(bridge)
 	findings, err := aud.Audit(path, nil)
 	if err != nil {
 		t.Fatal(err)

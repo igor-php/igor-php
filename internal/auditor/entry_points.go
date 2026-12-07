@@ -19,6 +19,9 @@ type EntryPoint struct {
 	// Except are the methods left out when Methods is empty: a Twig extension's getFilters() only
 	// runs when the environment is built.
 	Except []string
+	// PublicOnly keeps, when Methods is empty, only the public methods that do not configure the
+	// class: a template calls a Twig callable, never a private helper or setEscaper().
+	PublicOnly bool
 	// Via is what calls the entry point: the event, or the tag.
 	Via string
 	// Context is where the entry point runs: ContextRequest or ContextMessenger, or empty when its
@@ -107,6 +110,18 @@ var voterMethods = []string{"vote", "supports", "voteOnAttribute", "supportsAttr
 // is built, once per worker.
 var twigRegistrationMethods = []string{"getFilters", "getFunctions", "getTests", "getTokenParsers", "getNodeVisitors", "getOperators", "getExpressionParsers"}
 
+// isConfigurationMethod tells whether a public method of a Twig extension or runtime configures
+// it rather than serving a template: setEscaper(), addSafeClass(), getTranslationNodeVisitor().
+// Such methods are not entry points; a finding in them keeps its level.
+func isConfigurationMethod(method string) bool {
+	for _, prefix := range []string{"set", "add"} {
+		if rest, ok := strings.CutPrefix(method, prefix); ok && rest != "" && unicode.IsUpper(rune(rest[0])) {
+			return true
+		}
+	}
+	return method == "__construct" || strings.HasSuffix(method, "NodeVisitor")
+}
+
 // taggedEntryPoints returns the security, Twig and Messenger middleware entry points of a service:
 // authenticators and voters run during the firewall, Twig runtimes and extension callables while
 // a template renders, middlewares on each message.
@@ -119,13 +134,15 @@ func taggedEntryPoints(class string, def symbol.SymfonyService) []EntryPoint {
 		entries = append(entries, EntryPoint{Class: class, Methods: voterMethods, Via: "security.voter", Context: ContextRequest})
 	}
 	if def.HasTag("twig.runtime") {
-		entries = append(entries, EntryPoint{Class: class, Via: "twig.runtime", Context: ContextRequest})
+		entries = append(entries, EntryPoint{Class: class, Except: twigRegistrationMethods, PublicOnly: true, Via: "twig.runtime", Context: ContextRequest})
 	}
 	if def.HasTag("twig.extension") {
-		entries = append(entries, EntryPoint{Class: class, Except: twigRegistrationMethods, Via: "twig.extension", Context: ContextRequest})
+		entries = append(entries, EntryPoint{Class: class, Except: twigRegistrationMethods, PublicOnly: true, Via: "twig.extension", Context: ContextRequest})
 	}
+	// A middleware runs on every dispatch: during the request that dispatches the message, and in
+	// the worker that consumes it
 	if def.ImplementsInterface(middlewareInterface) {
-		entries = append(entries, EntryPoint{Class: class, Methods: []string{"handle"}, Via: "messenger.middleware", Context: ContextMessenger})
+		entries = append(entries, EntryPoint{Class: class, Methods: []string{"handle"}, Via: "messenger.middleware", Context: ContextRequest})
 	}
 	return entries
 }
@@ -213,11 +230,18 @@ func isEntryEvent(event string) bool {
 // may well serve production requests.
 var devOnlyVendors = []string{`Symfony\`, `Doctrine\`, `Twig\`, `ApiPlatform\`}
 
+// devOnlyClasses are framework classes only the dev tools use: dump() in templates, and the SQL
+// formatting of the Doctrine profiler panel.
+var devOnlyClasses = []string{
+	`Symfony\Bridge\Twig\Extension\DumpExtension`,
+	`Doctrine\Bundle\DoctrineBundle\Twig\DoctrineExtension`,
+}
+
 // isDevOnlyClass tells whether a framework class only runs in the dev container: the profiler and
 // its controllers, the Traceable* debug wrappers, the debug and web profiler bundles, and the asset
 // dev server. Their request listeners must not promote what they call.
 func isDevOnlyClass(class string) bool {
-	if strings.HasPrefix(class, `Symfony\Bundle\WebProfilerBundle\`) || strings.HasPrefix(class, `Symfony\Bundle\DebugBundle\`) {
+	if strings.HasPrefix(class, `Symfony\Bundle\WebProfilerBundle\`) || strings.HasPrefix(class, `Symfony\Bundle\DebugBundle\`) || slices.Contains(devOnlyClasses, class) {
 		return true
 	}
 	vendor := false
@@ -258,7 +282,7 @@ func entryPointLabel(class, method, via string) string {
 // rootNodes expands the entry points into call graph nodes, each with the label of its entry point.
 // An entry point on any method of its class starts from every method of the class the analysis
 // saw: those it declares and those that call something.
-func (a *Auditor) rootNodes(entries []EntryPoint, graph map[string]map[string]bool) []rootNode {
+func (a *Auditor) rootNodes(entries []EntryPoint, graph map[string]map[string]bool, nonPublic map[string]map[string]bool) []rootNode {
 	methodsByClass := make(map[string][]string)
 	for caller := range graph {
 		if class, method, found := strings.Cut(caller, "::"); found {
@@ -276,6 +300,9 @@ func (a *Auditor) rootNodes(entries []EntryPoint, graph map[string]map[string]bo
 		methods := e.Methods
 		if len(methods) == 0 {
 			methods = without(a.classMethods(e.Class, methodsByClass), e.Except)
+			if e.PublicOnly {
+				methods = slices.DeleteFunc(methods, func(m string) bool { return nonPublic[e.Class][m] || isConfigurationMethod(m) })
+			}
 		}
 		for _, method := range methods {
 			roots = append(roots, rootNode{node: e.Class + "::" + method, from: entryPointLabel(e.Class, method, e.Via), context: e.Context})
@@ -317,6 +344,37 @@ func without(methods, except []string) []string {
 	return kept
 }
 
+// nonPublicMethods returns the private and protected methods of the classes whose public methods
+// are entry points, and of their parents, by class. It parses their files: call it unlocked.
+func (a *Auditor) nonPublicMethods(entries []EntryPoint) map[string]map[string]bool {
+	nonPublic := make(map[string]map[string]bool)
+	for _, e := range entries {
+		if !e.PublicOnly || nonPublic[e.Class] != nil {
+			continue
+		}
+		methods := make(map[string]bool)
+		visited := make(map[string]bool)
+		// The nearest declaration wins: a child overriding a protected method as public calls it public
+		declared := make(map[string]bool)
+		for c := e.Class; c != "" && !visited[c]; {
+			visited[c] = true
+			decl, ok := a.classDeclaration(c)
+			if !ok {
+				break
+			}
+			for m := range decl.methods {
+				if !declared[m] {
+					declared[m] = true
+					methods[m] = decl.nonPublic[m]
+				}
+			}
+			c = normalizeClassName(decl.parent)
+		}
+		nonPublic[e.Class] = methods
+	}
+	return nonPublic
+}
+
 // decoratedClasses maps the class of each decorator to the classes of the services it decorates:
 // its $this->inner->handle() is typed with the interface, which resolves to the decorator itself.
 func (a *Auditor) decoratedClasses() map[string][]string {
@@ -329,11 +387,14 @@ func (a *Auditor) decoratedClasses() map[string][]string {
 		if def.Decorates == "" || def.Class == "" {
 			continue
 		}
-		inner, ok := defs[def.Decorates]
-		if !ok || inner.Class == "" {
+		innerClass := def.DecoratesClass
+		if inner, ok := defs[def.Decorates]; ok && inner.Class != "" {
+			innerClass = inner.Class
+		}
+		if innerClass == "" {
 			continue
 		}
-		class, innerClass := normalizeClassName(def.Class), normalizeClassName(inner.Class)
+		class, innerClass := normalizeClassName(def.Class), normalizeClassName(innerClass)
 		if class != innerClass && !slices.Contains(decorated[class], innerClass) {
 			decorated[class] = append(decorated[class], innerClass)
 		}
