@@ -322,13 +322,17 @@ func TestMarkReachability_SecurityTwigAndDecorators(t *testing.T) {
 			"tags": [{"name": "container.decorator", "parameters": {"id": "mailer.inner"}}]},
 		"queue": {"class": "App\\Queue\\DisabledQueue", "shared": true, "decorates": "queue.inner", "decorates_class": "Vendor\\Queue\\Queue",
 			"tags": [{"name": "container.decorator", "parameters": {"id": "queue.inner"}}]},
+		"cache": {"class": "App\\Cache\\TracedCache", "shared": true, "decorates": "cache.inner", "decorates_class": "Vendor\\Cache\\Cache",
+			"tags": [{"name": "container.decorator", "parameters": {"id": "cache.inner"}}]},
+		"logger": {"class": "App\\Log\\BufferedLogger", "shared": true, "decorates": "logger.inner", "decorates_class": "Vendor\\Log\\Logger",
+			"tags": [{"name": "container.decorator", "parameters": {"id": "logger.inner"}}]},
 		"event_dispatcher": {"class": "Symfony\\Component\\EventDispatcher\\EventDispatcher", "shared": true, "tags": []},
 		"debug.event_dispatcher": {"class": "Symfony\\Component\\EventDispatcher\\Debug\\TraceableEventDispatcher", "shared": true,
 			"decorates": "debug.event_dispatcher.inner", "decorates_class": "Symfony\\Component\\EventDispatcher\\EventDispatcher",
 			"tags": [{"name": "container.decorator", "parameters": {"id": "event_dispatcher"}}]},
 		"App\\Controller\\ContactController": {"class": "App\\Controller\\ContactController", "shared": true, "tags": [
 			{"name": "controller.service_arguments"}]}
-	}, "aliases": {"Vendor\\Mailer\\MailerInterface": "mailer", "Vendor\\Queue\\QueueInterface": "queue",
+	}, "aliases": {"Vendor\\Mailer\\MailerInterface": "mailer", "Vendor\\Queue\\QueueInterface": "queue", "Vendor\\Cache\\CacheInterface": "cache", "Vendor\\Log\\LoggerInterface": "logger",
 		"Symfony\\Component\\EventDispatcher\\EventDispatcherInterface": "debug.event_dispatcher"}}`
 
 	aud := NewAuditor(config.Config{})
@@ -352,6 +356,9 @@ func TestMarkReachability_SecurityTwigAndDecorators(t *testing.T) {
 		`Vendor\State\Counter::hit`:             {"HIGH", `App\Security\PostVoter::voteOnAttribute (security.voter)`},
 		`Vendor\Mailer\Mailer::send`:            {"HIGH", `App\Controller\ContactController::contact (controller)`},
 		`Vendor\State\FilterRegistry::register`: {"", ""},
+		// Forwarded through an inherited method, and through a helper
+		`Vendor\Cache\Cache::get`: {"HIGH", `App\Controller\ContactController::contact (controller)`},
+		`Vendor\Log\Logger::log`:  {"HIGH", `App\Controller\ContactController::contact (controller)`},
 		// The disabled queue decorator never forwards push()
 		`Vendor\Queue\Queue::push`: {"", ""},
 		// The dev container's TraceableEventDispatcher is skipped: the walk goes to the real

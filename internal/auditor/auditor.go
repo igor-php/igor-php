@@ -314,7 +314,7 @@ func (a *Auditor) walk(graph map[string]map[string]bool, roots []rootNode, reach
 		if ancestor := a.resolveDeclaringAncestor(class, method); ancestor != "" && ancestor != class {
 			enqueue(ancestor+"::"+method, r)
 		}
-		if forwardsCall(graph[node], class, method) {
+		if len(decorated[class]) > 0 && a.forwardsCall(graph, class, method) {
 			for _, inner := range decorated[class] {
 				enqueue(inner+"::"+method, r)
 			}
@@ -323,12 +323,41 @@ func (a *Auditor) walk(graph map[string]map[string]bool, roots []rootNode, reach
 }
 
 // forwardsCall tells whether a decorator's method calls the same method on another type: its
-// $this->inner->send(), typed with the interface. A decorator that returns without forwarding
-// does not reach the service it decorates.
-func forwardsCall(callees map[string]bool, class, method string) bool {
-	for callee := range callees {
-		if c, m, found := strings.Cut(callee, "::"); found && m == method && c != class {
-			return true
+// $this->inner->send(), typed with the interface. The call may be in the method the decorator
+// inherits, or in a helper of its own ($this->doSend()). A decorator that returns without
+// forwarding does not reach the service it decorates.
+func (a *Auditor) forwardsCall(graph map[string]map[string]bool, class, method string) bool {
+	// The decorator and its ancestors: a call on one of them stays on the decorator itself
+	own := make(map[string]bool)
+	for c := class; c != "" && !own[c]; c = a.classParents[c] {
+		own[c] = true
+	}
+	visited := make(map[string]bool)
+	var queue []string
+	visit := func(c, m string) {
+		for _, node := range []string{c + "::" + m, a.resolveDeclaringAncestor(c, m) + "::" + m} {
+			if !visited[node] && !strings.HasPrefix(node, "::") {
+				visited[node] = true
+				queue = append(queue, node)
+			}
+		}
+	}
+	visit(class, method)
+	for len(queue) > 0 {
+		node := queue[0]
+		queue = queue[1:]
+		for callee := range graph[node] {
+			c, m, found := strings.Cut(callee, "::")
+			switch {
+			case !found:
+			case !own[c]:
+				if m == method {
+					return true
+				}
+			default:
+				// $this->helper(), resolved on the decorator
+				visit(class, m)
+			}
 		}
 	}
 	return false

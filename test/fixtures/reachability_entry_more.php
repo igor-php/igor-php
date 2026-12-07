@@ -197,7 +197,7 @@ namespace Symfony\Component\EventDispatcher\Debug {
     // The dev container's wrapper: it wraps the listeners with addListener() on every dispatch
     class TraceableEventDispatcher implements EventDispatcherInterface
     {
-        public function __construct(private EventDispatcherInterface $dispatcher)
+        public function __construct(private EventDispatcherInterface $dispatcher, private CacheInterface $cache, private LoggerInterface $logger)
         {
         }
 
@@ -215,13 +215,92 @@ namespace Symfony\Component\EventDispatcher\Debug {
     }
 }
 
+namespace Vendor\Cache {
+    interface CacheInterface
+    {
+        public function get(string $key): mixed;
+    }
+
+    class Cache implements CacheInterface
+    {
+        private array $items = [];
+
+        public function get(string $key): mixed
+        {
+            return $this->items[$key] ??= $key;
+        }
+    }
+}
+
+namespace App\Cache {
+    use Vendor\Cache\CacheInterface;
+
+    abstract class AbstractCacheDecorator implements CacheInterface
+    {
+        public function __construct(protected CacheInterface $inner)
+        {
+        }
+
+        public function get(string $key): mixed
+        {
+            return $this->inner->get($key);
+        }
+    }
+
+    // Decorates the cache and forwards get() through the method it inherits
+    class TracedCache extends AbstractCacheDecorator
+    {
+    }
+}
+
+namespace Vendor\Log {
+    interface LoggerInterface
+    {
+        public function log(string $message): void;
+    }
+
+    class Logger implements LoggerInterface
+    {
+        private array $records = [];
+
+        public function log(string $message): void
+        {
+            $this->records[] = $message;
+        }
+    }
+}
+
+namespace App\Log {
+    use Vendor\Log\LoggerInterface;
+
+    // Decorates the logger and forwards log() through a private helper
+    class BufferedLogger implements LoggerInterface
+    {
+        public function __construct(private LoggerInterface $inner)
+        {
+        }
+
+        public function log(string $message): void
+        {
+            $this->flush($message);
+        }
+
+        private function flush(string $message): void
+        {
+            $this->inner->log($message);
+        }
+    }
+}
+
 namespace App\Controller {
     use Vendor\Mailer\MailerInterface;
     use Vendor\Queue\QueueInterface;
+    use Vendor\Cache\CacheInterface;
+    use Vendor\Log\LoggerInterface;
 
     class ContactController
     {
-        public function __construct(private MailerInterface $mailer, private QueueInterface $queue, private EventDispatcherInterface $dispatcher)
+        public function __construct(private MailerInterface $mailer, private QueueInterface $queue, private EventDispatcherInterface $dispatcher, private CacheInterface $cache, private LoggerInterface $logger)
         {
         }
 
@@ -230,6 +309,8 @@ namespace App\Controller {
             $this->mailer->send('hello');
             $this->queue->push('contact');
             $this->dispatcher->dispatch(new \stdClass());
+            $this->cache->get('contact');
+            $this->logger->log('contact');
         }
     }
 }
