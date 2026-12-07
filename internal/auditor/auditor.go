@@ -304,10 +304,24 @@ func (a *Auditor) walk(graph map[string]map[string]bool, roots []rootNode, reach
 		if ancestor := a.resolveDeclaringAncestor(class, method); ancestor != "" && ancestor != class {
 			enqueue(ancestor+"::"+method, r)
 		}
-		for _, inner := range decorated[class] {
-			enqueue(inner+"::"+method, r)
+		if forwardsCall(graph[node], class, method) {
+			for _, inner := range decorated[class] {
+				enqueue(inner+"::"+method, r)
+			}
 		}
 	}
+}
+
+// forwardsCall tells whether a decorator's method calls the same method on another type: its
+// $this->inner->send(), typed with the interface. A decorator that returns without forwarding
+// does not reach the service it decorates.
+func forwardsCall(callees map[string]bool, class, method string) bool {
+	for callee := range callees {
+		if c, m, found := strings.Cut(callee, "::"); found && m == method && c != class {
+			return true
+		}
+	}
+	return false
 }
 
 func (a *Auditor) SetFileOverride(path string, content []byte) {

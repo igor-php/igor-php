@@ -320,9 +320,11 @@ func TestMarkReachability_SecurityTwigAndDecorators(t *testing.T) {
 		"twig_ext": {"class": "App\\Twig\\PriceExtension", "shared": true, "tags": [{"name": "twig.extension"}]},
 		"mailer": {"class": "App\\Mailer\\LoggingMailer", "shared": true, "decorates": "mailer.inner", "decorates_class": "Vendor\\Mailer\\Mailer",
 			"tags": [{"name": "container.decorator", "parameters": {"id": "mailer.inner"}}]},
+		"queue": {"class": "App\\Queue\\DisabledQueue", "shared": true, "decorates": "queue.inner", "decorates_class": "Vendor\\Queue\\Queue",
+			"tags": [{"name": "container.decorator", "parameters": {"id": "queue.inner"}}]},
 		"App\\Controller\\ContactController": {"class": "App\\Controller\\ContactController", "shared": true, "tags": [
 			{"name": "controller.service_arguments"}]}
-	}, "aliases": {"Vendor\\Mailer\\MailerInterface": "mailer"}}`
+	}, "aliases": {"Vendor\\Mailer\\MailerInterface": "mailer", "Vendor\\Queue\\QueueInterface": "queue"}}`
 
 	aud := NewAuditor(config.Config{})
 	path := filepath.Join("..", "..", "test", "fixtures", "reachability_entry_more.php")
@@ -345,6 +347,8 @@ func TestMarkReachability_SecurityTwigAndDecorators(t *testing.T) {
 		`Vendor\State\Counter::hit`:             {"HIGH", `App\Security\PostVoter::voteOnAttribute (security.voter)`},
 		`Vendor\Mailer\Mailer::send`:            {"HIGH", `App\Controller\ContactController::contact (controller)`},
 		`Vendor\State\FilterRegistry::register`: {"", ""},
+		// The disabled queue decorator never forwards push()
+		`Vendor\Queue\Queue::push`: {"", ""},
 	}
 	for method, w := range want {
 		if g, ok := got[method]; !ok || g != w {

@@ -136,18 +136,53 @@ namespace App\Mailer {
     }
 }
 
+namespace Vendor\Queue {
+    interface QueueInterface
+    {
+        public function push(string $job): void;
+    }
+
+    class Queue implements QueueInterface
+    {
+        private array $jobs = [];
+
+        public function push(string $job): void
+        {
+            $this->jobs[] = $job;
+        }
+    }
+}
+
+namespace App\Queue {
+    use Vendor\Queue\QueueInterface;
+
+    // Decorates the queue without forwarding: the queue behind it is never called
+    class DisabledQueue implements QueueInterface
+    {
+        public function __construct(private QueueInterface $inner)
+        {
+        }
+
+        public function push(string $job): void
+        {
+        }
+    }
+}
+
 namespace App\Controller {
     use Vendor\Mailer\MailerInterface;
+    use Vendor\Queue\QueueInterface;
 
     class ContactController
     {
-        public function __construct(private MailerInterface $mailer)
+        public function __construct(private MailerInterface $mailer, private QueueInterface $queue)
         {
         }
 
         public function contact(): void
         {
             $this->mailer->send('hello');
+            $this->queue->push('contact');
         }
     }
 }
