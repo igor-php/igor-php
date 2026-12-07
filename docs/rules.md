@@ -58,13 +58,14 @@ $this->dispatcher->addListener('response', function () use ($optin) {});
 
 **Impact:** 🔴 Critical
 
-Direct assignment or mutation of class properties or static variables at runtime, including writes to another class's static properties (`OtherClass::$prop`, `parent::$prop`) and writes through a destructuring (`[...] =`, `list()`, keyed and nested forms) or a `foreach` key or value target.
+Direct assignment or mutation of class properties or static variables at runtime, including writes to another class's static properties (`OtherClass::$prop`, `parent::$prop`) and writes through a destructuring (`[...] =`, `list()`, keyed and nested forms) or a `foreach` key or value target. Writes to the global scope count too (`$GLOBALS['x']`, or a variable declared `global $x;`): the worker script keeps its global variables between requests.
 
 ```php
 $this->count++;
 self::$cache[] = $val;
 Registry::$items[] = $val;
 [$this->id, $this->name] = $row;
+$GLOBALS['tenant'] = $tenant;
 ```
 
 ### Stale Request Dependency (`StaleDependency`)
@@ -128,11 +129,12 @@ public function postFlush() { $this->pending = []; }
 
 **Impact:** 🟡 Warning
 
-Functions modifying global PHP configuration or runtime behavior that persist across requests.
+Functions modifying global PHP configuration or runtime behavior that persist across requests, including the default ICU locale (`Locale::setDefault()`, `locale_set_default()`).
 
 ```php
 date_default_timezone_set('UTC');
 ini_set('memory_limit', '256M');
+\Locale::setDefault('fr_FR');
 ```
 
 ### Local Static Variable (`LocalStaticVariable`)

@@ -2500,3 +2500,58 @@ func TestPHPVisitor_EndOfRequestState(t *testing.T) {
 		t.Errorf("the warning on line 23 ($this->sha = []) must name the listener")
 	}
 }
+
+func TestPHPVisitor_GlobalStateWrites(t *testing.T) {
+	content, err := os.ReadFile(filepath.Join("..", "..", "test", "fixtures", "global_state.php"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := sitter.NewParser()
+	_ = p.SetLanguage(sitter.NewLanguage(php.LanguagePHP()))
+	tree := p.Parse(content, nil)
+	defer tree.Close()
+
+	v := NewVisitor(content, nil)
+	v.Walk(tree.RootNode())
+
+	got := map[int]string{}
+	for _, f := range v.Findings() {
+		got[f.Line] = f.Rule + ": " + f.Message
+	}
+	want := map[int]string{
+		11:  "StateMutation: Mutation of global variable '$GLOBALS['tenant']' in TenantContext::viaGlobalsArray()",
+		12:  "StateMutation: Mutation of global variable '$GLOBALS['config']' in TenantContext::viaGlobalsArray()",
+		18:  "StateMutation: Mutation of global variable '$currentTenant' in TenantContext::viaGlobalKeyword()",
+		19:  "StateMutation: Mutation of global variable '$requestCount' in TenantContext::viaGlobalKeyword()",
+		35:  "StateMutation: Mutation of global variable '$inner' in TenantContext::closureScope()",
+		43:  "ProcessStateMutation: Method 'Locale::setDefault' modifies the global PHP process state.",
+		44:  "ProcessStateMutation: Method 'Locale::setDefault' modifies the global PHP process state.",
+		45:  "ProcessStateMutation: Function 'locale_set_default' modifies the global PHP process state.",
+		68:  "StateMutation: Mutation of global variable '$lastTenant' in TenantCache::clear()",
+		76:  "StateMutation: Mutation of global variable '$GLOBALS['tenant']' in ReadonlyTenantContext::__construct()",
+		85:  "StateMutation: Mutation of global variable '$currentTenant' in ScopeEdgeCases::destructuring()",
+		92:  "StateMutation: Mutation of global variable '$outerTenant' in ScopeEdgeCases::nestedFunction()",
+		115: "StateMutation: Mutation of global variable '$maybeDetached' in ScopeEdgeCases::conditionalUnsetKeepsTheBinding()",
+		122: "StateMutation: Mutation of global variable '$helperTenant' in app_helper()",
+		128: "StateMutation: Mutation of global variable '$helperTenant' in app_helper()",
+		137: "StateMutation: Mutation of global variable '$byReference' in CallableEdgeCases::referenceCapture()",
+		153: "StateMutation: Mutation of global variable '$GLOBALS['tenant']' in ReferenceEdgeCases::entryReference()",
+		154: "StateMutation: Mutation of global variable '$bound' in ReferenceEdgeCases::entryReference()",
+		172: "StateMutation: Mutation of global variable '$maybeRebound' in ReferenceEdgeCases::conditionalRebinding()",
+		178: "StateMutation: Mutation of global variable '$alias' in ReferenceEdgeCases::aliasOfAGlobal()",
+		188: "StateMutation: Mutation of global variable '$GLOBALS['tenant']' in a closure",
+		193: "StateMutation: Mutation of global variable '$handled' in a closure",
+		195: "StateMutation: Mutation of global variable '$GLOBALS['tenant']' in a closure",
+		199: "StateMutation: Mutation of global variable '$GLOBALS['tenant']' in a closure",
+	}
+	for line, msg := range want {
+		if got[line] != msg {
+			t.Errorf("line %d: want %q, got %q", line, msg, got[line])
+		}
+	}
+	for line, msg := range got {
+		if _, ok := want[line]; !ok {
+			t.Errorf("unexpected finding on line %d: %s", line, msg)
+		}
+	}
+}

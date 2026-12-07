@@ -66,6 +66,7 @@ type PHPVisitor struct {
 	dependencies        []string
 	nonSharedServices   NonSharedServiceMap
 	localSharedVars     map[string]bool
+	globalVars          map[string]bool // variables bound to the global scope by `global $x;` in the current function
 	// localWrapperVars are locals holding a new object built around shared state (clone, new,
 	// collect()): the local itself is fresh, the objects reached through it may not be.
 	localWrapperVars map[string]bool
@@ -127,6 +128,7 @@ func (v *PHPVisitor) walk(n *sitter.Node) {
 	oldClass, oldMethod, oldIsRes, oldIsReadonly, oldReadonlyProps, oldDeclaredProps, oldIsWorkerSafeClass, oldIsWorkerSafeMethod, oldFinallyCleaned := v.curClass, v.curMethod, v.isReset, v.isReadonlyClass, v.readonlyProps, v.declaredProps, v.isWorkerSafeClass, v.isWorkerSafeMethod, v.finallyCleaned
 	oldSaveRestore, oldEndOfRequest, oldCleared := v.saveRestore, v.inEndOfRequestListener, v.endOfRequestCleared
 	v.leaveListenerForCallback(nodeType)
+	leaveGlobalScope := v.enterGlobalScope(n)
 
 	switch nodeType {
 	case "namespace_definition":
@@ -161,6 +163,8 @@ func (v *PHPVisitor) walk(n *sitter.Node) {
 		if !inReturnedClosure(n) {
 			v.addFinding(n, symbol.RuleLocalStaticVariable, "Usage of local static variable is dangerous in Worker mode.", "Static variables persist across requests.", "ERROR")
 		}
+	default:
+		v.handleGlobalStateNode(n, nodeType)
 	}
 
 	for i := uint(0); i < n.ChildCount(); i++ {
@@ -179,6 +183,99 @@ func (v *PHPVisitor) walk(n *sitter.Node) {
 		v.saveRestore = oldSaveRestore
 	}
 	v.inEndOfRequestListener = oldEndOfRequest
+	leaveGlobalScope()
+}
+
+// enterGlobalScope gives each function its own set of `global` variables: `global $x;` binds $x in
+// that function only, and an arrow function captures the enclosing variables by value. A closure
+// keeps the ones it captures by reference (use (&$x)). The returned function restores the
+// enclosing set.
+func (v *PHPVisitor) enterGlobalScope(n *sitter.Node) func() {
+	switch n.Kind() {
+	case "anonymous_function", "arrow_function", "function_definition", "method_declaration":
+	default:
+		return func() {}
+	}
+	enclosing := v.globalVars
+	v.globalVars = v.globalsCapturedByReference(n, enclosing)
+	return func() { v.globalVars = enclosing }
+}
+
+// globalsCapturedByReference lists the enclosing global variables in the use (&$x) of a closure.
+func (v *PHPVisitor) globalsCapturedByReference(fn *sitter.Node, enclosing map[string]bool) map[string]bool {
+	captured := make(map[string]bool)
+	for i := uint(0); i < fn.NamedChildCount(); i++ {
+		clause := fn.NamedChild(i)
+		if clause.Kind() != "anonymous_function_use_clause" {
+			continue
+		}
+		for j := uint(0); j < clause.NamedChildCount(); j++ {
+			c := clause.NamedChild(j)
+			if c.Kind() != "by_ref" {
+				continue
+			}
+			if name := lastNamedChild(c); name != nil && enclosing[v.getContent(name)] {
+				captured[v.getContent(name)] = true
+			}
+		}
+	}
+	return captured
+}
+
+// handleGlobalStateNode handles the nodes that touch the process-wide scope: `global` declarations
+// and static calls such as Locale::setDefault().
+func (v *PHPVisitor) handleGlobalStateNode(n *sitter.Node, nodeType string) {
+	switch nodeType {
+	case "global_declaration":
+		v.recordGlobalDeclaration(n)
+	case "scoped_call_expression":
+		v.handleStaticCall(n)
+	case "reference_assignment_expression":
+		v.handleGlobalReference(n)
+	}
+}
+
+// handleGlobalReference handles =& on the global scope. $GLOBALS['x'] = &$y writes the global entry.
+// $x = &$y writes nothing: it makes $x another name of $y, so $x is bound to the global scope
+// when $y is, and no longer is otherwise.
+func (v *PHPVisitor) handleGlobalReference(n *sitter.Node) {
+	left := n.ChildByFieldName("left")
+	base := globalWriteBase(left)
+	if base == nil {
+		return
+	}
+	if left.Kind() != "variable_name" {
+		if v.isGlobalVariable(base) {
+			v.handleGlobalVariableWrite(base)
+		}
+		return
+	}
+	name := v.getContent(left)
+	if source := globalWriteBase(n.ChildByFieldName("right")); source != nil && v.isGlobalVariable(source) {
+		if v.globalVars == nil {
+			v.globalVars = make(map[string]bool)
+		}
+		v.globalVars[name] = true
+		return
+	}
+	if statement := n.Parent(); statement != nil && runsOnEveryPath(statement) {
+		delete(v.globalVars, name)
+	}
+}
+
+// runsAtBoot reports code outside any function, or in a closure called right there: it runs once,
+// when the file is loaded. A file-level closure given to a router or to
+// frankenphp_handle_request() runs on requests.
+func (v *PHPVisitor) runsAtBoot(n *sitter.Node) bool {
+	if v.curMethod != "" {
+		return false
+	}
+	for p := n.Parent(); p != nil; p = p.Parent() {
+		if (p.Kind() == "anonymous_function" || p.Kind() == "arrow_function") && !v.runsOnTheSpot(p) {
+			return false
+		}
+	}
+	return true
 }
 
 func (v *PHPVisitor) recordMethodDeclaration(nodeType string) {
@@ -201,6 +298,7 @@ func (v *PHPVisitor) handleMethodOrFunction(n *sitter.Node, nodeType string) {
 	v.inEndOfRequestListener = nodeType == "method_declaration" && v.isEndOfRequestListener(n)
 	v.finallyCleaned = make(map[string]bool)
 	v.localSharedVars = make(map[string]bool)
+	v.globalVars = make(map[string]bool)
 	v.localWrapperVars = make(map[string]bool)
 	v.preScanFinallyCleanups(n)
 	v.saveRestore = v.scanSaveRestore(n)
@@ -427,6 +525,13 @@ func (v *PHPVisitor) scanPropertyNode(n *sitter.Node) {
 }
 
 func (v *PHPVisitor) handleUnset(n *sitter.Node) {
+	// unset($x) drops the local reference that `global $x;` created: later writes are local. Only
+	// an unset run on every path does: one under a condition or in a loop may not have run
+	for i := uint(0); i < n.NamedChildCount() && runsOnEveryPath(n); i++ {
+		if c := n.NamedChild(i); c.Kind() == "variable_name" {
+			delete(v.globalVars, v.getContent(c))
+		}
+	}
 	if v.curMethod != "reset" {
 		return
 	}
@@ -452,7 +557,20 @@ type dangerousFuncRule struct {
 	needsArgs bool
 }
 
+// processStateStaticCalls are the static methods that change the PHP process, keyed by lowercased
+// "class::method" (the class without its leading backslash).
+var processStateStaticCalls = map[string]dangerousFuncRule{
+	"locale::setdefault": {
+		msg:  "Method 'Locale::setDefault' modifies the global PHP process state.",
+		hint: "The default ICU locale persists across requests in Worker mode: pass the locale explicitly (NumberFormatter, IntlDateFormatter, Collator) instead.",
+	},
+}
+
 var dangerousFunctions = map[string]dangerousFuncRule{
+	"locale_set_default": {
+		msg:  "Function 'locale_set_default' modifies the global PHP process state.",
+		hint: "The default ICU locale persists across requests in Worker mode: pass the locale explicitly (NumberFormatter, IntlDateFormatter, Collator) instead.",
+	},
 	"date_default_timezone_set": {
 		msg:  "Function 'date_default_timezone_set' modifies the global PHP process state.",
 		hint: "This change will persist across requests in Worker mode and might affect other users.",
@@ -611,7 +729,8 @@ func (v *PHPVisitor) processStateRule(n *sitter.Node, name string, isFullyQualif
 		return rule, false
 	}
 
-	if rule.needsArgs && countArguments(n) == 0 {
+	// ini_set(...) only creates a callable
+	if hasVariadicPlaceholder(n) || (rule.needsArgs && countArguments(n) == 0) {
 		return rule, false
 	}
 	return rule, true
@@ -837,7 +956,16 @@ func isSuperglobal(name string) bool {
 }
 
 func (v *PHPVisitor) handleMutation(n *sitter.Node) {
-	if n == nil || v.skipsMutations() {
+	if n == nil {
+		return
+	}
+	// The global scope outlives the object: a readonly class or a constructor writing it still
+	// changes the worker's state, so this check comes before the instance-state exclusions
+	if base := globalWriteBase(n); base != nil && v.isGlobalVariable(base) {
+		v.handleGlobalVariableWrite(base)
+		return
+	}
+	if v.skipsMutations() {
 		return
 	}
 	if targets := writeTargets(n); targets != nil {
@@ -874,6 +1002,96 @@ func (v *PHPVisitor) handleMutation(n *sitter.Node) {
 			}
 		}
 	}
+}
+
+// reportGlobalTargets reports the global variables written by an exempt destructuring
+// ([$this->items, $tenant] = [[], $value] in clear()): the exemption covers the emptied
+// properties, not the global scope.
+func (v *PHPVisitor) reportGlobalTargets(left *sitter.Node) {
+	if left == nil || left.Kind() != "list_literal" {
+		return
+	}
+	for _, target := range destructuringTargets(left) {
+		if target.Kind() == "list_literal" {
+			v.reportGlobalTargets(target)
+			continue
+		}
+		if base := globalWriteBase(target); base != nil && v.isGlobalVariable(base) {
+			v.handleGlobalVariableWrite(base)
+		}
+	}
+}
+
+// globalWriteBase returns the variable a write target starts from ($x, $x['a']['b']), or nil.
+func globalWriteBase(n *sitter.Node) *sitter.Node {
+	for n != nil && n.Kind() == "subscript_expression" {
+		n = n.Child(0)
+	}
+	if n != nil && n.Kind() == "variable_name" {
+		return n
+	}
+	return nil
+}
+
+// isGlobalVariable reports $GLOBALS and the variables bound by `global $x;` in the current function.
+func (v *PHPVisitor) isGlobalVariable(n *sitter.Node) bool {
+	name := v.getContent(n)
+	return name == "$GLOBALS" || v.globalVars[name]
+}
+
+// recordGlobalDeclaration remembers the variables that `global $a, $b;` binds to the global scope:
+// a later write to them in the same function changes the worker's global state.
+func (v *PHPVisitor) recordGlobalDeclaration(n *sitter.Node) {
+	if v.globalVars == nil {
+		v.globalVars = make(map[string]bool)
+	}
+	for i := uint(0); i < n.NamedChildCount(); i++ {
+		if c := n.NamedChild(i); c.Kind() == "variable_name" {
+			v.globalVars[v.getContent(c)] = true
+		}
+	}
+}
+
+// handleGlobalVariableWrite reports a write to the global scope, through $GLOBALS['x'] or a variable
+// declared `global`: the worker script keeps its global variables from one request to the next.
+func (v *PHPVisitor) handleGlobalVariableWrite(n *sitter.Node) {
+	name := v.getContent(n)
+	// reset() is the cleanup
+	if v.curMethod == "reset" || v.runsAtBoot(n) {
+		return
+	}
+	target := name
+	if name == "$GLOBALS" {
+		// $GLOBALS['tenant'] = ...: name the entry written
+		if p := n.Parent(); p != nil && p.Kind() == "subscript_expression" && p.ChildCount() > 2 {
+			target = v.getContent(p)
+		}
+	}
+	where := v.curMethod + "()"
+	if v.curMethod == "" {
+		where = "a closure"
+	} else if v.curClass != "" {
+		where = v.curClass + "::" + where
+	}
+	msg := fmt.Sprintf("Mutation of global variable '%s' in %s", target, where)
+	v.addFinding(n, symbol.RuleStateMutation, msg, "Global variables persist across requests in Worker mode.", "ERROR")
+}
+
+// handleStaticCall reports static calls that change the PHP process, such as Locale::setDefault().
+func (v *PHPVisitor) handleStaticCall(n *sitter.Node) {
+	scope := n.ChildByFieldName("scope")
+	nameNode := n.ChildByFieldName("name")
+	if scope == nil || nameNode == nil || (scope.Kind() != "name" && scope.Kind() != "qualified_name") {
+		return
+	}
+	class := v.resolveFQCN(v.getContent(scope))
+	method := strings.ToLower(v.getContent(nameNode))
+	rule, exists := processStateStaticCalls[strings.ToLower(class)+"::"+method]
+	// Locale::setDefault(...) only creates a callable
+	if !exists || hasVariadicPlaceholder(n) || (rule.needsArgs && countArguments(n) == 0) {
+		return
+	}
+	v.addFinding(n, symbol.RuleProcessStateMutation, rule.msg, v.hint(strings.ToLower(class)+"::"+method, rule.hint), "WARNING")
 }
 
 // skipsMutations reports code whose writes are not reported: a readonly class, a constructor
@@ -942,6 +1160,7 @@ func (v *PHPVisitor) handleAssignment(n *sitter.Node) {
 
 	// Writes that cannot carry state from one request to the next (#105)
 	if v.isExemptWrite(n, left, right) {
+		v.reportGlobalTargets(left)
 		return
 	}
 
@@ -2219,4 +2438,15 @@ func (v *PHPVisitor) counterStep(n, left *sitter.Node) int {
 		return -1
 	}
 	return 0
+}
+
+// runsOnEveryPath reports a statement written directly in the body of its function, not under a
+// condition, a loop, a switch or a try.
+func runsOnEveryPath(n *sitter.Node) bool {
+	body := n.Parent()
+	if body == nil || body.Kind() != "compound_statement" {
+		return false
+	}
+	fn := body.Parent()
+	return fn != nil && (fn.Kind() == "method_declaration" || fn.Kind() == "function_definition" || fn.Kind() == "anonymous_function")
 }
