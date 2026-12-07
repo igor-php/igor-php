@@ -144,3 +144,56 @@ class CallableEdgeCases
         return [\Locale::setDefault(...), locale_set_default(...)]; // not reported: nothing is called
     }
 }
+
+class ReferenceEdgeCases
+{
+    public function entryReference(string $tenant): void
+    {
+        global $bound;
+        $GLOBALS['tenant'] = &$tenant; // reported: ReferenceEdgeCases::entryReference()
+        $bound['tenant'] = &$tenant; // reported: ReferenceEdgeCases::entryReference()
+    }
+
+    public function rebinding(): void
+    {
+        global $rebound;
+        $local = 1;
+        $rebound = &$local; // not reported: $rebound is now another name of $local
+        $rebound = 5; // not reported: writes $local
+    }
+
+    public function conditionalRebinding(bool $rebind): void
+    {
+        global $maybeRebound;
+        $local = 1;
+        if ($rebind) {
+            $maybeRebound = &$local;
+        }
+        $maybeRebound = 5; // reported: ReferenceEdgeCases::conditionalRebinding()
+    }
+
+    public function aliasOfAGlobal(string $tenant): void
+    {
+        $alias = &$GLOBALS['tenant'];
+        $alias = $tenant; // reported: ReferenceEdgeCases::aliasOfAGlobal()
+    }
+}
+
+$GLOBALS['booted'] = true; // not reported: runs once, at boot
+(function (): void {
+    $GLOBALS['booted'] = true; // not reported: called right here, at boot
+})();
+
+Route::get('/', function (): void {
+    $GLOBALS['tenant'] = 1; // reported: a closure
+});
+
+\frankenphp_handle_request(static function (): void {
+    global $handled;
+    $handled++; // reported: a closure
+    array_map(function (): void {
+        $GLOBALS['tenant'] = 1; // reported: a closure
+    }, [1]);
+});
+
+Route::get('/arrow', fn () => $GLOBALS['tenant'] = 1); // reported: a closure

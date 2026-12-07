@@ -2535,6 +2535,14 @@ func TestPHPVisitor_GlobalStateWrites(t *testing.T) {
 		122: "StateMutation: Mutation of global variable '$helperTenant' in app_helper()",
 		128: "StateMutation: Mutation of global variable '$helperTenant' in app_helper()",
 		137: "StateMutation: Mutation of global variable '$byReference' in CallableEdgeCases::referenceCapture()",
+		153: "StateMutation: Mutation of global variable '$GLOBALS['tenant']' in ReferenceEdgeCases::entryReference()",
+		154: "StateMutation: Mutation of global variable '$bound' in ReferenceEdgeCases::entryReference()",
+		172: "StateMutation: Mutation of global variable '$maybeRebound' in ReferenceEdgeCases::conditionalRebinding()",
+		178: "StateMutation: Mutation of global variable '$alias' in ReferenceEdgeCases::aliasOfAGlobal()",
+		188: "StateMutation: Mutation of global variable '$GLOBALS['tenant']' in a closure",
+		193: "StateMutation: Mutation of global variable '$handled' in a closure",
+		195: "StateMutation: Mutation of global variable '$GLOBALS['tenant']' in a closure",
+		199: "StateMutation: Mutation of global variable '$GLOBALS['tenant']' in a closure",
 	}
 	for line, msg := range want {
 		if got[line] != msg {

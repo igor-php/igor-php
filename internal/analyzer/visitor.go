@@ -230,7 +230,52 @@ func (v *PHPVisitor) handleGlobalStateNode(n *sitter.Node, nodeType string) {
 		v.recordGlobalDeclaration(n)
 	case "scoped_call_expression":
 		v.handleStaticCall(n)
+	case "reference_assignment_expression":
+		v.handleGlobalReference(n)
 	}
+}
+
+// handleGlobalReference handles =& on the global scope. $GLOBALS['x'] = &$y writes the global entry.
+// $x = &$y writes nothing: it makes $x another name of $y, so $x is bound to the global scope
+// when $y is, and no longer is otherwise.
+func (v *PHPVisitor) handleGlobalReference(n *sitter.Node) {
+	left := n.ChildByFieldName("left")
+	base := globalWriteBase(left)
+	if base == nil {
+		return
+	}
+	if left.Kind() != "variable_name" {
+		if v.isGlobalVariable(base) {
+			v.handleGlobalVariableWrite(base)
+		}
+		return
+	}
+	name := v.getContent(left)
+	if source := globalWriteBase(n.ChildByFieldName("right")); source != nil && v.isGlobalVariable(source) {
+		if v.globalVars == nil {
+			v.globalVars = make(map[string]bool)
+		}
+		v.globalVars[name] = true
+		return
+	}
+	if statement := n.Parent(); statement != nil && runsOnEveryPath(statement) {
+		delete(v.globalVars, name)
+	}
+}
+
+// runsAtBoot reports code outside any function, or in a closure called right there: it runs once,
+// when the file is loaded. A file-level closure given to a router or to
+// frankenphp_handle_request() runs on requests.
+func (v *PHPVisitor) runsAtBoot(n *sitter.Node) bool {
+	if v.curMethod != "" {
+		return false
+	}
+	for p := n.Parent(); p != nil; p = p.Parent() {
+		if (p.Kind() == "anonymous_function" || p.Kind() == "arrow_function") && !v.runsOnTheSpot(p) {
+			return false
+		}
+	}
+	return true
 }
 
 func (v *PHPVisitor) recordMethodDeclaration(nodeType string) {
@@ -1011,8 +1056,8 @@ func (v *PHPVisitor) recordGlobalDeclaration(n *sitter.Node) {
 // declared `global`: the worker script keeps its global variables from one request to the next.
 func (v *PHPVisitor) handleGlobalVariableWrite(n *sitter.Node) {
 	name := v.getContent(n)
-	// Code outside a function runs once, at boot; reset() is the cleanup
-	if v.curMethod == "" || v.curMethod == "reset" {
+	// reset() is the cleanup
+	if v.curMethod == "reset" || v.runsAtBoot(n) {
 		return
 	}
 	target := name
@@ -1023,7 +1068,9 @@ func (v *PHPVisitor) handleGlobalVariableWrite(n *sitter.Node) {
 		}
 	}
 	where := v.curMethod + "()"
-	if v.curClass != "" {
+	if v.curMethod == "" {
+		where = "a closure"
+	} else if v.curClass != "" {
 		where = v.curClass + "::" + where
 	}
 	msg := fmt.Sprintf("Mutation of global variable '%s' in %s", target, where)
