@@ -249,12 +249,13 @@ func (a *Auditor) MarkReachability(results []symbol.AuditStatus) {
 	// the entry point it was first reached from.
 	sort.SliceStable(roots, func(i, j int) bool { return contextRank(roots[i].context) < contextRank(roots[j].context) })
 	reached := make(map[string]reach)
+	decorated := a.decoratedClasses()
 	for start := 0; start < len(roots); {
 		end := start
 		for end < len(roots) && roots[end].context == roots[start].context {
 			end++
 		}
-		a.walk(graph, roots[start:end], reached)
+		a.walk(graph, roots[start:end], reached, decorated)
 		start = end
 	}
 
@@ -262,7 +263,8 @@ func (a *Auditor) MarkReachability(results []symbol.AuditStatus) {
 }
 
 // walk records in reached every node the roots reach that no earlier walk reached.
-func (a *Auditor) walk(graph map[string]map[string]bool, roots []rootNode, reached map[string]reach) {
+// A decorator also reaches the method of the service it decorates, which its $this->inner calls.
+func (a *Auditor) walk(graph map[string]map[string]bool, roots []rootNode, reached map[string]reach, decorated map[string][]string) {
 	var queue []string
 	enqueue := func(node string, r reach) {
 		if _, seen := reached[node]; !seen {
@@ -297,6 +299,9 @@ func (a *Auditor) walk(graph map[string]map[string]bool, roots []rootNode, reach
 		}
 		if ancestor := a.resolveDeclaringAncestor(class, method); ancestor != "" && ancestor != class {
 			enqueue(ancestor+"::"+method, r)
+		}
+		for _, inner := range decorated[class] {
+			enqueue(inner+"::"+method, r)
 		}
 	}
 }

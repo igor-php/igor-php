@@ -126,6 +126,13 @@ namespace Symfony\Component\HttpKernel\Bundle {
 namespace Symfony\Contracts\Service {
     interface ResetInterface { public function reset(); }
 }
+namespace Symfony\Component\Security\Core\Authorization\Voter {
+    interface VoterInterface {}
+    abstract class Voter implements VoterInterface {}
+}
+namespace App\Security {
+    class PostVoter extends \Symfony\Component\Security\Core\Authorization\Voter\Voter {}
+}
 namespace App\Service {
     class BundleCollector implements \Symfony\Contracts\Service\ResetInterface { public function reset() {} }
     class TaggedCollector implements \Symfony\Contracts\Service\ResetInterface { public function reset() {} }
@@ -203,6 +210,17 @@ namespace {
     $decoratorDef->tags['container.decorator'] = [['id' => 'app.collector', 'inner' => 'app.original']];
     $cb->definitions['app.collector'] = $decoratorDef;
 
+    // Untagged request entry points are exported by the interface they implement (here a voter
+    // extending the base class): an authenticator, Messenger (not loaded) never matches
+    $cb->definitions['app.voter'] = new \Symfony\Component\DependencyInjection\Definition('App\Security\PostVoter');
+    // A class whose parent cannot be loaded makes the autoloader throw
+    spl_autoload_register(static function (string $class): void {
+        if ($class === 'App\Security\BrokenVoter') {
+            throw new \Error('Class "App\Missing\ParentClass" not found');
+        }
+    });
+    $cb->definitions['app.broken_voter'] = new \Symfony\Component\DependencyInjection\Definition('App\Security\BrokenVoter');
+
     // Private interface aliases exist before the removing passes...
     $resettableDef = new \Symfony\Component\DependencyInjection\Definition('App\Service\ResettableCache');
     $cb->definitions['App\Service\ResettableCache'] = $resettableDef;
@@ -253,6 +271,14 @@ namespace {
     }
     if (($data['definitions']['app.collector']['decorates'] ?? null) !== 'app.original') {
         fwrite(STDERR, "A decorator must export the id of the service it decorates\n");
+        exit(1);
+    }
+    if (($data['definitions']['app.voter']['implements'] ?? null) !== ['Symfony\Component\Security\Core\Authorization\Voter\VoterInterface']) {
+        fwrite(STDERR, "A voter must export the entry point interface it implements, got " . json_encode($data['definitions']['app.voter']['implements'] ?? null) . "\n");
+        exit(1);
+    }
+    if (isset($data['definitions']['app.tagged_collector']['implements']) || isset($data['definitions']['app.broken_voter']['implements'])) {
+        fwrite(STDERR, "A service implementing no entry point interface, or whose class cannot load, must not export implements\n");
         exit(1);
     }
     if (isset($data['definitions']['app.tagged_collector']['decorates'])) {

@@ -1,6 +1,7 @@
 package auditor
 
 import (
+	"slices"
 	"sort"
 	"strings"
 	"unicode"
@@ -15,6 +16,9 @@ type EntryPoint struct {
 	// Methods are the methods the framework calls; empty means any method of the class (a
 	// controller, or a subscriber whose events are unknown).
 	Methods []string
+	// Except are the methods left out when Methods is empty: a Twig extension's getFilters() only
+	// runs when the environment is built.
+	Except []string
 	// Via is what calls the entry point: the event, or the tag.
 	Via string
 	// Context is where the entry point runs: ContextRequest or ContextMessenger, or empty when its
@@ -61,6 +65,7 @@ func (a *Auditor) requestEntryPoints() []EntryPoint {
 		if def.HasTag(entryTagController) {
 			entries = append(entries, EntryPoint{Class: class, Via: "controller", Context: ContextRequest})
 		}
+		entries = append(entries, taggedEntryPoints(class, def)...)
 		entries = append(entries, listenerEntryPoints(class, def)...)
 		entries = append(entries, subscriberEntryPoints(class, def)...)
 		for _, params := range def.TagParameters("messenger.message_handler") {
@@ -80,6 +85,48 @@ func (a *Auditor) requestEntryPoints() []EntryPoint {
 		}
 		return entries[i].Via < entries[j].Via
 	})
+	return entries
+}
+
+// The interfaces of the request entry points that are not tagged, as IgorDiscoveryPass exports them.
+const (
+	authenticatorInterface = `Symfony\Component\Security\Http\Authenticator\AuthenticatorInterface`
+	voterInterface         = `Symfony\Component\Security\Core\Authorization\Voter\VoterInterface`
+	middlewareInterface    = `Symfony\Component\Messenger\Middleware\MiddlewareInterface`
+)
+
+// authenticatorMethods are the methods the firewall calls on an authenticator for each request,
+// and start() of an authentication entry point.
+var authenticatorMethods = []string{"supports", "authenticate", "createToken", "onAuthenticationSuccess", "onAuthenticationFailure", "start"}
+
+// voterMethods are the methods the access decision manager calls on a voter, and those Voter::vote()
+// calls on the subclass, which the walk cannot follow down from the base class.
+var voterMethods = []string{"vote", "supports", "voteOnAttribute", "supportsAttribute", "supportsType"}
+
+// twigRegistrationMethods are the methods of a Twig extension that only run when the environment
+// is built, once per worker.
+var twigRegistrationMethods = []string{"getFilters", "getFunctions", "getTests", "getTokenParsers", "getNodeVisitors", "getOperators", "getExpressionParsers"}
+
+// taggedEntryPoints returns the security, Twig and Messenger middleware entry points of a service:
+// authenticators and voters run during the firewall, Twig runtimes and extension callables while
+// a template renders, middlewares on each message.
+func taggedEntryPoints(class string, def symbol.SymfonyService) []EntryPoint {
+	var entries []EntryPoint
+	if def.ImplementsInterface(authenticatorInterface) {
+		entries = append(entries, EntryPoint{Class: class, Methods: authenticatorMethods, Via: "security.authenticator", Context: ContextRequest})
+	}
+	if def.HasTag("security.voter") || def.ImplementsInterface(voterInterface) {
+		entries = append(entries, EntryPoint{Class: class, Methods: voterMethods, Via: "security.voter", Context: ContextRequest})
+	}
+	if def.HasTag("twig.runtime") {
+		entries = append(entries, EntryPoint{Class: class, Via: "twig.runtime", Context: ContextRequest})
+	}
+	if def.HasTag("twig.extension") {
+		entries = append(entries, EntryPoint{Class: class, Except: twigRegistrationMethods, Via: "twig.extension", Context: ContextRequest})
+	}
+	if def.ImplementsInterface(middlewareInterface) {
+		entries = append(entries, EntryPoint{Class: class, Methods: []string{"handle"}, Via: "messenger.middleware", Context: ContextMessenger})
+	}
 	return entries
 }
 
@@ -228,7 +275,7 @@ func (a *Auditor) rootNodes(entries []EntryPoint, graph map[string]map[string]bo
 	for _, e := range entries {
 		methods := e.Methods
 		if len(methods) == 0 {
-			methods = a.classMethods(e.Class, methodsByClass)
+			methods = without(a.classMethods(e.Class, methodsByClass), e.Except)
 		}
 		for _, method := range methods {
 			roots = append(roots, rootNode{node: e.Class + "::" + method, from: entryPointLabel(e.Class, method, e.Via), context: e.Context})
@@ -254,6 +301,47 @@ func (a *Auditor) classMethods(class string, methodsByClass map[string][]string)
 	}
 	sort.Strings(methods)
 	return methods
+}
+
+// without returns the methods that are not in except.
+func without(methods, except []string) []string {
+	if len(except) == 0 {
+		return methods
+	}
+	kept := methods[:0:0]
+	for _, m := range methods {
+		if !slices.Contains(except, m) {
+			kept = append(kept, m)
+		}
+	}
+	return kept
+}
+
+// decoratedClasses maps the class of each decorator to the classes of the services it decorates:
+// its $this->inner->handle() is typed with the interface, which resolves to the decorator itself.
+func (a *Auditor) decoratedClasses() map[string][]string {
+	decorated := make(map[string][]string)
+	if a.Symfony == nil || a.Symfony.Container == nil {
+		return decorated
+	}
+	defs := a.Symfony.Container.Definitions
+	for _, def := range defs {
+		if def.Decorates == "" || def.Class == "" {
+			continue
+		}
+		inner, ok := defs[def.Decorates]
+		if !ok || inner.Class == "" {
+			continue
+		}
+		class, innerClass := normalizeClassName(def.Class), normalizeClassName(inner.Class)
+		if class != innerClass && !slices.Contains(decorated[class], innerClass) {
+			decorated[class] = append(decorated[class], innerClass)
+		}
+	}
+	for class := range decorated {
+		sort.Strings(decorated[class])
+	}
+	return decorated
 }
 
 type rootNode struct {
