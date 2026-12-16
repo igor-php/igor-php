@@ -416,7 +416,12 @@ final class ServiceMapBuilder
         }
 
         $namespace = '';
-        $tokens = \PhpToken::tokenize($code);
+        try {
+            $tokens = \PhpToken::tokenize($code);
+        } catch (\Throwable) {
+            // A file that does not even lex declares no job igor can audit
+            return null;
+        }
         $count = count($tokens);
         for ($i = 0; $i < $count; $i++) {
             $token = $tokens[$i];
