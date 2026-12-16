@@ -16,11 +16,30 @@ class IgorAliasSnapshotPass implements CompilerPassInterface
 {
     private array $aliases = [];
     private array $targetClasses = [];
+    private array $decoratedClasses = [];
 
     public function process(ContainerBuilder $container): void
     {
         $this->aliases = [];
         $this->targetClasses = [];
+        $this->decoratedClasses = [];
+
+        // The service a decorator decorates is renamed <decorator>.inner, then usually inlined into
+        // the decorator by the removing passes: remember its class while its definition exists
+        foreach ($container->getDefinitions() as $definition) {
+            $inner = $definition->hasTag('container.decorator') ? ($definition->getTag('container.decorator')[0]['inner'] ?? null) : null;
+            if (!is_string($inner) || !$container->hasDefinition($inner)) {
+                continue;
+            }
+            try {
+                $class = $container->getParameterBag()->resolveValue($container->getDefinition($inner)->getClass());
+                if (is_string($class) && $class !== '') {
+                    $this->decoratedClasses[$inner] = $class;
+                }
+            } catch (\Throwable $e) {
+                // Unresolvable class: the decorator is walked without the service behind it
+            }
+        }
 
         foreach ($container->getAliases() as $id => $alias) {
             $this->aliases[$id] = (string) $alias;
@@ -35,6 +54,12 @@ class IgorAliasSnapshotPass implements CompilerPassInterface
                 // Broken alias: keep the raw target only
             }
         }
+    }
+
+    /** Returns the class of the service a decorator decorates, recorded before it was inlined. */
+    public function getDecoratedClass(string $inner): ?string
+    {
+        return $this->decoratedClasses[$inner] ?? null;
     }
 
     /**
