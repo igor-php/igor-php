@@ -270,8 +270,8 @@ final class ServiceMapBuilder
         if ($this->app->bound($kernel)) {
             try {
                 $http = $this->app->make($kernel);
-                if (method_exists($http, 'getMiddleware')) {
-                    $names = array_merge($names, $http->getMiddleware());
+                if (method_exists($http, 'getGlobalMiddleware')) {
+                    $names = array_merge($names, $http->getGlobalMiddleware());
                 }
             } catch (\Throwable $e) {
                 $this->warnings[] = sprintf('Could not read the global middlewares: %s', $e->getMessage());

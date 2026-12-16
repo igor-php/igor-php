@@ -934,7 +934,7 @@ namespace {
         }
     };
     $kernel = new class {
-        public function getMiddleware() { return ['App\\Http\\Middleware\\TrustProxies', 'Missing\\Middleware']; }
+        public function getGlobalMiddleware() { return ['App\\Http\\Middleware\\TrustProxies', 'Missing\\Middleware']; }
     };
     $events = new class {
         public function getRawListeners() {

@@ -241,7 +241,8 @@ func TestLaravelEntryPoints(t *testing.T) {
 			{"name": "igor.entrypoint", "parameters": {"kind": "listener", "event": "Illuminate\\Database\\Events\\MigrationsEnded", "method": "onMigrated", "queued": false}},
 			{"name": "igor.entrypoint", "parameters": {"kind": "listener", "event": "Laravel\\Octane\\Events\\WorkerStarting", "method": "onStart", "queued": false}}]},
 		"listener.App\\Listeners\\SendWelcomeMail": {"class": "App\\Listeners\\SendWelcomeMail", "tags": [
-			{"name": "igor.entrypoint", "parameters": {"kind": "listener", "event": "Illuminate\\Auth\\Events\\Registered", "method": "handle", "queued": true}}]},
+			{"name": "igor.entrypoint", "parameters": {"kind": "listener", "event": "Illuminate\\Auth\\Events\\Registered", "method": "handle", "queued": true}},
+			{"name": "igor.entrypoint", "parameters": {"kind": "listener", "event": "Illuminate\\Database\\Events\\MigrationsEnded", "method": "onMigrated", "queued": true}}]},
 		"job.App\\Jobs\\ProcessPodcast": {"class": "App\\Jobs\\ProcessPodcast", "tags": [
 			{"name": "igor.entrypoint", "parameters": {"kind": "job", "method": "__invoke"}}]},
 		"App\\Services\\Clock": {"class": "App\\Services\\Clock", "shared": true, "tags": []},
@@ -261,6 +262,8 @@ func TestLaravelEntryPoints(t *testing.T) {
 		{Class: `App\Listeners\AuditListener`, Methods: []string{"onQueued"}, Via: `Illuminate\Queue\Events\JobQueued`, Context: ContextRequest},
 		{Class: `App\Listeners\AuditListener`, Methods: []string{"handle"}, Via: `eloquent.created: App\Models\User`, Context: ContextRequest},
 		{Class: `App\Listeners\SendWelcomeMail`, Methods: []string{"handle"}, Via: `Illuminate\Auth\Events\Registered`, Context: ContextQueue},
+		// Queued from an Artisan event, it still runs in the queue worker
+		{Class: `App\Listeners\SendWelcomeMail`, Methods: []string{"onMigrated"}, Via: `Illuminate\Database\Events\MigrationsEnded`, Context: ContextQueue},
 	}
 	if got := aud.requestEntryPoints(); !reflect.DeepEqual(got, want) {
 		t.Errorf("entry points:\n got %+v\nwant %+v", got, want)

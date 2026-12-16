@@ -26,15 +26,17 @@ func laravelEntryPoints(class string, def symbol.SymfonyService) []EntryPoint {
 			entries = append(entries, EntryPoint{Class: class, Methods: middlewareMethods, Via: "middleware", Context: ContextRequest})
 		case "listener":
 			event, _ := params["event"].(string)
-			if event == "" || !isLaravelEntryEvent(event) {
+			queued, _ := params["queued"].(bool)
+			// A queued listener runs in the queue worker (CallQueuedListener), whatever dispatched
+			// the event: even an Artisan event queues a job
+			if event == "" || (!queued && !isLaravelEntryEvent(event)) {
 				continue
 			}
 			if method == "" {
 				method = "handle"
 			}
 			context := laravelEventContext(event)
-			if queued, _ := params["queued"].(bool); queued {
-				// CallQueuedListener runs it in the queue worker, whatever dispatched the event
+			if queued {
 				context = ContextQueue
 			}
 			entries = append(entries, EntryPoint{Class: class, Methods: []string{method}, Via: event, Context: context})
