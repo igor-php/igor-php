@@ -2,6 +2,8 @@
 
 namespace App\Closure;
 
+use IgorPhp\IgorBundle\Attribute\WorkerSafe;
+
 interface Registry
 {
     public function addListener(string $event, callable $listener): void;
@@ -439,6 +441,103 @@ final class ShutdownBox
     }
 }
 
+// #[WorkerSafe] on the method given the closure: its author vouches that it only calls it (#182)
+abstract class AbstractManager
+{
+    #[WorkerSafe(reason: 'Calls the callback inside EntityManager::wrapInTransaction() and returns')]
+    public function wrapInTransaction(callable $callback): mixed
+    {
+        return $this->getEntityManager()->wrapInTransaction($callback);
+    }
+
+    public function transactional(callable $callback): mixed
+    {
+        return $this->getEntityManager()->wrapInTransaction($callback);
+    }
+
+    abstract public function getEntityManager(): \Doctrine\ORM\EntityManagerInterface;
+}
+
+final class OrderManager extends AbstractManager
+{
+    public function __construct(private \Doctrine\ORM\EntityManagerInterface $entityManager)
+    {
+    }
+
+    public function getEntityManager(): \Doctrine\ORM\EntityManagerInterface
+    {
+        return $this->entityManager;
+    }
+}
+
+final class VouchedRelay
+{
+    public function __construct(private ListenerRegistry $registry, private Registry $contract)
+    {
+    }
+
+    #[WorkerSafe]
+    public function later(callable $callback): void
+    {
+        // A proven retention: the attribute does not hide it
+        $this->registry->addListener('later', $callback);
+    }
+
+    #[WorkerSafe]
+    public function handOver(callable $callback): void
+    {
+        $this->forward($callback);
+    }
+
+    private function forward(callable $callback): void
+    {
+        // An interface igor cannot read, below a vouched method
+        $this->contract->visit($callback);
+    }
+}
+
+class VouchedBus
+{
+    #[WorkerSafe]
+    public function run(callable $work): mixed
+    {
+        return $this->inner()->run($work);
+    }
+
+    private function inner(): OpenBus
+    {
+        return new OpenBus();
+    }
+}
+
+// #[WorkerSafe] on the class says nothing about the callbacks its methods are given
+#[WorkerSafe(scope: 'boot-time')]
+final class WorkerSafeClassBus
+{
+    public function run(callable $work): mixed
+    {
+        return $this->inner()->run($work);
+    }
+
+    private function inner(): OpenBus
+    {
+        return new OpenBus();
+    }
+}
+
+class OverridingBus extends VouchedBus
+{
+    private array $kept = [];
+
+    // Overrides the vouched method without the attribute, and keeps the closure
+    public function run(callable $work): mixed
+    {
+        $this->kept[] = $work;
+
+        return null;
+    }
+}
+
 final class Mapper
 {
     public function map(string $class, object $source): object
@@ -484,6 +583,10 @@ final class Consumer
         private \Doctrine\ORM\EntityManagerInterface $entityManager,
         private \Symfony\Contracts\Cache\CacheInterface $cache,
         private $untyped,
+        private OrderManager $orders,
+        private VouchedRelay $vouched,
+        private VouchedBus $vouchedBus,
+        private WorkerSafeClassBus $workerSafeClassBus,
     ) {
     }
 
@@ -843,6 +946,49 @@ final class Consumer
     public function calledWithANamedArgument(string $optin): void
     {
         $this->transactions->wrap(work: function () use ($optin) {
+            return $optin;
+        });
+    }
+
+    // #[WorkerSafe] on the method given the closure (#182)
+    public function calledThroughAWorkerSafeWrapper(string $optin): void
+    {
+        $this->orders->wrapInTransaction(function () use ($optin) {
+            return $optin;
+        });
+    }
+
+    public function calledThroughAnUnmarkedWrapper(string $optin): void
+    {
+        $this->orders->transactional(function () use ($optin) {
+            return $optin;
+        });
+    }
+
+    public function storedBelowAWorkerSafeMethod(string $optin): void
+    {
+        $this->vouched->later(function () use ($optin) {
+            return $optin;
+        });
+    }
+
+    public function forwardedBelowAWorkerSafeMethod(string $optin): void
+    {
+        $this->vouched->handOver(function () use ($optin) {
+            return $optin;
+        });
+    }
+
+    public function calledOnAWorkerSafeMethodASubclassOverrides(string $optin): void
+    {
+        $this->vouchedBus->run(function () use ($optin) {
+            return $optin;
+        });
+    }
+
+    public function calledOnAWorkerSafeClass(string $optin): void
+    {
+        $this->workerSafeClassBus->run(function () use ($optin) {
             return $optin;
         });
     }

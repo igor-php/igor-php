@@ -279,6 +279,10 @@ type retentionNode struct {
 	// carried is true when the argument is the result of a method given the closure, which may be
 	// an object holding it rather than the closure itself.
 	carried bool
+	// vouched is true below a method marked #[WorkerSafe]: its author vouches that it only calls
+	// the closure, so what igor cannot follow from there no longer makes the verdict unknown.
+	// A proven retention still keeps the finding.
+	vouched bool
 }
 
 // methodLookup is the outcome of looking a method up on a class.
@@ -321,10 +325,9 @@ func (a *Auditor) closureRetention(ref *symbol.ClosureArgRef, callerClass string
 
 		found, fate, ok := a.paramFate(node)
 		fate, carried := a.followResults(node, found, fate)
-		if node.carried && fate.Opened {
-			// $box->callback: the closure may come out of the object it was given
-			unknown = true
-		}
+		// #[WorkerSafe] on a method igor reads, declared on its class or inherited: the author
+		// vouches for what it does with the closure
+		vouched := node.vouched || (ok && vouches(found))
 		if fate.Global || (fate.Retained && !node.fresh) {
 			return retentionKept, root
 		}
@@ -332,20 +335,14 @@ func (a *Auditor) closureRetention(ref *symbol.ClosureArgRef, callerClass string
 			// Stored in the object built at the call site
 			held = true
 		}
-		if !ok || fate.Unknown {
+		next, lost := a.nextNodes(node, found, fate.Forwards, carried, vouched)
+		if !vouched && (lost || doubtful(node, fate, ok)) {
 			unknown = true
 		}
-		for i, f := range append(slices.Clone(fate.Forwards), carried...) {
-			next, ok := a.forwardNode(node, found, f)
-			if !ok {
-				unknown = true
-				continue
-			}
-			// A call result passed on may be an object holding the closure
-			next.carried = node.carried || i >= len(fate.Forwards)
-			if !seen[next] {
-				seen[next] = true
-				queue = append(queue, next)
+		for _, n := range next {
+			if !seen[n] {
+				seen[n] = true
+				queue = append(queue, n)
 			}
 		}
 	}
@@ -356,6 +353,35 @@ func (a *Auditor) closureRetention(ref *symbol.ClosureArgRef, callerClass string
 		return retentionHeld, root
 	}
 	return retentionNone, root
+}
+
+// vouches reports a method marked #[WorkerSafe] with a body to vouch for.
+func vouches(found resolvedMethod) bool {
+	return found.method.HasBody && found.method.WorkerSafe
+}
+
+// doubtful reports a node igor cannot follow to the end: the method cannot be read, the closure
+// goes somewhere the summary does not follow, or it may come out of the object it was given
+// ($box->callback).
+func doubtful(node retentionNode, fate analyzer.ParamFate, readable bool) bool {
+	return !readable || fate.Unknown || (node.carried && fate.Opened)
+}
+
+// nextNodes gives the methods the closure is passed on to from node: forwards, then the calls
+// given a result that may hold it (carried). lost is true when one of them cannot be resolved.
+func (a *Auditor) nextNodes(node retentionNode, found resolvedMethod, forwards, carried []analyzer.ParamForward, vouched bool) (next []retentionNode, lost bool) {
+	for i, f := range append(slices.Clone(forwards), carried...) {
+		n, ok := a.forwardNode(node, found, f)
+		if !ok {
+			lost = true
+			continue
+		}
+		// A call result passed on may be an object holding the closure
+		n.carried = node.carried || i >= len(forwards)
+		n.vouched = vouched
+		next = append(next, n)
+	}
+	return next, lost
 }
 
 // retentionStart gives the method to read first for ref. ok is false when it cannot be read; the

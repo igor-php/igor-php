@@ -76,6 +76,9 @@ type MethodCallables struct {
 	// Opaque is true when the body reads its arguments in a way the summary cannot follow
 	// (func_get_args(), $$name): even an argument without a parameter may be kept.
 	Opaque bool
+	// WorkerSafe is true when the method carries #[WorkerSafe]: its author vouches that it does
+	// not keep the callbacks it is given, beyond what igor can follow.
+	WorkerSafe bool
 }
 
 // ClassCallables describes a class, interface or trait for the closure rule.
@@ -233,7 +236,9 @@ func (v *PHPVisitor) classCallables(class *sitter.Node) ClassCallables {
 			}
 		case "method_declaration":
 			if nameNode := member.ChildByFieldName("name"); nameNode != nil {
-				out.Methods[strings.ToLower(v.getContent(nameNode))] = v.methodCallables(member)
+				m := v.methodCallables(member)
+				m.WorkerSafe = v.hasAttribute(member, "WorkerSafe")
+				out.Methods[strings.ToLower(v.getContent(nameNode))] = m
 			}
 		}
 	}
