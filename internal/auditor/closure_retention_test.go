@@ -94,6 +94,12 @@ func TestResolveClosureLeaks(t *testing.T) {
 		{"registeredOnAnUntypedProperty", "ERROR", "no type to read, and addListener() registers"},
 		{"calledOnAnUntypedProperty", "WARNING", "no type to read, and process() says nothing"},
 		{"calledWithANamedArgument", "WARNING", "a named argument is not matched to its parameter"},
+
+		{"calledThroughAWorkerSafeWrapper", "", "the case of #182: wrapInTransaction() is inherited from a parent that marks it #[WorkerSafe]"},
+		{"calledThroughAnUnmarkedWrapper", "WARNING", "transactional() calls a method on a return value, which is not followed"},
+		{"storedBelowAWorkerSafeMethod", "ERROR", "#[WorkerSafe] lifts a doubt, not a proof: later() hands the closure to addListener(), which stores it"},
+		{"forwardedBelowAWorkerSafeMethod", "", "handOver() is #[WorkerSafe]: the interface its private method calls is vouched for"},
+		{"calledOnAWorkerSafeMethodASubclassOverrides", "WARNING", "OverridingBus overrides run() without the attribute"},
 	}
 	for _, c := range cases {
 		if before[c.method] != "ERROR" {

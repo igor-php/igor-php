@@ -72,6 +72,16 @@ Then decorate your code elements:
     }
     ```
 
+    On a method given a closure, the attribute also vouches that the method only calls it: `DetectClosureStateLeak` drops its finding at every call site, subclasses inheriting the method included. A closure that igor can prove the method stores is still reported.
+    ```php
+    abstract class AbstractManager {
+        #[WorkerSafe(reason: 'Calls the callback inside EntityManager::wrapInTransaction() and returns')]
+        public function wrapInTransaction(callable $callback): mixed {
+            return $this->getEntityManager()->wrapInTransaction($callback);
+        }
+    }
+    ```
+
 *   **Property-level**: Ignore all mutations on a specific property and exclude it from the `ResetInterface` verification. Works flawlessly with both standard and constructor-promoted properties!
     ```php
     class MyService {

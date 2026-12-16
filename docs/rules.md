@@ -50,6 +50,8 @@ A closure given to a constructor in the arguments (`$this->mapper->map(..., new 
 
 When the method cannot be read (interface without a container map, abstract class, untyped property, named argument), a name that registers a callback (`add*`, `register*`, `on*`, `listen*`, `subscribe*`…) keeps the error and any other becomes a warning.
 
+A wrapper igor cannot follow to the end (`return $this->getEntityManager()->wrapInTransaction($callback);`) can be marked once with `#[WorkerSafe]` on the method: igor then trusts that it only calls the closure, for every caller, also when a subclass inherits the method. The attribute lifts a doubt, not a proof: a closure the method, or a method it calls, provably stores keeps its error, and a subclass that overrides the method without the attribute is not covered.
+
 ```php
 $this->dispatcher->addListener('response', function () use ($optin) {});
 ```

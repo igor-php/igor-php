@@ -82,8 +82,11 @@ callback: read the method yourself. Its message says which case it is:
   method, so the object may be a subclass that declares it (foundry's `Factory::afterInstantiate()`
   is declared on `ObjectFactory`), or the call goes through `__call()`.
 
-**False positive**: a WARNING on a method that calls the closure and returns. Add it to the
-baseline, or type the property with the concrete class so igor can read the method.
+**False positive**: a WARNING on a method that calls the closure and returns. Type the property
+with the concrete class so igor can read the method. When the method is the project's own and igor
+cannot follow it to the end (a call on a returned object), mark it `#[WorkerSafe]` once, with a
+reason: igor then drops the finding at every call site, but still reports a closure the method, or
+a method it calls, provably stores. Otherwise add it to the baseline.
 
 ## StaleDependency (Laravel)
 
