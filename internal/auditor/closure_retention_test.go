@@ -100,6 +100,7 @@ func TestResolveClosureLeaks(t *testing.T) {
 		{"storedBelowAWorkerSafeMethod", "ERROR", "#[WorkerSafe] lifts a doubt, not a proof: later() hands the closure to addListener(), which stores it"},
 		{"forwardedBelowAWorkerSafeMethod", "", "handOver() is #[WorkerSafe]: the interface its private method calls is vouched for"},
 		{"calledOnAWorkerSafeMethodASubclassOverrides", "WARNING", "OverridingBus overrides run() without the attribute"},
+		{"calledOnAWorkerSafeClass", "WARNING", "#[WorkerSafe] on the class does not vouch for run(): only the method's own attribute does"},
 	}
 	for _, c := range cases {
 		if before[c.method] != "ERROR" {

@@ -510,6 +510,21 @@ class VouchedBus
     }
 }
 
+// #[WorkerSafe] on the class says nothing about the callbacks its methods are given
+#[WorkerSafe(scope: 'boot-time')]
+final class WorkerSafeClassBus
+{
+    public function run(callable $work): mixed
+    {
+        return $this->inner()->run($work);
+    }
+
+    private function inner(): OpenBus
+    {
+        return new OpenBus();
+    }
+}
+
 class OverridingBus extends VouchedBus
 {
     private array $kept = [];
@@ -571,6 +586,7 @@ final class Consumer
         private OrderManager $orders,
         private VouchedRelay $vouched,
         private VouchedBus $vouchedBus,
+        private WorkerSafeClassBus $workerSafeClassBus,
     ) {
     }
 
@@ -966,6 +982,13 @@ final class Consumer
     public function calledOnAWorkerSafeMethodASubclassOverrides(string $optin): void
     {
         $this->vouchedBus->run(function () use ($optin) {
+            return $optin;
+        });
+    }
+
+    public function calledOnAWorkerSafeClass(string $optin): void
+    {
+        $this->workerSafeClassBus->run(function () use ($optin) {
             return $optin;
         });
     }
