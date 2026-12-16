@@ -325,7 +325,7 @@ type mcpFinding struct {
 	Remediation    string `json:"remediation,omitempty"`
 	Reachability   string `json:"reachability,omitempty" jsonschema:"HIGH when reachable from a request entry point (from application code without a framework map); empty otherwise, which does not mean dead code"`
 	ReachedFrom    string `json:"reached_from,omitempty" jsonschema:"the entry point a HIGH finding was reached from, with its event or tag"`
-	ReachedContext string `json:"reached_context,omitempty" jsonschema:"where that entry point runs: request (HTTP) or messenger (a Messenger worker); request when both reach it"`
+	ReachedContext string `json:"reached_context,omitempty" jsonschema:"where that entry point runs: request (HTTP), messenger (a Messenger worker) or queue (a Laravel queue worker); request when several reach it"`
 	OutOfRequest   string `json:"out_of_request,omitempty" jsonschema:"why this code never runs during a request (console, profiler, kernel boot...)"`
 }
 

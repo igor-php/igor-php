@@ -14,6 +14,7 @@ use App\Services\DestructorLeakService;
 use App\Services\ProcessStateLeakService;
 use App\Services\StaleConfigService;
 use App\Services\StaleContainerService;
+use App\Http\Middleware\CountVisits;
 use App\Support\AuditTrail;
 use Illuminate\Http\Request;
 use Symfony\Component\HttpFoundation\Response;
@@ -61,6 +62,7 @@ class LeakDemoController extends Controller
                 <li><a href='/stale-container?locale=fr' style='color: #6f42c1; font-weight: bold;'>15. Stale Container Captured by a Singleton (Laravel)</a></li>
                 <li><a href='/stale-config?locale=fr' style='color: #6f42c1; font-weight: bold;'>16. Stale Config Repository Captured by a Singleton (Laravel)</a></li>
                 <li><a href='/static-array' style='color: #dc3545; font-weight: bold;'>17. Static Array Written from a Controller</a></li>
+                <li><a href='/middleware-leak' style='color: #dc3545; font-weight: bold;'>18. Static State in a Middleware</a></li>
             </ul>
         ");
     }
@@ -598,6 +600,21 @@ class LeakDemoController extends Controller
                           "}";
 
         return $this->renderLayout($html, true, 'app/Support/AuditTrail.php', $controllerCode);
+    }
+
+    public function middlewareLeak(): Response
+    {
+        $html = "<h2>18. Static State in a Middleware</h2>
+                 <button onclick='window.location.reload()' style='padding: 10px 20px; background: #dc3545; color: white; border: none; border-radius: 5px; cursor: pointer; font-weight: bold;'>➕ Visit Again (F5)</button>
+                 <pre style='background: #f8f9fa; padding: 10px; border: 1px solid #ddd; margin-top: 10px;'>" . print_r(CountVisits::$visits, true) . "</pre>
+                 <div style='background: #f8f9fa; padding: 15px; border-left: 5px solid #dc3545; margin-bottom: 20px;'>
+                    <b>🧠 The Leak scenario:</b> the <code>CountVisits</code> middleware of this route is built for every request, like a controller,
+                    but it appends to a static array that lives as long as the worker. Igor walks its reachability from the middleware's
+                    <code>handle()</code>: the finding is tagged <code>[HIGH request]</code>.<br>
+                    In <b>Classic mode (port 8091)</b>, the array always holds a single visit.
+                 </div>";
+
+        return $this->renderLayout($html, true, 'app/Http/Middleware/CountVisits.php');
     }
 
     private function renderModeBanner(): string

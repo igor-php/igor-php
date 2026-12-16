@@ -29,8 +29,9 @@ type Finding struct {
 	// ReachedFrom names the entry point the finding was reached from, with its event or tag,
 	// e.g. App\EventListener\TenantListener::onKernelRequest (kernel.request).
 	ReachedFrom string `json:"reached_from,omitempty"`
-	// ReachedContext is where the entry point runs: "request" (HTTP) or "messenger" (a Messenger
-	// worker). A finding reached from both is in the request context. Empty without entry points.
+	// ReachedContext is where the entry point runs: "request" (HTTP), "messenger" (a Messenger
+	// worker) or "queue" (a Laravel queue worker). A finding reached from several is in the request
+	// context. Empty without entry points.
 	ReachedContext string `json:"reached_context,omitempty"`
 	Ignored        bool   `json:"ignored,omitempty"`
 	IgnoreReason   string `json:"ignore_reason,omitempty"`
@@ -126,8 +127,9 @@ type SymfonyContainer struct {
 	Warnings []string `json:"warnings,omitempty"`
 }
 
-// EntrypointTag marks a non-shared service whose code still runs in the worker for every request,
-// such as a Laravel controller: it is audited, but its own state is not expected to persist.
+// EntrypointTag marks a class whose code the Laravel worker runs without it persisting (a
+// controller, a middleware, an event listener, a queued job): it is audited, and its parameters
+// (kind, event, method, queued) say where the reachability walk starts.
 const EntrypointTag = "igor.entrypoint"
 
 // SymfonyService represents a single service definition in Symfony.

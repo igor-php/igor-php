@@ -268,7 +268,7 @@ func findingTags(f symbol.Finding) string {
 	if f.Reachability == "HIGH" {
 		label := "HIGH"
 		if f.ReachedContext != "" {
-			// [HIGH request] or [HIGH messenger]: where the entry point that reaches it runs
+			// [HIGH request], [HIGH messenger] or [HIGH queue]: where the entry point that reaches it runs
 			label += " " + f.ReachedContext
 		}
 		tags = " \033[1;31m[" + label + "]\033[0m"
@@ -400,7 +400,7 @@ func sameReachedFrom(findings []symbol.Finding) bool {
 }
 
 // ReachabilityRank orders findings by reachability: reached from a request first, then from a
-// Messenger worker, then from an entry point of unknown context (or from application code,
+// worker (Messenger, Laravel queue), then from an entry point of unknown context (or from application code,
 // without entry points), then the others.
 func ReachabilityRank(f symbol.Finding) int {
 	switch {
@@ -408,7 +408,7 @@ func ReachabilityRank(f symbol.Finding) int {
 		return 3
 	case f.ReachedContext == "request":
 		return 0
-	case f.ReachedContext == "messenger":
+	case f.ReachedContext == "messenger", f.ReachedContext == "queue":
 		return 1
 	}
 	return 2

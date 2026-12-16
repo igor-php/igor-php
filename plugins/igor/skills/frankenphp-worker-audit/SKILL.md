@@ -66,7 +66,7 @@ Present a short summary to the user, grouped by service, in this order:
 
 1. `ERROR` findings with `reachability` `HIGH`: reachable from an entry point (`reached_from`
    names it), fix first, those with `reached_context` `request` (HTTP) before `messenger`
-   (a Messenger worker).
+   (a Messenger worker) and `queue` (a Laravel queue worker).
 2. Remaining `ERROR` findings. No `reachability` does not mean dead code: calls through event
    dispatch, `__call`, closures or service locators are not followed.
 3. `WARNING` findings (process state, superglobals, incomplete resets).

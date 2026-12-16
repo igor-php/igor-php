@@ -1,11 +1,11 @@
 {
     "project": "laravelio",
     "commit": "b9d33e281c25c8f764ae144d95eb736e01c8fa0e",
-    "files": 28,
+    "files": 29,
     "counts": {
         "ProcessStateMutation WARNING": 8,
         "StaleDependency ERROR": 4,
-        "StateMutation ERROR": 97,
+        "StateMutation ERROR": 98,
         "SuperglobalsUsage WARNING": 4
     }
 }

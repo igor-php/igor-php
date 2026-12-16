@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"sort"
 	"strings"
 	"testing"
 )
@@ -806,4 +807,228 @@ namespace {
 		t.Errorf("shared = %v, want %v", got, octane)
 	}
 	run("none")
+}
+
+// igor:dump tags the classes the worker runs without them persisting: the controllers and the
+// middlewares of the routes, the global middlewares, the listeners registered on the dispatcher
+// and the queued jobs of app/, with what runs them.
+func TestServiceMapBuilder_EntryPoints(t *testing.T) {
+	requirePHP(t)
+
+	// Jobs are found by scanning app/: they must live in real files
+	dir := t.TempDir()
+	files := map[string]string{
+		"Jobs/ProcessPodcast.php": `<?php
+namespace App\Jobs;
+
+final class ProcessPodcast implements \Illuminate\Contracts\Queue\ShouldQueue
+{
+    public function handle(): void {}
+}
+`,
+		"Jobs/InvokableJob.php": `<?php
+namespace App\Jobs;
+
+use Illuminate\Contracts\Queue\ShouldQueue;
+
+class InvokableJob implements ShouldQueue
+{
+    public function __invoke(): void {}
+}
+`,
+		// Synchronous: not a queued job
+		"Jobs/SyncJob.php": `<?php
+namespace App\Jobs;
+
+class SyncJob
+{
+    public function handle(): void {}
+}
+`,
+		// Queued, but without handle(): the framework job that sends it is the entry point
+		"Mail/WelcomeMail.php": `<?php
+namespace App\Mail;
+
+class WelcomeMail implements \Illuminate\Contracts\Queue\ShouldQueue
+{
+    public function build(): void { $x = SomeClass::class; $y = new class {}; }
+}
+`,
+		"Jobs/AbstractJob.php": `<?php
+namespace App\Jobs;
+
+abstract class AbstractJob implements \Illuminate\Contracts\Queue\ShouldQueue
+{
+    public function handle(): void {}
+}
+`,
+		"helpers.php": `<?php
+function helper() {}
+`,
+	}
+	for name, code := range files {
+		path := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(code), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	phpScript := `
+namespace Illuminate\Contracts\Foundation {
+    interface Application {}
+}
+namespace Illuminate\Contracts\Queue {
+    interface ShouldQueue {}
+}
+namespace App\Http\Controllers {
+    class PageController {}
+}
+namespace App\Http\Middleware {
+    class TrustProxies {}
+    class Authenticate {}
+    class Tenant {}
+    class ThrottleRequests {}
+}
+namespace App\Listeners {
+    class CountLogins { public function handle() {} }
+    class InvokableListener { public function __invoke() {} }
+    class AuditListener { public function onLogin() {} }
+    class SendWelcomeMail implements \Illuminate\Contracts\Queue\ShouldQueue { public function handle() {} }
+}
+namespace {
+    eval('namespace Laravel\Octane; class Octane {}');
+    spl_autoload_register(function (string $class) use ($argv) {
+        $relative = str_replace('\\', '/', substr($class, strlen('App\\')));
+        if (str_starts_with($class, 'App\\') && is_file($file = $argv[1] . '/' . $relative . '.php')) {
+            require $file;
+        }
+    });
+    require 'src/laravel/ServiceMapBuilder.php';
+
+    $route = fn (string $uri, mixed $uses, ?string $controller, array $middleware) => new class($uri, $uses, $controller, $middleware) {
+        public function __construct(private string $uri, private mixed $uses, private ?string $controller, private array $middleware) {}
+        public function getAction($key) { return $key === 'uses' ? $this->uses : $this->controller; }
+        public function middleware() { return $this->middleware; }
+        public function excludedMiddleware() { return []; }
+        public function uri() { return $this->uri; }
+    };
+    $router = new class([
+        $route('/', 'App\\Http\\Controllers\\PageController@show', 'App\\Http\\Controllers\\PageController@show', ['web', 'throttle:60,1']),
+        $route('/up', fn () => 'ok', null, ['auth']),
+    ]) {
+        public function __construct(private array $routes) {}
+        public function getRoutes() { return $this->routes; }
+        public function resolveMiddleware(array $names, array $excluded = []) {
+            $map = ['web' => ['App\\Http\\Middleware\\Tenant'], 'auth' => ['App\\Http\\Middleware\\Authenticate'], 'throttle' => 'App\\Http\\Middleware\\ThrottleRequests'];
+            $resolved = [];
+            foreach ($names as $name) {
+                [$alias, $params] = array_pad(explode(':', $name, 2), 2, null);
+                foreach ((array) $map[$alias] as $class) {
+                    $resolved[] = $params === null ? $class : $class . ':' . $params;
+                }
+            }
+            return $resolved;
+        }
+    };
+    $kernel = new class {
+        public function getGlobalMiddleware() { return ['App\\Http\\Middleware\\TrustProxies', 'Missing\\Middleware']; }
+    };
+    $events = new class {
+        public function getRawListeners() {
+            return [
+                'Illuminate\\Auth\\Events\\Login' => ['App\\Listeners\\CountLogins', 'App\\Listeners\\AuditListener@onLogin', fn () => null],
+                'Illuminate\\Auth\\Events\\Registered' => ['App\\Listeners\\SendWelcomeMail', ['App\\Listeners\\InvokableListener', '__invoke']],
+                'user.created' => ['App\\Listeners\\InvokableListener'],
+            ];
+        }
+    };
+
+    $app = new class($argv[1], $router, $kernel, $events) implements \Illuminate\Contracts\Foundation\Application, \ArrayAccess {
+        protected array $instances = [];
+        protected array $scopedInstances = [];
+        protected array $aliases = [];
+        private array $services;
+
+        public function __construct(private string $path, $router, $kernel, $events) {
+            $this->services = ['router' => $router, 'Illuminate\\Contracts\\Http\\Kernel' => $kernel, 'events' => $events];
+            // A middleware that is also a singleton keeps its own definition
+            $this->instances['App\\Http\\Middleware\\TrustProxies'] = new \App\Http\Middleware\TrustProxies();
+        }
+        public function path() { return $this->path; }
+        public function getBindings(): array { return []; }
+        public function bound($abstract): bool { return isset($this->services[$abstract]); }
+        public function getAlias($abstract) { return $abstract; }
+        public function make($abstract) { return $this->services[$abstract]; }
+        public function offsetExists($k): bool { return $k === 'config' || isset($this->services[$k]); }
+        public function offsetGet($k): mixed {
+            return $this->services[$k] ?? new class { public function get($key, $default) { return $default; } };
+        }
+        public function offsetSet($k, $v): void {}
+        public function offsetUnset($k): void {}
+    };
+
+    $map = (new \IgorPhp\Laravel\ServiceMapBuilder($app))->build();
+    $entries = [];
+    foreach ($map['definitions'] as $id => $definition) {
+        foreach ($definition['tags'] as $tag) {
+            if ($tag['name'] === \IgorPhp\Laravel\ServiceMapBuilder::ENTRYPOINT_TAG) {
+                $entries[] = ['id' => $id, 'shared' => $definition['shared'], 'parameters' => $tag['parameters']];
+            }
+        }
+    }
+    echo json_encode(['entries' => $entries, 'warnings' => $map['warnings']]), "\n";
+}
+`
+
+	cmd := exec.Command("php", "-r", phpScript, "--", dir)
+	cmd.Dir = filepath.Join("..", "..")
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("ServiceMapBuilder entry points failed: %v\nOutput: %s", err, string(output))
+	}
+	type entry struct {
+		ID         string         `json:"id"`
+		Shared     bool           `json:"shared"`
+		Parameters map[string]any `json:"parameters"`
+	}
+	var built struct {
+		Entries  []entry  `json:"entries"`
+		Warnings []string `json:"warnings"`
+	}
+	if err := json.Unmarshal(output, &built); err != nil {
+		t.Fatalf("no JSON: %v\nOutput: %s", err, string(output))
+	}
+
+	want := []entry{
+		{ID: `App\Http\Middleware\TrustProxies`, Shared: true, Parameters: map[string]any{"kind": "middleware"}},
+		{ID: `controller.App\Http\Controllers\PageController`, Parameters: map[string]any{"kind": "controller"}},
+		{ID: `middleware.App\Http\Middleware\Tenant`, Parameters: map[string]any{"kind": "middleware"}},
+		{ID: `middleware.App\Http\Middleware\ThrottleRequests`, Parameters: map[string]any{"kind": "middleware"}},
+		{ID: `middleware.App\Http\Middleware\Authenticate`, Parameters: map[string]any{"kind": "middleware"}},
+		{ID: `listener.App\Listeners\CountLogins`, Parameters: map[string]any{"kind": "listener", "event": `Illuminate\Auth\Events\Login`, "method": "handle", "queued": false}},
+		{ID: `listener.App\Listeners\AuditListener`, Parameters: map[string]any{"kind": "listener", "event": `Illuminate\Auth\Events\Login`, "method": "onLogin", "queued": false}},
+		{ID: `listener.App\Listeners\SendWelcomeMail`, Parameters: map[string]any{"kind": "listener", "event": `Illuminate\Auth\Events\Registered`, "method": "handle", "queued": true}},
+		{ID: `listener.App\Listeners\InvokableListener`, Parameters: map[string]any{"kind": "listener", "event": `Illuminate\Auth\Events\Registered`, "method": "__invoke", "queued": false}},
+		{ID: `listener.App\Listeners\InvokableListener`, Parameters: map[string]any{"kind": "listener", "event": "user.created", "method": "__invoke", "queued": false}},
+		{ID: `job.App\Jobs\InvokableJob`, Parameters: map[string]any{"kind": "job", "method": "__invoke"}},
+		{ID: `job.App\Jobs\ProcessPodcast`, Parameters: map[string]any{"kind": "job", "method": "handle"}},
+	}
+	sortEntries := func(list []entry) {
+		sort.Slice(list, func(i, j int) bool {
+			a, _ := json.Marshal(list[i])
+			b, _ := json.Marshal(list[j])
+			return string(a) < string(b)
+		})
+	}
+	sortEntries(built.Entries)
+	sortEntries(want)
+	if !reflect.DeepEqual(built.Entries, want) {
+		t.Errorf("entry points:\n got %+v\nwant %+v", built.Entries, want)
+	}
+	if len(built.Warnings) != 0 {
+		t.Errorf("unexpected warnings: %v", built.Warnings)
+	}
 }

@@ -195,10 +195,115 @@ func TestRequestEntryPoints(t *testing.T) {
 		t.Errorf("entry points:\n got %+v\nwant %+v", got, want)
 	}
 
-	// Laravel and plain projects keep the walk from application code
+	// A Laravel map has no Symfony tags: they are not entry points there
 	aud.Symfony.Framework = FrameworkLaravel
 	if got := aud.requestEntryPoints(); got != nil {
-		t.Errorf("no entry points outside Symfony, got %+v", got)
+		t.Errorf("no Symfony entry points on Laravel, got %+v", got)
+	}
+
+	// Plain projects keep the walk from application code
+	aud.Symfony.Framework = ""
+	if got := aud.requestEntryPoints(); got != nil {
+		t.Errorf("no entry points without a framework, got %+v", got)
+	}
+}
+
+// laravelEntryPointContainer is a map written by igor:dump with the entry points of
+// reachability_entry_laravel.php: the classes it tags igor.entrypoint, and the boot-time provider.
+const laravelEntryPointContainer = `{"definitions": {
+	"App\\Support\\Metrics": {"class": "App\\Support\\Metrics", "shared": true, "tags": []},
+	"middleware.App\\Http\\Middleware\\CountRequests": {"class": "App\\Http\\Middleware\\CountRequests", "shared": false, "tags": [
+		{"name": "igor.entrypoint", "parameters": {"kind": "middleware"}}]},
+	"listener.App\\Listeners\\CountLogins": {"class": "App\\Listeners\\CountLogins", "shared": false, "tags": [
+		{"name": "igor.entrypoint", "parameters": {"kind": "listener", "event": "Illuminate\\Auth\\Events\\Login", "method": "handle", "queued": false}}]},
+	"listener.App\\Listeners\\SendWelcomeMail": {"class": "App\\Listeners\\SendWelcomeMail", "shared": false, "tags": [
+		{"name": "igor.entrypoint", "parameters": {"kind": "listener", "event": "Illuminate\\Auth\\Events\\Registered", "method": "handle", "queued": true}}]},
+	"listener.App\\Listeners\\LogMigrations": {"class": "App\\Listeners\\LogMigrations", "shared": false, "tags": [
+		{"name": "igor.entrypoint", "parameters": {"kind": "listener", "event": "Illuminate\\Database\\Events\\MigrationsEnded", "method": "handle", "queued": false}}]},
+	"job.App\\Jobs\\ProcessPodcast": {"class": "App\\Jobs\\ProcessPodcast", "shared": false, "tags": [
+		{"name": "igor.entrypoint", "parameters": {"kind": "job", "method": "handle"}}]},
+	"App\\Providers\\AppServiceProvider": {"class": "App\\Providers\\AppServiceProvider", "shared": true, "tags": []}
+}, "aliases": {}}`
+
+func TestLaravelEntryPoints(t *testing.T) {
+	const raw = `{"definitions": {
+		"controller.App\\Http\\Controllers\\OldController": {"class": "App\\Http\\Controllers\\OldController", "tags": [{"name": "igor.entrypoint"}]},
+		"controller.App\\Http\\Controllers\\PageController": {"class": "App\\Http\\Controllers\\PageController", "tags": [
+			{"name": "igor.entrypoint", "parameters": {"kind": "controller"}}]},
+		"App\\Http\\Middleware\\Tenant": {"class": "App\\Http\\Middleware\\Tenant", "shared": true, "tags": [
+			{"name": "igor.entrypoint", "parameters": {"kind": "middleware"}}]},
+		"listener.App\\Listeners\\AuditListener": {"class": "App\\Listeners\\AuditListener", "tags": [
+			{"name": "igor.entrypoint", "parameters": {"kind": "listener", "event": "Illuminate\\Auth\\Events\\Login", "method": "onLogin", "queued": false}},
+			{"name": "igor.entrypoint", "parameters": {"kind": "listener", "event": "eloquent.created: App\\Models\\User", "method": "handle", "queued": false}},
+			{"name": "igor.entrypoint", "parameters": {"kind": "listener", "event": "Illuminate\\Queue\\Events\\JobProcessing", "method": "onJob", "queued": false}},
+			{"name": "igor.entrypoint", "parameters": {"kind": "listener", "event": "Illuminate\\Queue\\Events\\JobQueued", "method": "onQueued", "queued": false}},
+			{"name": "igor.entrypoint", "parameters": {"kind": "listener", "event": "Illuminate\\Console\\Events\\CommandStarting", "method": "onCommand", "queued": false}},
+			{"name": "igor.entrypoint", "parameters": {"kind": "listener", "event": "Illuminate\\Database\\Events\\MigrationsEnded", "method": "onMigrated", "queued": false}},
+			{"name": "igor.entrypoint", "parameters": {"kind": "listener", "event": "Laravel\\Octane\\Events\\WorkerStarting", "method": "onStart", "queued": false}}]},
+		"listener.App\\Listeners\\SendWelcomeMail": {"class": "App\\Listeners\\SendWelcomeMail", "tags": [
+			{"name": "igor.entrypoint", "parameters": {"kind": "listener", "event": "Illuminate\\Auth\\Events\\Registered", "method": "handle", "queued": true}},
+			{"name": "igor.entrypoint", "parameters": {"kind": "listener", "event": "Illuminate\\Database\\Events\\MigrationsEnded", "method": "onMigrated", "queued": true}}]},
+		"job.App\\Jobs\\ProcessPodcast": {"class": "App\\Jobs\\ProcessPodcast", "tags": [
+			{"name": "igor.entrypoint", "parameters": {"kind": "job", "method": "__invoke"}}]},
+		"App\\Services\\Clock": {"class": "App\\Services\\Clock", "shared": true, "tags": []},
+		"command": {"class": "App\\Console\\Command", "tags": [{"name": "console.command"}, {"name": "igor.entrypoint"}]}
+	}}`
+	aud := NewAuditor(config.Config{})
+	aud.Symfony = loadEntryPointContainer(t, raw)
+	aud.Symfony.Framework = FrameworkLaravel
+
+	want := []EntryPoint{
+		{Class: `App\Http\Controllers\OldController`, Via: "controller", Context: ContextRequest},
+		{Class: `App\Http\Controllers\PageController`, Via: "controller", Context: ContextRequest},
+		{Class: `App\Http\Middleware\Tenant`, Methods: middlewareMethods, Via: "middleware", Context: ContextRequest},
+		{Class: `App\Jobs\ProcessPodcast`, Methods: []string{"__invoke"}, Via: "queue job", Context: ContextQueue},
+		{Class: `App\Listeners\AuditListener`, Methods: []string{"onLogin"}, Via: `Illuminate\Auth\Events\Login`, Context: ContextRequest},
+		{Class: `App\Listeners\AuditListener`, Methods: []string{"onJob"}, Via: `Illuminate\Queue\Events\JobProcessing`, Context: ContextQueue},
+		{Class: `App\Listeners\AuditListener`, Methods: []string{"onQueued"}, Via: `Illuminate\Queue\Events\JobQueued`, Context: ContextRequest},
+		{Class: `App\Listeners\AuditListener`, Methods: []string{"handle"}, Via: `eloquent.created: App\Models\User`, Context: ContextRequest},
+		{Class: `App\Listeners\SendWelcomeMail`, Methods: []string{"handle"}, Via: `Illuminate\Auth\Events\Registered`, Context: ContextQueue},
+		// Queued from an Artisan event, it still runs in the queue worker
+		{Class: `App\Listeners\SendWelcomeMail`, Methods: []string{"onMigrated"}, Via: `Illuminate\Database\Events\MigrationsEnded`, Context: ContextQueue},
+	}
+	if got := aud.requestEntryPoints(); !reflect.DeepEqual(got, want) {
+		t.Errorf("entry points:\n got %+v\nwant %+v", got, want)
+	}
+}
+
+// On Laravel the walk starts from the middlewares, listeners and queued jobs igor:dump tags: what
+// they call is promoted, in the request or the queue context, while what only the service provider
+// calls at boot, or a listener of an Artisan event, is not.
+func TestMarkReachability_FromLaravelEntryPoints(t *testing.T) {
+	bridge := loadEntryPointContainer(t, laravelEntryPointContainer)
+	bridge.Framework = FrameworkLaravel
+	aud := NewAuditor(config.Config{})
+	aud.UseFramework(bridge)
+	path := filepath.Join("..", "..", "test", "fixtures", "reachability_entry_laravel.php")
+	findings, err := aud.Audit(path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	results := []symbol.AuditStatus{{FilePath: path, Findings: findings}}
+	aud.MarkReachability(results)
+
+	got := make(map[string][3]string)
+	for _, f := range results[0].Findings {
+		got[f.ContextClass+"::"+f.ContextMethod] = [3]string{f.Reachability, f.ReachedFrom, f.ReachedContext}
+	}
+	want := map[string][3]string{
+		`App\Support\Metrics::countRequest`: {"HIGH", `App\Http\Middleware\CountRequests::handle (middleware)`, ContextRequest},
+		`App\Support\Metrics::countLogin`:   {"HIGH", `App\Listeners\CountLogins::handle (Illuminate\Auth\Events\Login)`, ContextRequest},
+		`App\Support\Metrics::countMail`:    {"HIGH", `App\Listeners\SendWelcomeMail::handle (Illuminate\Auth\Events\Registered)`, ContextQueue},
+		`App\Support\Metrics::countJob`:     {"HIGH", `App\Jobs\ProcessPodcast::handle (queue job)`, ContextQueue},
+		// Only an Artisan event listener and the provider's boot() call them: not promoted, and
+		// not ranked down either
+		`App\Support\Metrics::countMigration`: {"", "", ""},
+		`App\Support\Metrics::tag`:            {"", "", ""},
+	}
+	for method, w := range want {
+		if g, ok := got[method]; !ok || g != w {
+			t.Errorf("%s: got %v (reported: %v), want %v", method, g, ok, w)
+		}
 	}
 }
 
