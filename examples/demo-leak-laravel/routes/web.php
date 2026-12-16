@@ -1,6 +1,7 @@
 <?php
 
 use App\Http\Controllers\LeakDemoController;
+use App\Http\Middleware\CountVisits;
 use Illuminate\Support\Facades\Route;
 
 Route::controller(LeakDemoController::class)->group(function () {
@@ -24,4 +25,5 @@ Route::controller(LeakDemoController::class)->group(function () {
     Route::get('/stale-container', 'staleContainer');
     Route::get('/stale-config', 'staleConfig');
     Route::get('/static-array', 'staticArray');
+    Route::get('/middleware-leak', 'middlewareLeak')->middleware(CountVisits::class);
 });

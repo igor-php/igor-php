@@ -24,8 +24,8 @@ type EntryPoint struct {
 	PublicOnly bool
 	// Via is what calls the entry point: the event, or the tag.
 	Via string
-	// Context is where the entry point runs: ContextRequest or ContextMessenger, or empty when its
-	// events are unknown (a map written by an older bundle).
+	// Context is where the entry point runs: ContextRequest, ContextMessenger or ContextQueue, or
+	// empty when its events are unknown (a map written by an older bundle).
 	Context string
 }
 
@@ -35,6 +35,8 @@ const (
 	ContextRequest = "request"
 	// ContextMessenger is the message consumed by a Messenger worker (messenger:consume).
 	ContextMessenger = "messenger"
+	// ContextQueue is the job consumed by a Laravel queue worker (queue:work).
+	ContextQueue = "queue"
 )
 
 // messengerEventPrefix starts the events the Messenger worker dispatches (WorkerStartedEvent...).
@@ -51,18 +53,28 @@ func eventContext(event string) string {
 // entryTagController marks the controllers registered as services (AbstractController, #[AsController]).
 const entryTagController = "controller.service_arguments"
 
-// requestEntryPoints lists the request entry points of the Symfony container: controllers, event
-// listeners and subscribers (but not of console events), and Messenger handlers. It returns nil
-// outside Symfony, where reachability keeps starting from application code.
+// requestEntryPoints lists the request entry points of the framework map. On Symfony: controllers,
+// event listeners and subscribers (but not of console events), Messenger handlers and the other
+// tagged services. On Laravel: the controllers, middlewares, event listeners and queued jobs
+// igor:dump tags. It returns nil without a framework map, where reachability keeps starting from
+// application code.
 func (a *Auditor) requestEntryPoints() []EntryPoint {
-	if a.Symfony == nil || a.Symfony.Framework != FrameworkSymfony || a.Symfony.Container == nil {
+	if a.Symfony == nil || a.Symfony.Container == nil {
 		return nil
 	}
+	if a.Symfony.Framework != FrameworkSymfony && a.Symfony.Framework != FrameworkLaravel {
+		return nil
+	}
+	laravel := a.Symfony.Framework == FrameworkLaravel
 
 	var entries []EntryPoint
 	for id, def := range a.Symfony.Container.Definitions {
 		class := normalizeClassName(def.Class)
 		if class == "" || def.IsExcluded() || OutOfRequestCategory(id, def) != "" || isDevOnlyClass(class) {
+			continue
+		}
+		if laravel {
+			entries = append(entries, laravelEntryPoints(class, def)...)
 			continue
 		}
 		if def.HasTag(entryTagController) {
@@ -466,13 +478,13 @@ func markReachable(results []symbol.AuditStatus, reached map[string]reach) {
 	}
 }
 
-// contextRank orders the contexts: the request first, then Messenger, then unknown (entry points
+// contextRank orders the contexts: the request first, then the workers (Messenger, Laravel queue), then unknown (entry points
 // whose events are unknown, or application code without entry points).
 func contextRank(context string) int {
 	switch context {
 	case ContextRequest:
 		return 0
-	case ContextMessenger:
+	case ContextMessenger, ContextQueue:
 		return 1
 	}
 	return 2

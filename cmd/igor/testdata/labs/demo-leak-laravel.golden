@@ -10,6 +10,8 @@ app/Http/Controllers/LeakDemoController.php | App\Http\Controllers\LeakDemoContr
 app/Http/Controllers/LeakDemoController.php | App\Http\Controllers\LeakDemoController::superglobals | WARNING | Usage of PHP Superglobal $_GET is discouraged in Worker mode.
 app/Http/Controllers/LeakDemoController.php | App\Http\Controllers\LeakDemoController::superglobals | WARNING | Usage of PHP Superglobal $_GET is discouraged in Worker mode.
 app/Http/Controllers/LeakDemoController.php | App\Http\Controllers\LeakDemoController::superglobals | WARNING | Usage of PHP Superglobal $_GET is discouraged in Worker mode.
+app/Http/Middleware/CountVisits.php | App\Http\Middleware\CountVisits::handle | ERROR | Mutation of state 'static::$visits' in CountVisits::handle()
+app/Jobs/RebuildReport.php | App\Jobs\RebuildReport::handle | ERROR | Mutation of state 'static::$built' in RebuildReport::handle()
 app/Services/ClosureLeakService.php | App\Services\ClosureLeakService::addListener | ERROR | Mutation of state 'listeners' in ClosureLeakService::addListener()
 app/Services/DestructorLeakService.php | App\Services\DestructorLeakService::__destruct | ERROR | Usage of __destruct() magic method is dangerous in Worker mode.
 app/Services/FakeEntityManager.php | App\Services\FakeFilters::disable | ERROR | Mutation of state 'disabledFilters' in FakeFilters::disable()

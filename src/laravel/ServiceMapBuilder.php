@@ -20,8 +20,16 @@ use Illuminate\Contracts\Foundation\Application;
  */
 final class ServiceMapBuilder
 {
-    /** Tag of the classes that run in the worker for every request without persisting (controllers). */
+    /**
+     * Tag of the classes whose code the framework runs in the worker without them persisting:
+     * controllers, middlewares, event listeners and queued jobs. Its parameters say which methods
+     * run and when ('kind', and 'event', 'method' and 'queued' for a listener); igor starts its
+     * reachability walk from them.
+     */
     public const ENTRYPOINT_TAG = 'igor.entrypoint';
+
+    /** Laravel's queued job interface: such a job runs in a queue worker (queue:work), another long-running process. */
+    private const SHOULD_QUEUE = 'Illuminate\\Contracts\\Queue\\ShouldQueue';
 
     private const MAX_DEPTH = 10;
 
@@ -42,6 +50,9 @@ final class ServiceMapBuilder
 
     /** @var array<string, true> Files of the closure routes, which run in the worker without any class */
     private array $entrypointFiles = [];
+
+    /** @var array<string, string> Id of the definition of each entry point class */
+    private array $entrypointIds = [];
 
     /** @var array<string, string>|null Source code of the Octane listeners, by class */
     private ?array $listenerSources = null;
@@ -64,6 +75,7 @@ final class ServiceMapBuilder
 
         $this->definitions = [];
         $this->entrypointFiles = [];
+        $this->entrypointIds = [];
         $this->warm();
 
         [$instances, $scoped, $aliases] = (function () {
@@ -87,8 +99,12 @@ final class ServiceMapBuilder
             }
         }
 
-        // 3. Controllers are rebuilt for every request, but their code still runs in the worker
+        // 3. Controllers, middlewares, listeners and jobs are rebuilt for every request (or job), but
+        // their code still runs in the worker
         $this->addControllers();
+        $this->addMiddlewares();
+        $this->addListeners();
+        $this->addJobs();
 
         // 4. What persistent services retain through their constructor persists with them
         foreach ($this->definitions as $id => $definition) {
@@ -208,9 +224,230 @@ final class ServiceMapBuilder
             }
             $class = explode('@', $action)[0];
             if (class_exists($class)) {
-                $this->addDefinition('controller.' . $class, $class, false, [['name' => self::ENTRYPOINT_TAG]]);
+                $this->addEntryPoint('controller', $class, ['kind' => 'controller']);
             }
         }
+    }
+
+    /**
+     * Registers an entry point class, tagged with what runs it. A class already in the map (a
+     * singleton middleware) gets the tag on its own definition, so it is still audited as persistent.
+     */
+    private function addEntryPoint(string $kind, string $class, array $parameters): void
+    {
+        $tag = ['name' => self::ENTRYPOINT_TAG, 'parameters' => $parameters];
+        $id = $this->entrypointIds[$class] ?? null;
+        if ($id === null) {
+            foreach ($this->definitions as $definitionId => $definition) {
+                if ($definition['class'] === $class) {
+                    $id = $definitionId;
+                    break;
+                }
+            }
+        }
+        if ($id === null) {
+            $id = $kind . '.' . $class;
+            $this->addDefinition($id, $class, false);
+            if (!isset($this->definitions[$id])) {
+                return;
+            }
+        }
+        $this->entrypointIds[$class] = $id;
+        if (!in_array($tag, $this->definitions[$id]['tags'], true)) {
+            $this->definitions[$id]['tags'][] = $tag;
+        }
+    }
+
+    /**
+     * Middlewares run for every request: the global ones, and those of each route (its groups and
+     * aliases resolved by the router). handle() runs before the response, terminate() after it.
+     * The middlewares a controller declares itself are left out: reading them builds the controller.
+     */
+    private function addMiddlewares(): void
+    {
+        $names = [];
+        $kernel = 'Illuminate\\Contracts\\Http\\Kernel';
+        if ($this->app->bound($kernel)) {
+            try {
+                $http = $this->app->make($kernel);
+                if (method_exists($http, 'getMiddleware')) {
+                    $names = array_merge($names, $http->getMiddleware());
+                }
+            } catch (\Throwable $e) {
+                $this->warnings[] = sprintf('Could not read the global middlewares: %s', $e->getMessage());
+            }
+        }
+
+        if ($this->app->bound('router')) {
+            $router = $this->app['router'];
+            foreach ($router->getRoutes() as $route) {
+                if (!method_exists($router, 'resolveMiddleware') || !method_exists($route, 'middleware')) {
+                    break;
+                }
+                try {
+                    $excluded = method_exists($route, 'excludedMiddleware') ? $route->excludedMiddleware() : [];
+                    $names = array_merge($names, $router->resolveMiddleware($route->middleware(), $excluded));
+                } catch (\Throwable $e) {
+                    $this->warnings[] = sprintf('Could not resolve the middlewares of route %s: %s', $route->uri(), $e->getMessage());
+                }
+            }
+        }
+
+        foreach ($names as $name) {
+            if (!is_string($name)) {
+                continue;
+            }
+            // 'throttle:60,1' resolves to 'Illuminate\Routing\Middleware\ThrottleRequests:60,1'
+            $class = explode(':', $name, 2)[0];
+            if (class_exists($class)) {
+                $this->addEntryPoint('middleware', $class, ['kind' => 'middleware']);
+            }
+        }
+    }
+
+    /**
+     * Event listeners registered on the dispatcher, discovered ones included: the method Laravel
+     * calls for each event, and whether the listener is queued (it then runs in a queue worker).
+     */
+    private function addListeners(): void
+    {
+        if (!$this->app->bound('events')) {
+            return;
+        }
+        $events = $this->app['events'];
+        if (!method_exists($events, 'getRawListeners')) {
+            return;
+        }
+
+        foreach ($events->getRawListeners() as $event => $listeners) {
+            foreach ((array) $listeners as $listener) {
+                [$class, $method] = $this->listenerCallable($listener);
+                if ($class === null || !class_exists($class)) {
+                    continue;
+                }
+                $this->addEntryPoint('listener', $class, [
+                    'kind' => 'listener',
+                    'event' => (string) $event,
+                    'method' => $method,
+                    'queued' => is_a($class, self::SHOULD_QUEUE, true),
+                ]);
+            }
+        }
+    }
+
+    /**
+     * Returns the class and method of a listener like Dispatcher::createClassCallable() does:
+     * 'Class@method', [Class, method], or a class whose handle() (or else __invoke()) is called.
+     * A closure has no class: [null, null].
+     *
+     * @return array{0: ?string, 1: ?string}
+     */
+    private function listenerCallable(mixed $listener): array
+    {
+        if (is_array($listener) && isset($listener[0], $listener[1]) && is_string($listener[1])) {
+            $class = is_object($listener[0]) ? get_class($listener[0]) : $listener[0];
+
+            return is_string($class) ? [$class, $listener[1]] : [null, null];
+        }
+        if (is_object($listener) && !$listener instanceof Closure) {
+            return [get_class($listener), '__invoke'];
+        }
+        if (!is_string($listener)) {
+            return [null, null];
+        }
+
+        [$class, $method] = array_pad(explode('@', $listener, 2), 2, null);
+        if ($method === null || $method === '') {
+            $method = class_exists($class) && !method_exists($class, 'handle') ? '__invoke' : 'handle';
+        }
+
+        return [$class, $method];
+    }
+
+    /**
+     * Queued jobs run in a queue worker: handle() (or __invoke()) of the ShouldQueue classes of
+     * the application. They are not in the container, so app/ is scanned for them. Queued
+     * listeners are already tagged as listeners.
+     */
+    private function addJobs(): void
+    {
+        if (!interface_exists(self::SHOULD_QUEUE) || !method_exists($this->app, 'path')) {
+            return;
+        }
+        $path = $this->app->path();
+        if (!is_string($path) || !is_dir($path)) {
+            return;
+        }
+
+        $files = new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($path, \FilesystemIterator::SKIP_DOTS));
+        foreach ($files as $file) {
+            if (!$file->isFile() || $file->getExtension() !== 'php') {
+                continue;
+            }
+            $class = $this->declaredClass($file->getPathname());
+            if ($class === null || isset($this->entrypointIds[$class])) {
+                continue;
+            }
+            try {
+                if (!class_exists($class)) {
+                    continue;
+                }
+                $reflection = new \ReflectionClass($class);
+            } catch (\Throwable) {
+                continue;
+            }
+            if ($reflection->isAbstract() || !$reflection->implementsInterface(self::SHOULD_QUEUE)) {
+                continue;
+            }
+            // A mailable or a notification is queued too, but has no handle(): the framework job sending it is the entry point
+            $method = $reflection->hasMethod('handle') ? 'handle' : ($reflection->hasMethod('__invoke') ? '__invoke' : null);
+            if ($method !== null) {
+                $this->addEntryPoint('job', $class, ['kind' => 'job', 'method' => $method]);
+            }
+        }
+    }
+
+    /** Returns the first class a PHP file declares, read from its tokens without loading it. */
+    private function declaredClass(string $file): ?string
+    {
+        $code = @file_get_contents($file);
+        if ($code === false) {
+            return null;
+        }
+
+        $namespace = '';
+        $tokens = \PhpToken::tokenize($code);
+        $count = count($tokens);
+        for ($i = 0; $i < $count; $i++) {
+            $token = $tokens[$i];
+            if ($token->is(T_NAMESPACE)) {
+                $namespace = '';
+                for ($i++; $i < $count && !$tokens[$i]->is([';', '{']); $i++) {
+                    if ($tokens[$i]->is([T_STRING, T_NAME_QUALIFIED])) {
+                        $namespace .= $tokens[$i]->text;
+                    }
+                }
+                continue;
+            }
+            if (!$token->is(T_CLASS)) {
+                continue;
+            }
+            // Skip Foo::class and new class (...) {}
+            $previous = $i - 1;
+            while ($previous >= 0 && $tokens[$previous]->isIgnorable()) {
+                $previous--;
+            }
+            if ($previous >= 0 && $tokens[$previous]->is([T_DOUBLE_COLON, T_NEW])) {
+                continue;
+            }
+            for ($next = $i + 1; $next < $count && $tokens[$next]->isIgnorable(); $next++) {
+            }
+            if ($next < $count && $tokens[$next]->is(T_STRING)) {
+                return ltrim($namespace . '\\' . $tokens[$next]->text, '\\');
+            }
+        }
+
+        return null;
     }
 
     /** Lists the services a class receives in its constructor, registering the ones it retains. */
