@@ -18,6 +18,8 @@ variable declared `global $x;`, persists too: the worker script keeps its global
 
 A property written without being assigned counts too, and the finding sits on the property: one passed where a built-in takes a reference (`sort($this->items)`, `array_push()`, `array_pop()`, the `$matches` of `preg_match()`), one a `foreach` iterates by reference (`foreach ($this->lines as &$line)`), one that loses an entry (`unset($this->handlers[$name])`).
 
+A local bound by reference is another name of what it is bound to: `$first = &$this->rows[0]`, or a destructuring by reference (`[&$first] = $this->rows`, `list()`, keyed and nested forms). Bound to an entry of a global variable, a write to the local is reported as `Mutation of global variable`. Bound to a property or a static property, nothing is reported in the class: the callers of the method keep their `DetectSingletonMutation` error.
+
 In a `finally` block, an `array_pop()`, an `array_shift()` or the `unset()` of an entry is left alone only when it pairs with one addition of the same method that is sure to have run: `$this->stack[] = $item` before the `try`, or as the first statement of the `try` block when it calls nothing. Any other is reported.
 
 **Fix**, from best to acceptable:
@@ -57,6 +59,8 @@ the value per call (`$translator->trans($id, [], null, $locale)`), or build a de
 Igor reports nothing when the method changes nothing that outlives the request (it only writes to the database, the session or the current request), or when its writes are already reported, or left alone on purpose, in the class that makes them. Fix the `StateMutation` of the dependency, not its callers. A baseline entry, `@igor-ignore` or `#[WorkerSafe]` on that write silences its callers too.
 
 An ERROR means igor read the method and found a change that nothing else reports. It also means igor could not name a method to read (untyped property, receiver returned by a getter, local reference).
+
+A property the method binds to a local by reference is such a change: `$first = &$this->rows[0]` or `[&$first] = $this->rows`. The binding alone counts, whether or not the method then writes `$first`.
 
 A WARNING means igor could not read the method and goes by its name. That happens when the class is not audited (vendor code, or another file when igor audits a single file), when an interface or an abstract class has no audited implementation, when the method comes from a trait or an unread parent, or when a subclass igor could not read may override it. The advice names the method: read it yourself.
 
@@ -179,6 +183,8 @@ memoization independent of the request.
 
 **Fix**: the framework request (`Request $request` argument, `RequestStack::getCurrentRequest()`,
 Laravel `request()`). Reading `$_ENV` is allowed; writing it is not.
+
+Binding a local to `$_ENV` by reference is a write: `$env = &$_ENV`, or a destructuring by reference such as `['TENANT' => &$tenant] = $_ENV`.
 
 ## ExecutionTerminator
 

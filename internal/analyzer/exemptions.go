@@ -164,6 +164,23 @@ func destructuringTargets(list *sitter.Node) []*sitter.Node {
 	return out
 }
 
+// referenceTargets lists what a destructuring binds by reference ([&$first, [&$second]] = ...),
+// through the destructurings it nests.
+func referenceTargets(list *sitter.Node) []*sitter.Node {
+	var out []*sitter.Node
+	for _, target := range destructuringTargets(list) {
+		switch target.Kind() {
+		case "list_literal":
+			out = append(out, referenceTargets(target)...)
+		case "by_ref":
+			if bound := lastNamedChild(target); bound != nil {
+				out = append(out, bound)
+			}
+		}
+	}
+	return out
+}
+
 // foreachTargets lists what a foreach writes on each iteration: its value, and its key when it
 // has one. They may be a property ($this->current), a destructuring or a reference.
 func foreachTargets(foreach *sitter.Node) []*sitter.Node {
@@ -224,7 +241,12 @@ func (v *PHPVisitor) isEnvRead(n *sitter.Node) bool {
 	}
 	switch parent.Kind() {
 	case "assignment_expression", "augmented_assignment_expression":
-		return !sameNode(parent.ChildByFieldName("left"), target)
+		left := parent.ChildByFieldName("left")
+		if left != nil && left.Kind() == "list_literal" && len(referenceTargets(left)) > 0 {
+			// ['TENANT' => &$tenant] = $_ENV aliases an entry, as $tenant = &$_ENV['TENANT'] does
+			return false
+		}
+		return !sameNode(left, target)
 	case "reference_assignment_expression", "update_expression", "unset_statement", "by_ref":
 		// $env = &$_ENV aliases it: writes through $env change the process environment
 		return false

@@ -29,6 +29,18 @@ var unmarkedChanges = map[string][]string{
 	},
 	"a reference bound to $GLOBALS: the rule reports the writes made through it": {
 		`global_state.php App\Service\ReferenceEdgeCases::aliasOfAGlobal`,
+		`destructuring_by_reference.php App\Seating\SeatingPlan::setHouseRule`,
+	},
+	"a property, static or not, bound to a local by =& or by a destructuring by reference": {
+		`destructuring_by_reference.php App\Seating\SeatingPlan::setFrontRow`,
+		`destructuring_by_reference.php App\Seating\SeatingPlan::setFirstRow`,
+		`destructuring_by_reference.php App\Seating\SeatingPlan::addToSection`,
+		`destructuring_by_reference.php App\Seating\SeatingPlan::setSecondRow`,
+		`destructuring_by_reference.php App\Seating\SeatingPlan::setCornerSeat`,
+		`destructuring_by_reference.php App\Seating\SeatingPlan::setFirstAisle`,
+		`destructuring_by_reference.php App\Seating\SeatingPlan::addToGate`,
+		`destructuring_by_reference.php App\Seating\SeatingPlan::setSecondAisle`,
+		`destructuring_by_reference.php App\Seating\SeatingPlan::setAisleSide`,
 	},
 	"a first-class callable of a function that changes the process: nothing is called": {
 		`global_state.php App\Service\CallableEdgeCases::callables`,

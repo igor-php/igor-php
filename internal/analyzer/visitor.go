@@ -163,6 +163,7 @@ func (v *PHPVisitor) walk(n *sitter.Node) {
 		v.handleMethodOrFunction(n, nodeType)
 	case "assignment_expression", "augmented_assignment_expression":
 		v.handleAssignment(n)
+		v.bindDestructuredGlobals(n)
 	case "update_expression", "foreach_statement":
 		v.handleMutation(n)
 	case "unset_statement":
@@ -293,6 +294,37 @@ func (v *PHPVisitor) handleGlobalReference(n *sitter.Node) {
 	}
 	if statement := n.Parent(); statement != nil && runsOnEveryPath(statement) {
 		delete(v.globalVars, name)
+	}
+}
+
+// bindDestructuredGlobals binds to the global scope the locals a destructuring makes another name
+// of an entry of a global variable ([&$first] = $GLOBALS['hosts']), as =& does, and unbinds them
+// when a destructuring on every path makes them another name of something else. It runs once the
+// destructuring is handled: the binding writes nothing, what is written through the local does.
+func (v *PHPVisitor) bindDestructuredGlobals(n *sitter.Node) {
+	left := n.ChildByFieldName("left")
+	if left == nil || left.Kind() != "list_literal" {
+		return
+	}
+	source := globalWriteBase(n.ChildByFieldName("right"))
+	global := source != nil && v.isGlobalVariable(source)
+	if !global {
+		if statement := n.Parent(); statement == nil || !runsOnEveryPath(statement) {
+			return
+		}
+	}
+	for _, target := range referenceTargets(left) {
+		if target.Kind() != "variable_name" {
+			continue
+		}
+		if !global {
+			delete(v.globalVars, v.getContent(target))
+			continue
+		}
+		if v.globalVars == nil {
+			v.globalVars = make(map[string]bool)
+		}
+		v.globalVars[v.getContent(target)] = true
 	}
 }
 
@@ -1001,7 +1033,7 @@ func isSuperglobal(name string) bool {
 }
 
 func (v *PHPVisitor) handleMutation(n *sitter.Node) {
-	if n == nil {
+	if n == nil || rebindsALocal(n) {
 		return
 	}
 	// The global scope outlives the object: a readonly class or a constructor writing it still
@@ -1182,6 +1214,16 @@ func (v *PHPVisitor) skipsMutations() bool {
 		fullName = v.namespace + "\\" + v.curClass
 	}
 	return v.engine != nil && v.engine.IsSafeNamespace(fullName)
+}
+
+// rebindsALocal reports a local a destructuring binds by reference ([&$first] = $rows): it makes
+// the name point elsewhere and writes nothing through what the name pointed to before.
+func rebindsALocal(n *sitter.Node) bool {
+	if n.Kind() != "by_ref" || n.Parent() == nil || n.Parent().Kind() != "list_literal" {
+		return false
+	}
+	target := lastNamedChild(n)
+	return target != nil && target.Kind() == "variable_name"
 }
 
 // writeTargets lists what a write node writes when it writes several things at once, or nil:

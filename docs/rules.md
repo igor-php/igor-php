@@ -45,6 +45,8 @@ Igor reads the method on the class the container injects into the caller, so a p
 
 Igor checks each write on its own: a finding that sits next to it for something else (another property, another statement on the same line) does not cover it. Removing a whole property with `unset($this->items)` is covered when the writes to that property are reported. Removing one entry (`unset($this->items[$key])`) is a write of its own, reported as a `StateMutation` in the class that makes it.
 
+A local bound to a property by reference is a change that nothing reports where it happens. That covers `$first = &$this->rows[0]` and a destructuring by reference: `[&$first] = $this->rows`, `list()`, keyed and nested forms, on a static property too. The binding alone counts: whatever is written to `$first` afterwards is written to the property. A call to that method from another service stays an error.
+
 A method cannot be read when its class is not audited: a vendor class outside the safe namespaces, an excluded file, or the other files of the project when igor [audits a single file](usage.md). The same goes for an interface or an abstract class with no audited implementation, for a method that comes from a trait or from a parent igor does not read, and for a caller that receives several services of the same type.
 
 A subclass that overrides the method is read like any other class. The warning only remains when igor cannot read that subclass, and its advice says so.
@@ -92,6 +94,10 @@ Registry::$items[] = $val;
 [$this->id, $this->name] = $row;
 $GLOBALS['tenant'] = $tenant;
 ```
+
+A reference makes a local another name of what it is bound to. Once a local is bound to an entry of a global variable, by `$first = &$GLOBALS['hosts'][0]` or by a destructuring by reference (`[&$first] = $GLOBALS['hosts']`), a write to that local is reported as a write to the global scope.
+
+A local bound the same way to a property (`[&$first] = $this->rows`) is not reported here. The method counts as changing state, so [a call to it from another service](#dependency-mutation-detectsingletonmutation) stays reported.
 
 A property can be written without being assigned. Igor reports three such forms, on the property itself:
 
@@ -196,7 +202,7 @@ static $counter = 0;
 
 **Impact:** 🟡 Warning
 
-Direct access to legacy superglobals instead of injecting or using the framework's Request object. Reading `$_ENV` is not reported, since it holds the process environment rather than request data; writing to it (`$_ENV[...] = ...`, `unset($_ENV[...])`, `$env = &$_ENV`, `foreach ($_ENV as &$v)`, `array_pop($_ENV)` and the other by-reference functions) still is.
+Direct access to legacy superglobals instead of injecting or using the framework's Request object. Reading `$_ENV` is not reported, since it holds the process environment rather than request data; writing to it (`$_ENV[...] = ...`, `unset($_ENV[...])`, `$env = &$_ENV`, `['TENANT' => &$tenant] = $_ENV`, `foreach ($_ENV as &$v)`, `array_pop($_ENV)` and the other by-reference functions) still is.
 
 ```php
 $_GET['id'];

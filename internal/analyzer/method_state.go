@@ -537,6 +537,10 @@ func (s *stateSummarizer) assignment(n *sitter.Node) bool {
 	if left == nil {
 		return false
 	}
+	if s.bindDestructured(n) {
+		// [&$first] = $this->rows writes no target: the binding is the change, as for =&
+		s.change(n)
+	}
 	if s.writesState(left) {
 		return true
 	}
@@ -630,6 +634,34 @@ func (s *stateSummarizer) bindByReference(n *sitter.Node) {
 	}
 }
 
+// bindDestructured is bindByReference for a destructuring that binds locals by reference:
+// [&$first] = $rows makes $first another name of $rows[0], as $first = &$rows[0] does. It
+// reports one that binds a local to the object's own state. A property bound the same way
+// ([&$this->first] = $this->rows) is a write of that property, recorded as such.
+func (s *stateSummarizer) bindDestructured(n *sitter.Node) bool {
+	left, right := n.ChildByFieldName("left"), n.ChildByFieldName("right")
+	if left == nil || left.Kind() != "list_literal" {
+		return false
+	}
+	bound := referenceTargets(left)
+	if len(bound) == 0 {
+		return false
+	}
+	local := false
+	for _, target := range bound {
+		local = local || !s.v.writesOwnState(target)
+	}
+	for _, side := range append(bound, right) {
+		name := rootVariable(s.v, side)
+		if name == "" || name == "$this" {
+			continue
+		}
+		s.safeLocals[name], s.containers[name] = false, false
+		s.tainted[name], s.opaque[name] = true, true
+	}
+	return local && s.v.derivesFromOwnState(right)
+}
+
 // loopKinds are the statements whose body may run again after it reassigned a local.
 var loopKinds = map[string]bool{
 	"foreach_statement": true, "for_statement": true, "while_statement": true, "do_statement": true,
@@ -650,6 +682,7 @@ func (s *stateSummarizer) enterLoop(loop *sitter.Node) {
 			case left == nil:
 			case left.Kind() == "list_literal":
 				s.distrust(left)
+				s.bindDestructured(n)
 			case left.Kind() == "variable_name":
 				name := s.v.getContent(left)
 				class, safe := "", false
