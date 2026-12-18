@@ -16,6 +16,10 @@ value stays for the next requests. A write through a destructuring (`[$this->a, 
 counts the same as a plain assignment. A write to the global scope, through `$GLOBALS['x']` or a
 variable declared `global $x;`, persists too: the worker script keeps its global variables.
 
+An object a property holds is not the property. Changing it through a local reports nothing on the property: `foreach ($this->items as $item)` or a destructuring by value (`[$item] = $this->items`, `list()`, keyed and nested forms), then `$item->active = false` or `$item->setActive(false)`. The method still counts as changing state, so the callers of the method keep their `DetectSingletonMutation` error.
+
+A destructuring that writes a property or an entry counts as the plain assignment does: `[$item->active, $item->label] = $row` through such a local is a change of the method, and `[$person->first, $person->last] = explode(' ', $name, 2)` is a change to the `$person` parameter.
+
 A property written without being assigned counts too, and the finding sits on the property: one passed where a built-in takes a reference (`sort($this->items)`, `array_push()`, `array_pop()`, the `$matches` of `preg_match()`), one a `foreach` iterates by reference (`foreach ($this->lines as &$line)`), one that loses an entry (`unset($this->handlers[$name])`).
 
 A local bound by reference is another name of what it is bound to: `$first = &$this->rows[0]`, or a destructuring by reference (`[&$first] = $this->rows`, `list()`, keyed and nested forms). Bound to an entry of a global variable, a write to the local is reported as `Mutation of global variable`. Bound to a property or a static property, nothing is reported in the class: the callers of the method keep their `DetectSingletonMutation` error.

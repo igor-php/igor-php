@@ -310,7 +310,13 @@ func (s *stateSummarizer) ownTargets(target *sitter.Node, out *[]*sitter.Node) {
 			s.ownTargets(element, out)
 		}
 		return
-	case "by_ref", "array_creation_expression", "array_element_initializer", "pair":
+	case "by_ref":
+		// [&$boat->moored] = $row binds, as =& does: it writes only a target of the object's own state
+		if bound := lastNamedChild(target); bound != nil && s.v.writesOwnState(bound) {
+			*out = append(*out, bound)
+		}
+		return
+	case "array_creation_expression", "array_element_initializer", "pair":
 		for i := uint(0); i < target.NamedChildCount(); i++ {
 			s.ownTargets(target.NamedChild(i), out)
 		}
@@ -532,7 +538,6 @@ func (s *stateSummarizer) bindWalked(call *sitter.Node) {
 }
 
 func (s *stateSummarizer) assignment(n *sitter.Node) bool {
-	v := s.v
 	left := n.ChildByFieldName("left")
 	if left == nil {
 		return false
@@ -542,10 +547,21 @@ func (s *stateSummarizer) assignment(n *sitter.Node) bool {
 		s.change(n)
 	}
 	if s.writesState(left) {
+		if left.Kind() == "list_literal" {
+			// [$this->berth, $visitor->berth] = ...: the other targets are written too
+			s.hold(n, left, n.ChildByFieldName("right"))
+		}
 		return true
 	}
-	right := n.ChildByFieldName("right")
-	if left.Kind() == "variable_name" {
+	s.hold(n, left, n.ChildByFieldName("right"))
+	return false
+}
+
+// hold records what the target left of the assignment n holds once it is given right.
+func (s *stateSummarizer) hold(n, left, right *sitter.Node) {
+	v := s.v
+	switch left.Kind() {
+	case "variable_name":
 		name := v.getContent(left)
 		if right != nil && right.Kind() == "variable_name" && (v.getContent(right) == "$this" || s.self[v.getContent(right)]) {
 			s.self[name] = true
@@ -569,16 +585,123 @@ func (s *stateSummarizer) assignment(n *sitter.Node) bool {
 		s.containers[name] = s.keptThrough(n, s.containers, name, s.isContainerCreation(right))
 		// $local = $index: a change through $local is a change to the parameter
 		s.alias(name, s.paramIndexes(right))
-	} else if name, local := s.fillsLocal(left); local {
-		// $entries['first'] = $index: a change through $entries is a change to the parameter
-		s.alias(name, s.paramIndexes(right))
-	} else if left.Kind() == "list_literal" {
-		// [$session, $palette] = $pair: either local now holds whatever the pair held
-		s.distrust(left)
-	} else if !s.copiesParam(left) {
-		s.mutateParam(rootVariable(v, left))
+	case "list_literal":
+		s.holdDestructured(n, left, right)
+	default:
+		s.holdEntry(left, s.paramIndexes(right))
 	}
-	return false
+}
+
+// holdEntry records a write to a property or an entry ($visitor->name, $entries['first']) that is
+// not the object's own state: a change to the parameter it is rooted at, or to the collection the
+// method built, which now holds the given parameters.
+func (s *stateSummarizer) holdEntry(target *sitter.Node, params []int) {
+	if s.writesState(target) {
+		return
+	}
+	if name, local := s.fillsLocal(target); local {
+		// $entries['first'] = $index: a change through $entries is a change to the parameter
+		s.alias(name, params)
+	} else if !s.copiesParam(target) {
+		s.mutateParam(rootVariable(s.v, target))
+	}
+}
+
+// holdDestructured records what the locals a destructuring fills by value hold. Given an array
+// literal, each one holds its own element ([$lead, $spare] = [$this->lead, new Planter()]). Given
+// anything else, each one may hold whatever that value holds: [$item] = $this->items copies the
+// handle of an object, not the object, as foreach does for its variable.
+func (s *stateSummarizer) holdDestructured(n, list, right *sitter.Node) {
+	if slots, values, ok := s.pairedByPosition(list, right); ok {
+		for i, target := range slots {
+			var value *sitter.Node
+			if i < len(values) {
+				value = values[i]
+			}
+			switch {
+			case target == nil:
+			case target.Kind() != "variable_name" && target.Kind() != "list_literal" && target.Kind() != "by_ref":
+				s.holdEntry(target, s.paramIndexes(value))
+			case value != nil && target.Kind() != "by_ref":
+				s.hold(n, target, value)
+			case target.Kind() == "list_literal":
+				// A missing element is null: [$a, [$visitor->moored]] = [1] still writes each target
+				s.holdEach(target, false, nil)
+			default:
+				s.distrust(target)
+			}
+		}
+		return
+	}
+	// [$session, $palette] = $pair: either local now holds whatever the pair held
+	s.holdEach(list, s.holdsOwnState(right), s.paramIndexes(right))
+}
+
+// pairedByPosition matches the elements of a destructuring with those of the array literal it is
+// given, by position. It gives up on a keyed form, on a spread or a reference in the literal, and
+// on a literal that reads a variable the destructuring fills ([$a, $b] = [$b, $a]): PHP builds
+// the whole literal before it fills the first one.
+func (s *stateSummarizer) pairedByPosition(list, value *sitter.Node) (slots, values []*sitter.Node, ok bool) {
+	if value == nil || value.Kind() != "array_creation_expression" {
+		return nil, nil, false
+	}
+	slots, keyed := listSlots(list)
+	if keyed {
+		return nil, nil, false
+	}
+	for i := uint(0); i < value.NamedChildCount(); i++ {
+		element := value.NamedChild(i)
+		if element.NamedChildCount() != 1 {
+			return nil, nil, false
+		}
+		switch element.NamedChild(0).Kind() {
+		case "variadic_unpacking", "by_ref":
+			return nil, nil, false
+		}
+		values = append(values, element.NamedChild(0))
+	}
+	filled, read := map[string]bool{}, map[string]bool{}
+	variableNames(s.v, list, filled)
+	variableNames(s.v, value, read)
+	for name := range filled {
+		if read[name] {
+			return nil, nil, false
+		}
+	}
+	return slots, values, true
+}
+
+// variableNames collects the names of the variables under n.
+func variableNames(v *PHPVisitor, n *sitter.Node, into map[string]bool) {
+	if n.Kind() == "variable_name" {
+		into[v.getContent(n)] = true
+		return
+	}
+	for i := uint(0); i < n.ChildCount(); i++ {
+		variableNames(v, n.Child(i), into)
+	}
+}
+
+// holdEach follows each local a destructuring fills by value, through the destructurings it
+// nests, and records each property or entry it writes. shared says the destructured value holds
+// the object's own state, params which parameters it holds.
+func (s *stateSummarizer) holdEach(list *sitter.Node, shared bool, params []int) {
+	for _, target := range destructuringTargets(list) {
+		switch target.Kind() {
+		case "list_literal":
+			s.holdEach(target, shared, params)
+		case "variable_name":
+			name := s.v.getContent(target)
+			s.distrust(target)
+			s.alias(name, params)
+			s.tainted[name] = s.tainted[name] || shared
+			s.opaque[name] = true
+		case "by_ref":
+			s.distrust(target)
+		default:
+			s.holdEntry(target, params)
+		}
+	}
 }
 
 // holdSafeObject notes whether the local name is still only ever assigned an object of a safe
@@ -607,11 +730,20 @@ func (s *stateSummarizer) keptThrough(assignment *sitter.Node, facts map[string]
 }
 
 // distrust stops taking the variables n assigns for an object of a safe namespace or for a
-// collection the method built.
+// collection the method built. A property or an entry it writes ([$parts[$i]] = ...) leaves the
+// variable it is reached from holding the same value, unless it binds it by reference.
 func (s *stateSummarizer) distrust(n *sitter.Node) {
-	if n.Kind() == "variable_name" {
+	switch n.Kind() {
+	case "variable_name":
 		name := s.v.getContent(n)
 		s.safeLocals[name], s.containers[name] = false, false
+		return
+	case "member_access_expression", "nullsafe_member_access_expression", "subscript_expression", "scoped_property_access_expression":
+		return
+	case "by_ref":
+		if name := rootVariable(s.v, lastNamedChild(n)); name != "" {
+			s.safeLocals[name], s.containers[name] = false, false
+		}
 		return
 	}
 	for i := uint(0); i < n.NamedChildCount(); i++ {
@@ -816,6 +948,11 @@ func (s *stateSummarizer) writesState(target *sitter.Node) bool {
 	}
 	if target == nil || target.Kind() == "variable_name" {
 		return false
+	}
+	if target.Kind() == "list_literal" {
+		var targets []*sitter.Node
+		s.ownTargets(target, &targets)
+		return len(targets) > 0
 	}
 	root := rootVariable(s.v, target)
 	return root != "" && (s.tainted[root] || s.self[root])
