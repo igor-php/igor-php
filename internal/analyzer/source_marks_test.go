@@ -263,10 +263,13 @@ class Tokenizer {
         }
     }
     public function forget(string $token): void {
-        unset($this->tokens[$token]); // mark:exempt
+        unset($this->tokens[$token]); // mark:reported
     }
-    public function drop(string $name): void {
-        unset($this->handlers[$name]);
+    public function wipe(): void {
+        unset($this->tokens); // mark:exempt
+    }
+    public function drop(): void {
+        unset($this->handlers);
     }
     public function register(string $name): void {
         $this->registry->addName($name); // mark:reported call:addname
@@ -341,9 +344,9 @@ class Reader {
 	}
 }
 
-// An unset() is settled by the reported writes of the property it empties: not by a write to a
-// property of the same name on another object, nor by a write its own method puts back. One the
-// developer vouches for is settled where it is.
+// The unset() of a whole property is settled by the reported writes of that property: not by a
+// write to a property of the same name on another object, nor by a write its own method puts
+// back. One the developer vouches for is settled where it is.
 func TestSourceMarks_UnsetFollowsItsOwnProperty(t *testing.T) {
 	code := `<?php
 namespace App;
@@ -357,12 +360,12 @@ class Drawer {
     public function fill(string $item): void {
         $this->tray->items[] = $item; // mark:reported
     }
-    public function take(string $key): void {
-        unset($this->items[$key]);
+    public function take(): void {
+        unset($this->items);
     }
-    public function quietTake(string $key): void {
+    public function quietTake(): void {
         // @igor-ignore
-        unset($this->items[$key]); // mark:accepted
+        unset($this->items); // mark:accepted
     }
     public function relabel(string $label, callable $work): mixed {
         $saved = $this->labels;
@@ -373,8 +376,8 @@ class Drawer {
             $this->labels = $saved; // mark:exempt
         }
     }
-    public function peel(string $key): void {
-        unset($this->labels[$key]);
+    public function peel(): void {
+        unset($this->labels);
     }
 }`
 	want := annotatedMarks(t, code)

@@ -128,6 +128,8 @@ func TestResolveDependencyMutations(t *testing.T) {
 		{"renameClonedChild", callDropped, "QueueHolder::setCopyName", "setCopyName() renames the index a shallow clone still shares"},
 		{"advanceBranchCursor", callDropped, "Cursor::advance", "setNext() calls advance() on either cursor, one of which moves"},
 		{"advanceFluentCursor", callDropped, "Cursor::advance", "setFluent() calls advance() on the moving cursor before reassigning the local"},
+		{"matchSlug", callDropped, "SlugMatcher::setLastMatch", "setLastMatch() has preg_match() fill its own property"},
+		{"countReplacements", callDropped, "SlugMatcher::setReplacedCount", "setReplacedCount() has str_replace() count into its own property"},
 
 		// An interface, an abstract class, a class with subclasses: every class the object may be is read
 		{"rateThroughInterface", callDropped, "", "RatingService, the only class implementing the interface, only writes to the database"},
@@ -163,8 +165,6 @@ func TestResolveDependencyMutations(t *testing.T) {
 		{"renameListedSharedIndex", callError, "", "setListedName() renames the shared index through the local array it put it in"},
 		{"countSharedEntries", callError, "", "setEntry() writes an entry of the shared collection through a local alias"},
 		{"countNestedSharedEntries", callError, "", "setNestedEntry() writes an entry of the shared collection held in a local array"},
-		{"matchSlug", callError, "", "setLastMatch() has preg_match() fill its own property, which nothing reports there"},
-		{"countReplacements", callError, "", "setReplacedCount() has str_replace() count into its own property, which nothing reports there"},
 	})
 }
 

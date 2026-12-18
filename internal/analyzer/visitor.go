@@ -71,8 +71,13 @@ type PHPVisitor struct {
 	source SourceMarks
 	// pass identifies this reading of the file among those the engine records
 	pass uint64
+	// finallyTakes are the array_pop(), array_shift() and unset() of an entry in a finally block, by
+	// the byte offset of the property they shorten: true when it takes back an addition of the method
+	finallyTakes map[int]bool
+	// takenBack are the additions a finally block takes back, by byte offset: each pairs with one cleanup
+	takenBack map[int]bool
 	// settledProps are the properties, as Class::prop, whose writes the class answers for in
-	// every method; unsets are the unset() of properties, which no rule reports
+	// every method; unsets are the unset() of whole properties, which no rule reports
 	settledProps      map[string]bool
 	unsets            []unsetNote
 	resetted          map[string]bool
@@ -110,6 +115,8 @@ func NewVisitor(content []byte, engine Engine) *PHPVisitor {
 		source:           SourceMarks{Writes: make(map[int]SourceMark), Calls: make(map[SourceCall]SourceMark)},
 		pass:             passes.Add(1),
 		settledProps:     make(map[string]bool),
+		finallyTakes:     make(map[int]bool),
+		takenBack:        make(map[int]bool),
 		localSharedVars:  make(map[string]bool),
 		localWrapperVars: make(map[string]bool),
 		engine:           engine,
@@ -558,6 +565,12 @@ func (v *PHPVisitor) handleUnset(n *sitter.Node) {
 			delete(v.globalVars, v.getContent(c))
 		}
 	}
+	for i := uint(0); i < n.NamedChildCount(); i++ {
+		// unset($this->items[$key]) takes an entry out of the property: a write like another
+		if target := n.NamedChild(i); target.Kind() == "subscript_expression" {
+			v.handlePropertyWrite(target, n)
+		}
+	}
 	if v.curMethod != "reset" {
 		v.noteUnset(n)
 		return
@@ -712,6 +725,11 @@ func (v *PHPVisitor) handleBareExit(n *sitter.Node) {
 }
 
 func (v *PHPVisitor) handleFunctionCall(n *sitter.Node) {
+	// sort($this->items), preg_match($pattern, $subject, $this->matches): the argument is written
+	for _, written := range v.byRefStateArguments(n) {
+		v.handlePropertyWrite(written, n)
+	}
+
 	nameNode := n.ChildByFieldName("function")
 	if nameNode == nil {
 		nameNode = n.ChildByFieldName("name")
@@ -969,7 +987,7 @@ func countArguments(n *sitter.Node) int {
 
 func (v *PHPVisitor) handleVariable(n *sitter.Node) {
 	name := v.getContent(n)
-	if isSuperglobal(name) && !isEnvRead(n, v.getContent) && !v.savesOrRestores(n) {
+	if isSuperglobal(name) && !v.isEnvRead(n) && !v.savesOrRestores(n) {
 		v.addFinding(n, symbol.RuleSuperglobalsUsage, fmt.Sprintf("Usage of PHP Superglobal %s is discouraged in Worker mode.", name), v.hint("superglobal", "Use the Symfony Request object ($request->query, $request->request, etc.) instead."), "WARNING")
 	}
 }
@@ -1000,6 +1018,7 @@ func (v *PHPVisitor) handleMutation(n *sitter.Node) {
 		for _, target := range targets {
 			v.handleMutation(target)
 		}
+		v.handlePropertyWrite(v.iteratedByReference(n), n)
 		return
 	}
 
@@ -1029,6 +1048,37 @@ func (v *PHPVisitor) handleMutation(n *sitter.Node) {
 			}
 		}
 	}
+}
+
+// handlePropertyWrite reports a property written without being assigned, on the property itself:
+// that is where the summary of the method locates the change. statement is the call, the unset()
+// or the foreach that writes it.
+func (v *PHPVisitor) handlePropertyWrite(target, statement *sitter.Node) {
+	for target != nil && target.Kind() == "subscript_expression" {
+		target = target.Child(0)
+	}
+	if target == nil || (target.Kind() != "member_access_expression" && target.Kind() != "scoped_property_access_expression") {
+		return
+	}
+	switch {
+	case v.curMethod == "reset":
+		// Sorting a property or dropping one entry empties nothing: reset() still owes it a reset
+		v.markSource(target, SourceExempt)
+	case v.isIgnoredLine(statement):
+		// The property may sit lines below the @igor-ignore that covers its statement
+		v.markSource(target, SourceAccepted)
+	default:
+		v.handleMutation(target)
+	}
+}
+
+// iteratedByReference returns what a foreach iterates when it binds a variable by reference
+// (foreach ($this->lines as &$line)): the loop writes it in place. Nil for any other node.
+func (v *PHPVisitor) iteratedByReference(n *sitter.Node) *sitter.Node {
+	if n.Kind() != "foreach_statement" || n.ChildCount() <= 2 || !v.collectVariables(n, map[string]bool{}) {
+		return nil
+	}
+	return n.Child(2)
 }
 
 // reportGlobalTargets reports the global variables written by an exempt destructuring
@@ -1492,11 +1542,15 @@ func (v *PHPVisitor) logMutation(n *sitter.Node, prop string, static bool) {
 // skipsWrite reports a write to a property the state rule leaves alone, and marks it when that
 // is on purpose.
 func (v *PHPVisitor) skipsWrite(n *sitter.Node, prop string, static bool) bool {
+	takesBack, cleanup := v.finallyTakes[int(n.StartByte())]
 	switch {
 	case v.workerSafeProps[prop]:
 		v.markSource(n, SourceExempt)
 		v.settleProperty(n, prop, static)
-	case static:
+	case takesBack:
+		// Takes back what the method added, which says nothing of the other methods
+		v.markSource(n, SourceExempt)
+	case static || cleanup:
 		return false
 	case v.readonlyProps[prop]:
 		// Never assigned twice, but the object it holds may take entries ($this->items[] = $x):
@@ -2397,7 +2451,7 @@ func (v *PHPVisitor) preScanFinallyCleanups(n *sitter.Node) {
 						}
 						v.finallyCleaned[prop] = true
 					}
-					v.markFinallyPops(n, child)
+					v.markFinallyTakes(n, child)
 				}
 			}
 		}
@@ -2408,27 +2462,209 @@ func (v *PHPVisitor) preScanFinallyCleanups(n *sitter.Node) {
 	preScanFinally(body)
 }
 
-// markFinallyPops marks the array_pop() or array_shift() of a finally block that takes back what
-// the method added to a property: the rules leave both alone, the property ends as it started.
-func (v *PHPVisitor) markFinallyPops(method, finally *sitter.Node) {
-	written := make(map[string]bool)
-	v.collectThisWrites(method, written)
+// markFinallyTakes sorts what a finally block takes off a property of the object or of its class.
+// A cleanup that pairs with an addition of the method takes it back, and the rules leave it
+// alone. Any other may shorten the property for good, and is reported as the write it is.
+func (v *PHPVisitor) markFinallyTakes(method, finally *sitter.Node) {
+	additions := v.additionsIn(method)
 	walkSameScope(finally, func(node *sitter.Node) {
-		if node.Kind() != "function_call_expression" {
-			return
-		}
-		popped := make(map[string]bool)
-		v.checkFinallyFunctionCall(node, popped)
-		for prop := range popped {
-			if !written[prop] || !v.finallyCleaned[prop] {
+		for _, taken := range v.takenIn(node) {
+			at := int(taken.node.StartByte())
+			if v.finallyTakes[at] {
+				// A finally block nested in another one is sorted once for each
 				continue
 			}
-			// The summary locates the change on the property the function takes by reference
-			for _, arg := range v.byRefStateArguments(node) {
-				v.markSource(arg, SourceExempt)
+			v.finallyTakes[at] = v.takesBack(method, finally, additions, taken)
+			if v.finallyTakes[at] {
+				v.markSource(taken.node, SourceExempt)
 			}
 		}
 	})
+}
+
+// takesBack pairs a cleanup with the nearest addition it undoes: the same end or entry of the
+// same target, sure to have run, and paired with no other cleanup.
+func (v *PHPVisitor) takesBack(method, finally *sitter.Node, additions []stateTake, taken stateTake) bool {
+	for i := len(additions) - 1; i >= 0; i-- {
+		added := additions[i]
+		at := int(added.node.StartByte())
+		if added.kind != taken.kind || added.target != taken.target || v.takenBack[at] || added.node.EndByte() > finally.StartByte() {
+			continue
+		}
+		if v.sureToRunBefore(method, added.node, taken.node) {
+			v.takenBack[at] = true
+			return true
+		}
+	}
+	return false
+}
+
+// sureToRunBefore reports an addition that has run whenever the cleanup taken runs. It stands
+// before the try in a block that holds both, under no loop, closure, catch or other try, and
+// under no condition the cleanup does not share. Or it opens the try block the cleanup closes.
+func (v *PHPVisitor) sureToRunBefore(method, added, taken *sitter.Node) bool {
+	shared := added.Parent()
+	for shared != nil && (shared.StartByte() > taken.StartByte() || shared.EndByte() < taken.EndByte()) {
+		if shared.Kind() == "try_statement" {
+			return false
+		}
+		shared = shared.Parent()
+	}
+	if shared == nil {
+		return false
+	}
+	switch shared.Kind() {
+	case "try_statement":
+		return opensTry(added, shared)
+	case "compound_statement":
+		addedGuards, ok := guardsOf(added, shared)
+		if !ok {
+			return false
+		}
+		takenGuards, ok := guardsOf(taken, shared)
+		return ok && len(addedGuards) <= len(takenGuards) &&
+			v.sameCounterPath(method, addedGuards, takenGuards[:len(addedGuards)], added.EndByte(), taken.StartByte())
+	}
+	return false
+}
+
+// opensTry reports an addition that is the first statement of a try block and holds nothing
+// that may throw before it has run: try { $this->stack[] = $item; ... }.
+func opensTry(added, try *sitter.Node) bool {
+	body := try.ChildByFieldName("body")
+	if body == nil {
+		return false
+	}
+	var first *sitter.Node
+	for i := uint(0); i < body.NamedChildCount() && first == nil; i++ {
+		if statement := body.NamedChild(i); statement.Kind() != "comment" {
+			first = statement
+		}
+	}
+	if first == nil || first.Kind() != "expression_statement" || !sameNode(first.NamedChild(0), added) {
+		return false
+	}
+	throws := false
+	walkSameScope(added, func(n *sitter.Node) {
+		throws = throws || (throwingKinds[n.Kind()] && !sameNode(n, added))
+	})
+	return !throws
+}
+
+// stateTake is an addition to a property, or the cleanup that takes it back: the end or the
+// entry it works on, and the property with the keys leading to it.
+type stateTake struct {
+	node   *sitter.Node
+	kind   string
+	target string
+}
+
+// A cleanup pairs with the addition it undoes: array_pop() with an append or array_push(),
+// array_shift() with array_unshift(), unset($this->x[$k]) with $this->x[$k] = ...
+const (
+	takeLast  = "last"
+	takeFirst = "first"
+	takeEntry = "entry"
+)
+
+// stateTakes lists the targets of an addition or of a cleanup that are properties of the object
+// or of its class, located at node, or at the target itself when there is none.
+func (v *PHPVisitor) stateTakes(kind string, node *sitter.Node, targets ...*sitter.Node) []stateTake {
+	var takes []stateTake
+	for _, target := range targets {
+		prop, ok := v.ownProperty(target)
+		if !ok {
+			continue
+		}
+		keys := ""
+		for n := target; n != nil && n.Kind() == "subscript_expression"; n = n.Child(0) {
+			key := ""
+			if n.NamedChildCount() > 1 {
+				key = compactCode(v.getContent(n.NamedChild(1)))
+			}
+			keys = "[" + key + "]" + keys
+		}
+		if node == nil {
+			takes = append(takes, stateTake{node: target, kind: kind, target: prop + keys})
+			continue
+		}
+		takes = append(takes, stateTake{node: node, kind: kind, target: prop + keys})
+	}
+	return takes
+}
+
+// takenIn lists what a statement shortens: the array an array_pop() or array_shift() takes by
+// reference, the entries an unset() removes.
+func (v *PHPVisitor) takenIn(n *sitter.Node) []stateTake {
+	switch n.Kind() {
+	case "function_call_expression":
+		switch v.builtinName(n) {
+		case "array_pop":
+			return v.stateTakes(takeLast, nil, v.byRefStateArguments(n)...)
+		case "array_shift":
+			return v.stateTakes(takeFirst, nil, v.byRefStateArguments(n)...)
+		}
+	case "unset_statement":
+		var entries []*sitter.Node
+		for i := uint(0); i < n.NamedChildCount(); i++ {
+			if target := n.NamedChild(i); target.Kind() == "subscript_expression" {
+				entries = append(entries, target)
+			}
+		}
+		return v.stateTakes(takeEntry, nil, entries...)
+	}
+	return nil
+}
+
+// additionsIn lists, in source order, what a method adds to its properties and a finally block
+// can take back, in its closures too: an append or array_push(), array_unshift(), an entry set.
+func (v *PHPVisitor) additionsIn(method *sitter.Node) []stateTake {
+	var additions []stateTake
+	var walk func(*sitter.Node)
+	walk = func(n *sitter.Node) {
+		if n == nil {
+			return
+		}
+		switch n.Kind() {
+		case "anonymous_class", "class_declaration", "function_definition":
+			return
+		case "assignment_expression":
+			if left := n.ChildByFieldName("left"); left != nil && left.Kind() == "subscript_expression" {
+				if left.NamedChildCount() > 1 {
+					additions = append(additions, v.stateTakes(takeEntry, n, left)...)
+				} else {
+					additions = append(additions, v.stateTakes(takeLast, n, left.Child(0))...)
+				}
+			}
+		case "function_call_expression":
+			switch v.builtinName(n) {
+			case "array_push":
+				additions = append(additions, v.stateTakes(takeLast, n, v.byRefStateArguments(n)...)...)
+			case "array_unshift":
+				additions = append(additions, v.stateTakes(takeFirst, n, v.byRefStateArguments(n)...)...)
+			}
+		}
+		for i := uint(0); i < n.ChildCount(); i++ {
+			walk(n.Child(i))
+		}
+	}
+	walk(method.ChildByFieldName("body"))
+	return additions
+}
+
+// ownProperty names the property of $this, or the static property of its class, that n reads or
+// writes through any subscripts: items for $this->items[$key], static::$stack for self::$stack.
+func (v *PHPVisitor) ownProperty(n *sitter.Node) (string, bool) {
+	for n != nil && n.Kind() == "subscript_expression" {
+		n = n.Child(0)
+	}
+	if n == nil || n.Kind() != "scoped_property_access_expression" {
+		return v.isPropertyFetchOnThis(n)
+	}
+	if scope := strings.ToLower(v.getContent(n.ChildByFieldName("scope"))); scope != "self" && scope != "static" {
+		return "", false
+	}
+	return "static::" + v.getContent(n.ChildByFieldName("name")), true
 }
 
 // thisPropertyOf returns the property of $this that n reads or writes, through any subscripts:

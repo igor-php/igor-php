@@ -53,20 +53,6 @@ var unmarkedChanges = map[string][]string{
 	"an entry written in the object a readonly property holds": {
 		`dependency_mutation_at_source.php App\Parcels\Pigeonholes::setSlot`,
 	},
-	"an entry of a property unset": {
-		`dependency_mutation_at_source.php App\Parcels\HandlerMap::removeHandler`,
-		`dependency_mutation_at_source.php App\Parcels\RouteMap::removeRoute`,
-		`dependency_mutation_at_source.php App\Parcels\ZoneMap::removeZone`,
-	},
-	"a property iterated by reference": {
-		`dependency_mutation_at_source.php App\Parcels\Banner::setUpperCase`,
-	},
-	"a property passed by reference to a function": {
-		`stateless_dependency_calls.php App\Stateless\SlugMatcher::setLastMatch`,
-		`stateless_dependency_calls.php App\Stateless\SlugMatcher::setReplacedCount`,
-		`unsafe_restore.php App\Service\UnsafeRestores::popOwnStack`,
-		`unsafe_restore.php App\Service\UnsafeRestores::popNamed`,
-	},
 	"$this handed to a callable or to a function": {
 		`closure_retention.php App\Closure\Transactions::wrap`,
 		`unsafe_restore.php App\Service\UnsafeRestores::formatBatch`,
@@ -87,6 +73,10 @@ var unmarkedChanges = map[string][]string{
 	"a method called on what a dependency returns, or on an object taken out of a property": {
 		`dependency_mutation_at_source.php App\Parcels\ArchiveClerk::setFiled`,
 		`stateless_dependency_calls.php App\Stateless\QueueHolder::setCurrent`,
+	},
+	"an object a property holds, written through the variable of a foreach or of an array_walk() closure": {
+		`writes_without_assignment.php App\Playlists\Library::setAllPlayed`,
+		`writes_without_assignment.php App\Playlists\Library::setAllArchived`,
 	},
 	"a mutator called on the DateTime an own method returns": {
 		`stateless_dependency_calls.php App\Stateless\ExpiryClock::setClosingTime`,

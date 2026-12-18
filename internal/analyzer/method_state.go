@@ -216,6 +216,9 @@ type stateSummarizer struct {
 	safeLocals map[string]bool
 	// safeClasses are the classes of those objects, "" once two assignments disagree
 	safeClasses map[string]string
+	// walked are the closures array_walk() calls with the entries of a property, by byte offset,
+	// with the parameter that receives each entry by value.
+	walked map[int]string
 }
 
 // summarizeMethodState walks a method declaration. It errs on the side of Mutates: anything
@@ -226,7 +229,7 @@ func (v *PHPVisitor) summarizeMethodState(method *sitter.Node) MethodState {
 		v: v, tainted: map[string]bool{}, params: map[string]int{}, self: map[string]bool{},
 		aliases: map[string][]int{}, containers: map[string]bool{}, wrappers: map[string]bool{},
 		sources: map[string][]string{}, opaque: map[string]bool{}, arrayParams: map[string]bool{},
-		safeLocals: map[string]bool{}, safeClasses: map[string]string{},
+		safeLocals: map[string]bool{}, safeClasses: map[string]string{}, walked: map[int]string{},
 	}
 	s.st.VariadicFrom = -1
 	s.st.Pass = v.pass
@@ -322,6 +325,15 @@ func (s *stateSummarizer) walk(n *sitter.Node) {
 	if n == nil {
 		return
 	}
+	if entry, ok := s.walked[int(n.StartByte())]; ok && (n.Kind() == "anonymous_function" || n.Kind() == "arrow_function") {
+		// The parameter only exists in the closure: a local of the same name is another variable
+		delete(s.walked, int(n.StartByte()))
+		tainted, safe, container := s.tainted[entry], s.safeLocals[entry], s.containers[entry]
+		s.tainted[entry], s.safeLocals[entry], s.containers[entry] = true, false, false
+		s.walk(n)
+		s.tainted[entry], s.safeLocals[entry], s.containers[entry] = tainted, safe, container
+		return
+	}
 	if loopKinds[n.Kind()] {
 		s.enterLoop(n)
 	}
@@ -389,6 +401,7 @@ func (s *stateSummarizer) writes(n *sitter.Node) bool {
 		// [&$this->prop], fn(&$x) bound to a property
 		return n.ChildCount() > 0 && v.derivesFromOwnState(n.Child(n.ChildCount()-1))
 	case "function_call_expression":
+		s.bindWalked(n)
 		return v.callWritesOwnState(n)
 	}
 	return false
@@ -496,6 +509,26 @@ func (s *stateSummarizer) foreach(n *sitter.Node) bool {
 		s.tainted[name] = true
 	}
 	return byRef
+}
+
+// bindWalked tracks the value array_walk() hands to a closure that takes it by value, as foreach
+// does for its variable: array_walk($this->items, fn ($item) => $item->setX()) mutates objects
+// the service holds. The walk binds the parameter when it enters the closure.
+func (s *stateSummarizer) bindWalked(call *sitter.Node) {
+	args := call.ChildByFieldName("arguments")
+	if name := s.v.builtinName(call); args == nil || (name != "array_walk" && name != "array_walk_recursive") || !s.v.leavesItsArrayAlone(call, args) {
+		return
+	}
+	array, _ := s.v.callArgument(args, 0, "array")
+	callback, _ := s.v.callArgument(args, 1, "callback")
+	if array == nil || callback == nil || !s.holdsOwnState(array) {
+		return
+	}
+	if params := callback.ChildByFieldName("parameters"); params != nil && params.NamedChildCount() > 0 {
+		if name := params.NamedChild(0).ChildByFieldName("name"); name != nil {
+			s.walked[int(callback.StartByte())] = s.v.getContent(name)
+		}
+	}
 }
 
 func (s *stateSummarizer) assignment(n *sitter.Node) bool {
@@ -1216,7 +1249,7 @@ func (v *PHPVisitor) callWritesOwnState(n *sitter.Node) bool {
 // process, passed where the function takes a reference.
 func (v *PHPVisitor) byRefStateArguments(n *sitter.Node) []*sitter.Node {
 	args := n.ChildByFieldName("arguments")
-	if args == nil {
+	if args == nil || v.leavesItsArrayAlone(n, args) {
 		return nil
 	}
 	var written []*sitter.Node
@@ -1225,11 +1258,72 @@ func (v *PHPVisitor) byRefStateArguments(n *sitter.Node) []*sitter.Node {
 		if arg.Kind() != "argument" {
 			continue
 		}
-		if value := lastNamedChild(arg); isByRefCallArgument(arg, v.getContent) && v.writesOwnState(value) {
+		if value := lastNamedChild(arg); v.isByRefCallArgument(arg) && v.writesOwnState(value) {
 			written = append(written, value)
 		}
 	}
 	return written
+}
+
+// leavesItsArrayAlone reports a call to a function that takes its array by reference and does not
+// change it here: extract() whose flags are EXTR_* constants without EXTR_REFS, array_walk() whose
+// callback is a closure that takes each value by value. Flags or a callback igor cannot read (a
+// variable, a call, unpacked arguments) may change it.
+func (v *PHPVisitor) leavesItsArrayAlone(call, args *sitter.Node) bool {
+	switch v.builtinName(call) {
+	case "extract":
+		flags, known := v.callArgument(args, 1, "flags")
+		return known && (flags == nil || v.extractsCopies(flags))
+	case "array_walk", "array_walk_recursive":
+		callback, known := v.callArgument(args, 1, "callback")
+		if !known || callback == nil || (callback.Kind() != "anonymous_function" && callback.Kind() != "arrow_function") {
+			return false
+		}
+		params := callback.ChildByFieldName("parameters")
+		return params == nil || params.NamedChildCount() == 0 || params.NamedChild(0).ChildByFieldName("reference_modifier") == nil
+	}
+	return false
+}
+
+// callArgument returns the value a call passes for a parameter, by position or by name, and nil
+// when it passes none. It fails when it cannot tell: unpacked arguments (...$args) may hold any
+// parameter.
+func (v *PHPVisitor) callArgument(args *sitter.Node, index int, name string) (*sitter.Node, bool) {
+	var found *sitter.Node
+	position := 0
+	for i := uint(0); i < args.NamedChildCount(); i++ {
+		arg := args.NamedChild(i)
+		value := lastNamedChild(arg)
+		if arg.Kind() != "argument" || value == nil || value.Kind() == "variadic_unpacking" {
+			return nil, false
+		}
+		if argName := arg.ChildByFieldName("name"); argName != nil {
+			if v.getContent(argName) == name {
+				found = value
+			}
+			continue
+		}
+		if position == index {
+			found = value
+		}
+		position++
+	}
+	return found, true
+}
+
+// extractsCopies reports extract() flags made of EXTR_* constants alone, EXTR_REFS not among them.
+func (v *PHPVisitor) extractsCopies(flags *sitter.Node) bool {
+	switch flags.Kind() {
+	case "parenthesized_expression":
+		return flags.NamedChildCount() == 1 && v.extractsCopies(flags.NamedChild(0))
+	case "binary_expression":
+		left, op, right := flags.ChildByFieldName("left"), flags.ChildByFieldName("operator"), flags.ChildByFieldName("right")
+		return left != nil && op != nil && right != nil && op.Kind() == "|" && v.extractsCopies(left) && v.extractsCopies(right)
+	case "name", "qualified_name":
+		constant := strings.TrimPrefix(v.getContent(flags), `\`)
+		return strings.HasPrefix(constant, "EXTR_") && constant != "EXTR_REFS"
+	}
+	return false
 }
 
 // passesThis reports an argument that is $this, or an array holding $this.
@@ -1422,6 +1516,27 @@ var freshBuilders = map[string]bool{
 	"strtoupper": true, "trim": true, "str_replace": true, "array_sum": true, "max": true, "min": true,
 }
 
+// builtinName returns the lowercased name of the PHP function a call names: sort for sort() and
+// \sort(). It returns "" for a qualified name (Helper\sort()), and for an unqualified one the
+// file imports with use function or defines in the namespace: those name another function.
+func (v *PHPVisitor) builtinName(call *sitter.Node) string {
+	fn := call.ChildByFieldName("function")
+	if fn == nil {
+		return ""
+	}
+	raw := v.getContent(fn)
+	name := strings.ToLower(strings.TrimPrefix(raw, `\`))
+	if strings.Contains(name, `\`) {
+		return ""
+	}
+	if !strings.HasPrefix(raw, `\`) {
+		if shadowed := v.getShadowedFunctions(call.StartByte()); shadowed != nil && shadowed[name] {
+			return ""
+		}
+	}
+	return name
+}
+
 // functionName returns the lowercased name of a called function, without its namespace.
 func (v *PHPVisitor) functionName(call *sitter.Node) string {
 	fn := call.ChildByFieldName("function")
@@ -1556,16 +1671,16 @@ func (v *PHPVisitor) recordSourceMarks(class *sitter.Node) {
 	rec.RecordSourceMarks(fullName, marks)
 }
 
-// unsetNote is a property of the object an unset() removes or empties, outside reset().
+// unsetNote is a property of the object an unset() removes, outside reset().
 type unsetNote struct {
 	class string
 	at    int
 	prop  string
 }
 
-// noteUnset keeps an unset() of the object's own properties for recordSourceMarks: no rule
-// reports an unset(), which only takes back what a write put there. One the developer vouches
-// for is marked at once.
+// noteUnset keeps an unset() of a whole property of the object for recordSourceMarks: no rule
+// reports it, as it only takes back what a write put there. One the developer vouches for is
+// marked at once. An entry removed (unset($this->items[$key])) is reported as a write instead.
 func (v *PHPVisitor) noteUnset(n *sitter.Node) {
 	if v.curClass == "" {
 		return
@@ -1573,7 +1688,7 @@ func (v *PHPVisitor) noteUnset(n *sitter.Node) {
 	vouched := v.isWorkerSafeClass || v.isWorkerSafeMethod || v.isIgnoredLine(n)
 	for i := uint(0); i < n.NamedChildCount(); i++ {
 		target := n.NamedChild(i)
-		prop, ok := v.thisPropertyOf(target)
+		prop, ok := v.isPropertyFetchOnThis(target)
 		switch {
 		case !ok:
 		case vouched:

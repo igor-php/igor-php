@@ -5,7 +5,7 @@
     "counts": {
         "ProcessStateMutation WARNING": 8,
         "StaleDependency ERROR": 4,
-        "StateMutation ERROR": 98,
+        "StateMutation ERROR": 108,
         "SuperglobalsUsage WARNING": 4
     }
 }

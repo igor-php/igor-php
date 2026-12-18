@@ -6,7 +6,8 @@ use Igor\WorkerSafe;
 use Symfony\Component\HttpKernel\Event\ResponseEvent;
 use Symfony\Contracts\Service\ResetInterface;
 
-// Buffers what it sends during a batch and keeps one link per carrier: two writes of its own
+// Buffers what it sends during a batch, keeps one link per carrier and drops one on demand: three
+// writes of its own
 class Courier
 {
     private array $links = [];
@@ -273,8 +274,8 @@ class DraftBasket
     }
 }
 
-// Its handlers are set once, when it is built: nothing reports them, so removing one only shows
-// where it is called
+// Its handlers are set once, when it is built: removing one is the only write, reported where it
+// is made
 class HandlerMap
 {
     private array $handlers;
@@ -465,8 +466,8 @@ class ArchiveClerk implements ResetInterface
     }
 }
 
-// Rewrites its lines in place, which no rule reports: the style built in the same loop is
-// another write
+// Rewrites its lines in place, in a loop by reference: the lines are reported, the style built
+// once in the same loop is left alone
 class Banner
 {
     private array $lines;

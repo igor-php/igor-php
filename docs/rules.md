@@ -43,7 +43,7 @@ Igor reads the method on the class the container injects into the caller, so a p
 | Makes a change that nothing reports where it happens, or changes an object the caller handed over from its own state | 🔴 Error |
 | Cannot be read | 🟡 Warning |
 
-Igor checks each write on its own: a finding that sits next to it for something else (another property, another statement on the same line) does not cover it. Removing an entry with `unset($this->items[$key])` is covered when the writes to that property are reported.
+Igor checks each write on its own: a finding that sits next to it for something else (another property, another statement on the same line) does not cover it. Removing a whole property with `unset($this->items)` is covered when the writes to that property are reported. Removing one entry (`unset($this->items[$key])`) is a write of its own, reported as a `StateMutation` in the class that makes it.
 
 A method cannot be read when its class is not audited: a vendor class outside the safe namespaces, an excluded file, or the other files of the project when igor [audits a single file](usage.md). The same goes for an interface or an abstract class with no audited implementation, for a method that comes from a trait or from a parent igor does not read, and for a caller that receives several services of the same type.
 
@@ -92,6 +92,26 @@ Registry::$items[] = $val;
 [$this->id, $this->name] = $row;
 $GLOBALS['tenant'] = $tenant;
 ```
+
+A property can be written without being assigned. Igor reports three such forms, on the property itself:
+
+- the property is passed where a built-in takes a reference: `sort()`, `array_push()`, `array_pop()`, `array_splice()`, the `$matches` of `preg_match()`, the `$count` of `str_replace()`. `array_walk()` counts unless its callback is a closure that takes each value by value, and `extract()` unless it has no flags or its flags are only `EXTR_*` constants without `EXTR_REFS`;
+- a `foreach` iterates the property by reference;
+- an entry of the property is removed with `unset()`.
+
+```php
+sort($this->items);
+foreach ($this->lines as &$line) { $line = trim($line); }
+unset($this->handlers[$name]);
+```
+
+Only PHP's own functions count: `sort($this->items)` and `\sort($this->items)`. A qualified call (`Helper\sort($this->items)`) or a name the file imports with `use function`, alias included, names another function that igor does not read, so nothing is reported. If another file defines a function of the same name in the current namespace, igor still takes the unqualified call for PHP's function.
+
+A closure that `array_walk()` calls with each value by value does not write the property, so igor reports nothing on the property. If the closure changes an object through that value (`$item->active = false`, `$item->setActive(false)`), the method still counts as changing state, exactly as with `foreach ($this->items as $item)`, so a call to that method from another service stays reported.
+
+These writes follow the same exemptions as an assignment: a constructor, `reset()`, a resettable service, `#[WorkerSafe]`, `@igor-ignore` (on the line of the call, the `unset()` or the `foreach`, or the line above it), a [`finally` cleanup](#finally-cleanup).
+
+In `reset()` they are not reported, but they do not reset the property either: `sort($this->items)` or `unset($this->items[$key])` empties nothing, so the `IncompleteReset` warning stays.
 
 ### Stale Request Dependency (`StaleDependency`)
 
@@ -233,6 +253,20 @@ The same goes for the other balanced save/restore idioms:
 - a superglobal or `putenv()` value saved in a local and written back in `finally`: neither the save (`$prev = $_SERVER['X'] ?? null`) nor the restore (`$_SERVER['X'] = $prev`, `putenv('X='.$prev)`) is reported. The write the restore undoes still is, when it happens in another method.
 
 These restores must run on every path that needs them and write back the saved value unchanged. A `++` under an `if` paired with an unconditional `--`, a restore under an `if` that does not test the saved value (`if ($restore) { ... }`, only `\function_exists()` checks are allowed), and a changed value (`putenv('X='.$prev.'-x')`) keep their findings.
+
+An `array_pop()`, an `array_shift()` or the `unset()` of an entry in a `finally` block is only a cleanup when it pairs with one addition made by the same method: `array_pop()` with `$this->stack[] = $item` or `array_push()`, `array_shift()` with `array_unshift()`, `unset($this->running[$id])` with `$this->running[$id] = ...`. Both sides must work on the same array and the same key. One addition pairs with one cleanup only.
+
+The addition must stand before the `try` in the same block, outside any loop or closure, and inside no `if` that does not also wrap the cleanup. It can also be the first statement of the `try` block, as long as that statement calls nothing (a call could throw before the addition runs).
+
+Any other cleanup is reported as a `StateMutation`, because it may remove an entry the method never added. If the code is balanced in a way igor cannot pair, mark the line with `@igor-ignore`.
+
+```php
+if ($enabled) { $this->stack[] = $item; } try { $work(); } finally { array_pop($this->stack); } // the push may not have run
+try { $work(); $this->stack[] = $item; } finally { array_pop($this->stack); } // $work() may throw before the push
+$this->stack[] = $item; try { $work(); } finally { array_pop($this->stack); array_pop($this->stack); } // pushed once, popped twice
+```
+
+When a paired cleanup works on an entry (`array_pop($this->stack[$key])`, `unset($this->running[$id])`) or on a static property, igor leaves the cleanup alone and still reports the write it undoes.
 
 A fluent chain on a dependency (`$this->context->setHost()->setPort()`) is one statement: it is reported once.
 

@@ -18,7 +18,11 @@ var parcelCases = []dependencyCallCase{
 	{"bookEntry", callDropped, "Ledger::addEntry", "addEntry() writes its entries in a statement spread over several lines"},
 	{"archiveLatest", callDropped, "Archivist::setLatest", "setLatest() calls a setter igor cannot read: its own call says so"},
 	{"countDraft", callDropped, "DraftBasket::registerDraft", "a transient service still reports its static state"},
-	{"dropLink", callDropped, "Courier::link", "removeLink() only forgets a link that link() is reported for opening"},
+	{"dropLink", callDropped, "Courier::removeLink", "removeLink() removes a link from its own links"},
+	{"forgetHandler", callDropped, "HandlerMap::removeHandler", "removeHandler() removes a handler, though nothing else writes the handlers"},
+	{"closeRoute", callDropped, "RouteMap::removeRoute", "removeRoute() removes a route: withDetour() putting its own back says nothing of it"},
+	{"closeZone", callDropped, "ZoneMap::removeZone", "removeZone() removes a zone: the write silenced in addQuietZone() is another one"},
+	{"shout", callDropped, "Banner::setUpperCase", "setUpperCase() rewrites its lines through a loop by reference"},
 	{"inkFresh", callDropped, "InkDesk::setInkWith", "setInkWith() hands a new stamp to a setter igor cannot read: its own call says so"},
 	{"fillHamper", callDropped, "Hamper::setPair", "setPair() writes both properties in one destructuring, each reported"},
 	{"pickProcessLocale", callDropped, "LocalePicker::setProcessDefault", "setProcessDefault() sets the process locale, reported as a warning where it is called"},
@@ -44,17 +48,13 @@ var parcelCases = []dependencyCallCase{
 	{"relabel", callError, "", "setLabelText() hands its own label to rename(), a name the rule does not look at"},
 	{"archive", callError, "", "addToArchive() calls store() on an interface: nothing reports it there"},
 	{"fillBasket", callError, "", "a transient service does not report its instance state"},
-	{"forgetHandler", callError, "", "nothing reports the handlers, set once: removing one only shows where it is called"},
 	{"stampOwn", callError, "", "setInkOf() inks the controller's own stamp, two services down"},
 	{"inkOwn", callError, "", "setInkWith() hands the controller's own stamp to a setter igor cannot read"},
 
 	// What the rules settle answers for that write alone, not for another one near it
 	{"fillPigeonhole", callError, "", "setSlot() fills the object a readonly property holds: no rule looks at that write"},
-	{"closeRoute", callError, "", "withDetour() puts the routes back itself, which says nothing of removeRoute()"},
-	{"closeZone", callError, "", "one write to the zones is silenced where it is made: removeZone() is another change"},
 	{"trackSeen", callError, "", "addSeen() fills a property of its parent, which the reset check does not look at"},
 	{"fileThroughRoom", callError, "", "setFiled() calls a setter through a getter, which the reset check does not look at"},
-	{"shout", callError, "", "setUpperCase() rewrites its lines in place: the style built in the loop is another write"},
 	{"pickLocale", callError, "", "setFromHeader() sets a static fallback: reading $_SERVER there reports nothing of it"},
 	{"pickCountedLocale", callError, "", "setCounted() sets a static fallback: the counter reported on that line is another write"},
 	{"pickLocaleLater", callError, "", "setLater() sets a static fallback: the counter reported in its closure is another write"},
@@ -102,8 +102,8 @@ func TestResolveDependencyMutations_NoRepeatAlongTheCallChain(t *testing.T) {
 			writes++
 		}
 	}
-	if writes != 2 {
-		t.Errorf("want the two writes of Courier reported once each, got %d", writes)
+	if writes != 3 {
+		t.Errorf("want the three writes of Courier reported once each, got %d", writes)
 	}
 }
 

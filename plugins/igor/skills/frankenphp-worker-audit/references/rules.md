@@ -16,6 +16,10 @@ value stays for the next requests. A write through a destructuring (`[$this->a, 
 counts the same as a plain assignment. A write to the global scope, through `$GLOBALS['x']` or a
 variable declared `global $x;`, persists too: the worker script keeps its global variables.
 
+A property written without being assigned counts too, and the finding sits on the property: one passed where a built-in takes a reference (`sort($this->items)`, `array_push()`, `array_pop()`, the `$matches` of `preg_match()`), one a `foreach` iterates by reference (`foreach ($this->lines as &$line)`), one that loses an entry (`unset($this->handlers[$name])`).
+
+In a `finally` block, an `array_pop()`, an `array_shift()` or the `unset()` of an entry is left alone only when it pairs with one addition of the same method that is sure to have run: `$this->stack[] = $item` before the `try`, or as the first statement of the `try` block when it calls nothing. Any other is reported.
+
 **Fix**, from best to acceptable:
 1. Make the value local: return it, or pass it as a method argument instead of storing it.
 2. Read request data when needed (current request, security token, locale) instead of storing it.
