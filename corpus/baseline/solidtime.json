@@ -6,6 +6,6 @@
         "DetectClosureStateLeak ERROR": 1,
         "LocalStaticVariable ERROR": 1,
         "StaleDependency ERROR": 1,
-        "StateMutation ERROR": 93
+        "StateMutation ERROR": 104
     }
 }

@@ -207,8 +207,8 @@ var envByRefFunctions = map[string]byRefParam{
 // isEnvRead reports a read of $_ENV: it holds the process environment, not request data. Writes
 // ($_ENV[...] = ..., unset($_ENV[...])), references (=& $_ENV, foreach by reference) and by-reference
 // arguments (array_pop($_ENV)) still poison every later request and stay reported.
-func isEnvRead(n *sitter.Node, content func(*sitter.Node) string) bool {
-	if content(n) != "$_ENV" {
+func (v *PHPVisitor) isEnvRead(n *sitter.Node) bool {
+	if v.getContent(n) != "$_ENV" {
 		return false
 	}
 
@@ -229,9 +229,9 @@ func isEnvRead(n *sitter.Node, content func(*sitter.Node) string) bool {
 		// $env = &$_ENV aliases it: writes through $env change the process environment
 		return false
 	case "foreach_statement":
-		return !foreachByRef(parent, content)
+		return !foreachByRef(parent, v.getContent)
 	case "argument":
-		return !isByRefCallArgument(parent, content)
+		return !v.isByRefCallArgument(parent)
 	}
 	return true
 }
@@ -247,9 +247,9 @@ func foreachByRef(n *sitter.Node, content func(*sitter.Node) string) bool {
 	return false
 }
 
-// isByRefCallArgument reports an argument passed in the by-reference position of a function known
-// to change it.
-func isByRefCallArgument(argument *sitter.Node, content func(*sitter.Node) string) bool {
+// isByRefCallArgument reports an argument passed in the by-reference position of a PHP function
+// known to change it. A function of another namespace that shares its name is not that function.
+func (v *PHPVisitor) isByRefCallArgument(argument *sitter.Node) bool {
 	args := argument.Parent()
 	if args == nil {
 		return false
@@ -258,12 +258,7 @@ func isByRefCallArgument(argument *sitter.Node, content func(*sitter.Node) strin
 	if call == nil || call.Kind() != "function_call_expression" {
 		return false
 	}
-	name := call.ChildByFieldName("function")
-	if name == nil {
-		return false
-	}
-	fn := strings.ToLower(content(name))
-	param, found := envByRefFunctions[fn[strings.LastIndex(fn, `\`)+1:]]
+	param, found := envByRefFunctions[v.builtinName(call)]
 	if !found {
 		return false
 	}
@@ -271,7 +266,7 @@ func isByRefCallArgument(argument *sitter.Node, content func(*sitter.Node) strin
 		return true
 	}
 	if argName := argument.ChildByFieldName("name"); argName != nil {
-		return strings.EqualFold(content(argName), param.name)
+		return strings.EqualFold(v.getContent(argName), param.name)
 	}
 	position := 0
 	for i := uint(0); i < args.NamedChildCount(); i++ {

@@ -15,6 +15,7 @@ app/Jobs/RebuildReport.php | App\Jobs\RebuildReport::handle | ERROR | Mutation o
 app/Services/ClosureLeakService.php | App\Services\ClosureLeakService::addListener | ERROR | Mutation of state 'listeners' in ClosureLeakService::addListener()
 app/Services/DestructorLeakService.php | App\Services\DestructorLeakService::__destruct | ERROR | Usage of __destruct() magic method is dangerous in Worker mode.
 app/Services/FakeEntityManager.php | App\Services\FakeFilters::disable | ERROR | Mutation of state 'disabledFilters' in FakeFilters::disable()
+app/Services/FakeEntityManager.php | App\Services\FakeFilters::enable | ERROR | Mutation of state 'disabledFilters' in FakeFilters::enable()
 app/Services/IncompleteResetService.php | App\Services\IncompleteResetService::addData | WARNING | Property 'forgotten' of IncompleteResetService is mutated but not reset in reset().
 app/Services/LocalStaticService.php | App\Services\LocalStaticService::incrementAndGet | ERROR | Usage of local static variable is dangerous in Worker mode.
 app/Services/ProcessStateLeakService.php | App\Services\ProcessStateLeakService::poisonCwd | WARNING | Function 'chdir' modifies the global PHP process working directory.
