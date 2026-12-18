@@ -208,6 +208,9 @@ type stateSummarizer struct {
 	// arrayParams are the parameters passed by value as arrays: a write to their entries changes
 	// a copy, not what the caller passed.
 	arrayParams map[string]bool
+	// refs are the locals that reference assignments tie together and that only ever hold what the
+	// method built: a write through one of them changes nothing the method was given.
+	refs map[string]bool
 	// containers are local variables created as a collection (collect(), new \ArrayObject(), []):
 	// storing an object in them does not change it.
 	containers map[string]bool
@@ -252,6 +255,7 @@ func (v *PHPVisitor) summarizeMethodState(method *sitter.Node) MethodState {
 		}
 	}
 	s.body = method.ChildByFieldName("body")
+	s.refs = s.localReferences(s.body)
 	s.walk(s.body)
 	return s.st
 }
@@ -618,11 +622,11 @@ func (s *stateSummarizer) distrust(n *sitter.Node) {
 // bindByReference stops following the two variables a reference assignment ties together
 // ($target = &$palette): a write through one name reaches what the other holds. Neither is taken
 // for an object of a safe namespace or for a collection the method built any more, and a change
-// made through either counts.
+// made through either counts. Locals that only ever hold what the method built are left alone.
 func (s *stateSummarizer) bindByReference(n *sitter.Node) {
 	for _, side := range []string{"left", "right"} {
 		name := rootVariable(s.v, n.ChildByFieldName(side))
-		if name == "" || name == "$this" {
+		if name == "" || name == "$this" || s.refs[name] {
 			continue
 		}
 		s.safeLocals[name], s.containers[name] = false, false
