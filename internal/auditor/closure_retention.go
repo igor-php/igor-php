@@ -47,7 +47,12 @@ func (a *Auditor) recordClassFile(class, path string) {
 	if a.classFiles == nil {
 		a.classFiles = make(map[string]string)
 	}
-	a.classFiles[strings.ToLower(normalizeClassName(class))] = path
+	key := strings.ToLower(normalizeClassName(class))
+	if a.classFiles[key] != "" {
+		// A class declared twice keeps the first file recorded: the audits run in any order
+		return
+	}
+	a.classFiles[key] = path
 }
 
 // ResolveClosureLeaks reads the method each closure state leak finding passes its closure to.

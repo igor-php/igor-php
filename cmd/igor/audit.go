@@ -14,6 +14,12 @@ import (
 )
 
 func executeAudit(auditList []symbol.AuditStatus, aud *auditor.Auditor, cfg config.Config, baseline config.Baseline, rootPath string) []symbol.AuditStatus {
+	paths := make([]string, len(auditList))
+	for i, job := range auditList {
+		paths[i] = job.FilePath
+	}
+	aud.IndexClassFiles(paths)
+
 	resultsChan := runParallelAudit(auditList, aud)
 	var finalResults []symbol.AuditStatus
 
