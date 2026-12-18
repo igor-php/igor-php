@@ -90,7 +90,10 @@ type PHPVisitor struct {
 	// collect()): the local itself is fresh, the objects reached through it may not be.
 	localWrapperVars map[string]bool
 	namespaceScopes  []namespaceScope
-	framework        string
+	// namespaces are the namespaces of the file and the functions it imports, read when a method
+	// first needs them
+	namespaces *namespaceIndex
+	framework  string
 }
 
 type namespaceScope struct {
