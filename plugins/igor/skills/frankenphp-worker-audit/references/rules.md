@@ -48,11 +48,17 @@ outside HTTP (Messenger, console). Use `#[WorkerSafe(reason: ...)]` on the prope
 the value per call (`$translator->trans($id, [], null, $locale)`), or build a dedicated instance
 (clone, factory) for this request.
 
-**False positive**: the dependency is reset between requests. Igor already ignores dependencies
-it knows are resettable (Symfony `kernel.reset`); without the container map it cannot know.
-When the dependency is a concrete class igor audits, igor reads the called method and drops the
-finding if it only writes to the database: calls on objects of a safe namespace
-(`$this->getEntityManager()->persist()`, an injected Doctrine `Connection`) do not count.
+**Severity**: the method name is only a first guess. Igor reads the called method and the methods it calls in turn, on the class the container injects into the caller (an interface is read through the service behind it). Without a container map, or when the container has no service for that type, igor reads every audited class of the declared type and keeps the worst answer.
+
+Igor reports nothing when the method changes nothing that outlives the request (it only writes to the database, the session or the current request), or when its writes are already reported, or left alone on purpose, in the class that makes them. Fix the `StateMutation` of the dependency, not its callers. A baseline entry, `@igor-ignore` or `#[WorkerSafe]` on that write silences its callers too.
+
+An ERROR means igor read the method and found a change that nothing else reports. It also means igor could not name a method to read (untyped property, receiver returned by a getter, local reference).
+
+A WARNING means igor could not read the method and goes by its name. That happens when the class is not audited (vendor code, or another file when igor audits a single file), when an interface or an abstract class has no audited implementation, when the method comes from a trait or an unread parent, or when a subclass igor could not read may override it. The advice names the method: read it yourself.
+
+**False positive**: the dependency is reset between requests. Igor already ignores dependencies it knows are resettable (Symfony `kernel.reset`), but without the container map it cannot know.
+
+For a WARNING, the method may keep nothing in the object (it only writes to a database, a cache or an API). In that case, add the finding to the baseline. Calls on objects of a safe namespace (`$this->getEntityManager()->persist()`, an injected Doctrine `Connection`, the session or the current request reached from the `RequestStack`) never count, nor do calls on a `DateTimeImmutable` in the method igor reads.
 
 ## DetectClosureStateLeak
 

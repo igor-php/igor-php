@@ -129,6 +129,72 @@ class FlashCollector
     use CollectsMessages;
 }
 
+// No class implements it here
+interface MailTransportInterface
+{
+    public function setSender(string $sender): void;
+}
+
+// No class extends it here
+abstract class BaseExporter
+{
+    public function setFormat(string $format): void
+    {
+    }
+}
+
+class PlainBadge
+{
+    public function setLabel(string $label): void
+    {
+    }
+}
+
+// A DateTimeImmutable gives back another object: add() and setTime() leave the one they are called
+// on as it was. A DateTime is changed in place
+class ExpiryClock
+{
+    private \DateTimeImmutable $openedAt;
+    private \DateTime $closedAt;
+
+    public function __construct(private int $lifetime)
+    {
+        $this->openedAt = new \DateTimeImmutable();
+        $this->closedAt = new \DateTime();
+    }
+
+    public function addLifetime(): \DateTimeImmutable
+    {
+        return $this->now()->add(new \DateInterval('PT' . $this->lifetime . 'S'));
+    }
+
+    public function setOpeningTime(): \DateTimeImmutable
+    {
+        return $this->openedAt->setTime(9, 0);
+    }
+
+    public function setClosingTime(): \DateTime
+    {
+        return $this->closedAt()->setTime(18, 0);
+    }
+
+    protected function now(): \DateTimeImmutable
+    {
+        return new \DateTimeImmutable();
+    }
+
+    private function closedAt(): \DateTime
+    {
+        return $this->closedAt;
+    }
+}
+
+// Its trait may declare setLabel()
+class FlashBadge extends PlainBadge
+{
+    use CollectsMessages;
+}
+
 class IndexRenamer
 {
     public function setRootName(Index $index): void
@@ -502,6 +568,62 @@ class OptionsTrimmer
     }
 }
 
+class IndexLister
+{
+    public function setListed(Index $index): array
+    {
+        $entries = ['first' => $index];
+        $entries['count'] = 1;
+        $entries['count']++;
+        unset($entries['first']);
+
+        return $entries;
+    }
+
+    public function setListedName(Index $index): void
+    {
+        $entries = [];
+        $entries['first'] = $index;
+        $entries['first']->setName('renamed');
+    }
+
+    public function setEntry(\ArrayObject $entries): void
+    {
+        $alias = $entries;
+        $alias['count'] = 1;
+    }
+
+    public function setNestedEntry(\ArrayObject $entries): void
+    {
+        $nested = ['inner' => $entries];
+        $nested['inner']['count'] = 1;
+    }
+}
+
+class SlugMatcher
+{
+    private string $pattern = '/^[a-z-]+$/';
+    private array $replacements = ['_' => '-'];
+    private array $lastMatch = [];
+
+    public function setSlugCheck(string $slug): bool
+    {
+        $slug = str_replace('_', $this->replacements['_'], $slug);
+
+        return preg_match($this->pattern, $slug) === 1;
+    }
+
+    public function setLastMatch(string $slug): void
+    {
+        preg_match('/^[a-z-]+$/', $slug, $this->lastMatch);
+    }
+
+    public function setReplacedCount(string $slug): void
+    {
+        str_replace('_', '-', $slug, $this->lastMatch['count']);
+    }
+}
+
 class EncodingReader
 {
     public function setEncodingCheck(): string
@@ -529,6 +651,10 @@ final class StatelessCallsController
         private TimezoneSetter $timezoneSetter,
         private DynamicOptions $dynamicOptions,
         private BaseValue $baseValue,
+        private MailTransportInterface $transport,
+        private BaseExporter $exporter,
+        private PlainBadge $badge,
+        private ExpiryClock $expiryClock,
         private CacheWrapper $cacheWrapper,
         private PlaylistAdder $playlistAdder,
         private Playlist $playlist,
@@ -553,6 +679,9 @@ final class StatelessCallsController
         private BranchCursor $branchCursor,
         private OptionsTrimmer $optionsTrimmer,
         private array $options,
+        private IndexLister $indexLister,
+        private \ArrayObject $entries,
+        private SlugMatcher $slugMatcher,
     ) {
     }
 
@@ -639,6 +768,36 @@ final class StatelessCallsController
     public function setOverriddenValue(): void
     {
         $this->baseValue->setValue(1);
+    }
+
+    public function sendThroughInterface(): void
+    {
+        $this->transport->setSender('a@example.com');
+    }
+
+    public function exportAbstract(): void
+    {
+        $this->exporter->setFormat('csv');
+    }
+
+    public function expireLater(): void
+    {
+        $this->expiryClock->addLifetime();
+    }
+
+    public function openAtNine(): void
+    {
+        $this->expiryClock->setOpeningTime();
+    }
+
+    public function closeAtSix(): void
+    {
+        $this->expiryClock->setClosingTime();
+    }
+
+    public function labelBadge(): void
+    {
+        $this->badge->setLabel('new');
     }
 
     public function clearStaticCache(): void
@@ -769,5 +928,40 @@ final class StatelessCallsController
     public function advanceFluentCursor(): void
     {
         $this->branchCursor->setFluent();
+    }
+
+    public function listSharedIndex(): void
+    {
+        $this->indexLister->setListed($this->index);
+    }
+
+    public function renameListedSharedIndex(): void
+    {
+        $this->indexLister->setListedName($this->index);
+    }
+
+    public function countSharedEntries(): void
+    {
+        $this->indexLister->setEntry($this->entries);
+    }
+
+    public function countNestedSharedEntries(): void
+    {
+        $this->indexLister->setNestedEntry($this->entries);
+    }
+
+    public function checkSlug(): void
+    {
+        $this->slugMatcher->setSlugCheck('a_b');
+    }
+
+    public function matchSlug(): void
+    {
+        $this->slugMatcher->setLastMatch('a-b');
+    }
+
+    public function countReplacements(): void
+    {
+        $this->slugMatcher->setReplacedCount('a_b');
     }
 }

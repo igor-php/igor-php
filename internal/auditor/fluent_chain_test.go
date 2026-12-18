@@ -9,7 +9,7 @@ import (
 
 // RouterListener restores the request context in one fluent chain of eight setters: one
 // statement, one finding. Another statement, or another dependency, keeps its own.
-func TestDropStatelessDependencyCalls_OneFindingPerFluentChain(t *testing.T) {
+func TestResolveDependencyMutations_OneFindingPerFluentChain(t *testing.T) {
 	mutation := func(line int, dep string) symbol.Finding {
 		return symbol.Finding{
 			Rule: symbol.RuleSingletonMutation, Line: line, ContextClass: `App\RouterListener`, ContextMethod: "onKernelFinishRequest",
@@ -22,7 +22,7 @@ func TestDropStatelessDependencyCalls_OneFindingPerFluentChain(t *testing.T) {
 		mutation(110, "context"),
 		{Rule: symbol.RuleStateMutation, Line: 102, ContextClass: `App\RouterListener`, ContextMethod: "onKernelFinishRequest"},
 	}}}
-	NewAuditor(config.Config{}).DropStatelessDependencyCalls(results)
+	NewAuditor(config.Config{}).ResolveDependencyMutations(results)
 
 	if got := len(results[0].Findings); got != 4 {
 		t.Errorf("want the chain reported once (4 findings in all), got %d: %+v", got, results[0].Findings)

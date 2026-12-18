@@ -42,6 +42,13 @@ vendor/bin/igor-php --prune-baseline .
 ```
 This will rewrite `igor-baseline.json` (or your custom baseline path) on disk, removing any rules that are no longer active, keeping your configuration neat and relevant.
 
+## Findings settled where the write happens
+Igor drops a [`DetectSingletonMutation`](rules.md#dependency-mutation-detectsingletonmutation) finding when the write the call leads to is already dealt with in the class that makes it. A baseline entry counts: once the `StateMutation` of a service is in the baseline, igor no longer reports the calls that reach that write, in any class. `@igor-ignore` and `#[WorkerSafe]` on the write have the same effect.
+
+One entry therefore accepts the write for all its callers. Give it a `reason` that holds for every one of them.
+
+After upgrading to a version of igor that reads the called method, the entries of the call sites it no longer reports are stale, and `--check-baseline` exits with code 1. Run `--prune-baseline` once and commit the result.
+
 ## Support for External Vendor Baselines
 If your project depends on other local packages or vendor dependencies that also manage their technical debt with `igor-php`, Igor will **automatically discover, translate, and merge** their baselines into the audit!
 

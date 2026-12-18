@@ -44,6 +44,8 @@ Igor is designed to catch all these issues automatically. Run it on this project
 igor-php examples/demo-leak
 ```
 
+Igor reports each write once, in the service that makes it. The `stateful()`, `heavyLoad()` and `closureLeak()` actions of `LeakDemoController` carry no finding of their own: the leaks they trigger are reported in `StatefulService::addData()` and `ClosureLeakService::addListener()`.
+
 ### 🪦 Dead & inlined services
 
 Most lab services are public so they are easy to explore, but `src/Model/` and `src/Internal/` are registered as private services, like in a standard Symfony application. They show how the `IgorPhpBundle` service map follows what the compiled container actually keeps:

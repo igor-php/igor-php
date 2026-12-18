@@ -26,12 +26,12 @@ func executeAudit(auditList []symbol.AuditStatus, aud *auditor.Auditor, cfg conf
 		finalResults = append(finalResults, res)
 	}
 
-	// Drop the dependency mutation findings whose called method turns out to change nothing:
-	// it can only be read once every file is audited
-	dropped := aud.DropStatelessDependencyCalls(finalResults)
+	// Drop or downgrade the dependency mutation findings according to what the called method
+	// does: it can only be read once every file is audited
+	settled := aud.ResolveDependencyMutations(finalResults)
 	// Same for the closures passed to a dependency: a method that only calls the closure cannot
 	// leak it
-	if aud.ResolveClosureLeaks(finalResults) || dropped {
+	if aud.ResolveClosureLeaks(finalResults) || settled {
 		for i := range finalResults {
 			if finalResults[i].Status != "❌ ERROR" {
 				finalResults[i].Status = calculateAuditStatus(finalResults[i].Findings)
