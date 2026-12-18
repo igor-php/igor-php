@@ -140,6 +140,10 @@ class ThemeContext {
             $target = $this->registry->current();
         }
     }
+    public function setSplitAccent(string $accent): void {
+        [$session, $other] = [$this->requestStack->getSession(), null];
+        $session->set('accent', $accent);
+    }
     public function setSplitName(): void {
         $target = $this->requestStack->getSession();
         [$target, $other] = [$this->registry->current(), null];
@@ -209,6 +213,7 @@ class ThemeController {
     public function rename(): void { $this->context->setPaletteName(false); }
     public function renameAll(): void { $this->context->setLoopedName(); }
     public function renameEach(): void { $this->context->setEachName(); }
+    public function splitAccent(): void { $this->context->setSplitAccent('teal'); }
     public function renameSplit(): void { $this->context->setSplitName(); }
     public function shade(): void { $this->context->setShade(); }
     public function localShade(): void { $this->context->setLocalShade(); }
@@ -253,6 +258,7 @@ class ThemeController {
 		{"accent", callDropped, "", "setAccent() writes to the session, held in a local"},
 		{"font", callDropped, "", "setFont() writes to the session"},
 		{"contrast", callDropped, "", "setContrast() replaces the palette its local held with the session before writing"},
+		{"splitAccent", callDropped, "", "setSplitAccent() writes to the session, which a destructuring took out of an array literal"},
 
 		{"paintRequest", callError, "", "setRequestPalette() writes to a palette of the application, which a property of the request holds"},
 		{"legacyTheme", callError, "", "setLegacyTheme() writes to what the request holds in a property without a type"},
