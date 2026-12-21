@@ -4,12 +4,62 @@ on:
   push:
     tags:
       - 'v*'
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - .goreleaser.yaml
+      - scripts/build-release.sh
 
 permissions: {}
 
 jobs:
+  build:
+    name: Build ${{ matrix.goos }}/${{ matrix.goarch }}
+    permissions:
+      contents: read
+    strategy:
+      matrix:
+        include:
+          - { goos: linux, goarch: amd64, runner: ubuntu-24.04, package: musl-tools }
+          - { goos: linux, goarch: arm64, runner: ubuntu-24.04-arm, package: musl-tools }
+          - { goos: windows, goarch: amd64, runner: ubuntu-24.04, package: gcc-mingw-w64-x86-64-posix }
+          - { goos: darwin, goarch: amd64, runner: macos-latest }
+          - { goos: darwin, goarch: arm64, runner: macos-latest }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Install C toolchain
+        if: matrix.package
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ${{ matrix.package }}
+
+      - name: Build and package
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          TAG: ${{ github.event_name == 'push' && github.ref_name || 'v0.0.0-snapshot' }}
+        run: scripts/build-release.sh "${TAG#v}"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: igor-php-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: dist/archives/*
+          if-no-files-found: error
+          compression-level: 0
+
   goreleaser:
-    runs-on: macos-latest
+    needs: build
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
@@ -19,17 +69,20 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Set up Go
-        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          go-version: '1.26.2'
-          cache: false
+          pattern: igor-php-*
+          path: dist/archives
+          merge-multiple: true
 
-      - name: Install Zig
-        uses: mlugg/setup-zig@53fc45b17fe98b52f92ee5ea08ff48a85a3e7eb7 # v1.2.2
-        with:
-          version: 0.13.0
-          use-cache: false
+      - name: Check release archives
+        working-directory: dist/archives
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          for target in {linux,darwin}_{amd64,arm64}; do
+            tar -tzf "igor-php_${version}_${target}.tar.gz" igor-php
+          done
+          unzip -t "igor-php_${version}_windows_amd64.zip" igor-php.exe
 
       - name: Run GoReleaser
         uses: goreleaser/goreleaser-action@e435ccd777264be153ace6237001ef4d979d3a7a # v6.4.0
@@ -39,4 +92,3 @@ jobs:
           args: release --clean
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          ZIG_WRAPPER_PATH: ${{ github.workspace }}

@@ -1,90 +1,24 @@
 # .goreleaser.yaml
 version: 2
 
-before:
-  hooks:
-    - go mod tidy
+dist: dist/release
 
 builds:
-  - id: linux-amd64
-    env:
-      - CGO_ENABLED=1
-      - CC=zig cc -target x86_64-linux
-      - CXX=zig c++ -target x86_64-linux
-    goos:
-      - linux
-    goarch:
-      - amd64
-    main: ./cmd/igor
-    binary: igor-php
-    flags:
-      - -trimpath
-    ldflags:
-      - -s -w -X main.Version={{.Version}}
-
-  - id: linux-arm64
-    env:
-      - CGO_ENABLED=1
-      - CC=zig cc -target aarch64-linux
-      - CXX=zig c++ -target aarch64-linux
-    goos:
-      - linux
-    goarch:
-      - arm64
-    main: ./cmd/igor
-    binary: igor-php
-    flags:
-      - -trimpath
-    ldflags:
-      - -s -w -X main.Version={{.Version}}
-
-  - id: windows-amd64
-    env:
-      - CGO_ENABLED=1
-      - CC=${ZIG_WRAPPER_PATH}/scripts/zigcc_wrapper.sh -target x86_64-windows
-      - CXX=${ZIG_WRAPPER_PATH}/scripts/zigcxx_wrapper.sh -target x86_64-windows
-    goos:
-      - windows
-    goarch:
-      - amd64
-    main: ./cmd/igor
-    binary: igor-php
-    flags:
-      - -trimpath
-    ldflags:
-      - -s -w -X main.Version={{.Version}}
-
-  - id: darwin
-    env:
-      - CGO_ENABLED=1
-    goos:
-      - darwin
-    goarch:
-      - amd64
-      - arm64
-    main: ./cmd/igor
-    binary: igor-php
-    flags:
-      - -trimpath
-    ldflags:
-      - -s -w -X main.Version={{.Version}}
-
-archives:
-  - format: tar.gz
-    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
-    format_overrides:
-      - goos: windows
-        format: zip
+  - skip: true
 
 release:
   # A tag such as v0.11.0-beta.1 is published as a GitHub pre-release
   prerelease: auto
+  extra_files: &archives
+    - glob: dist/archives/igor-php_{{ .Version }}_*.tar.gz
+    - glob: dist/archives/igor-php_{{ .Version }}_*.zip
 
 checksum:
   name_template: "checksums.txt"
+  extra_files: *archives
 
 snapshot:
-  name_template: "{{ incpatch .Version }}-next"
+  version_template: "{{ incpatch .Version }}-next"
 
 changelog:
   sort: asc
