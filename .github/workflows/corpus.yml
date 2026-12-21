@@ -26,7 +26,9 @@ jobs:
     outputs:
       projects: ${{ steps.list.outputs.projects }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       # Each project with the PHP version its lock requires (8.4 unless it says otherwise)
       # A block scalar: the ": " of the jq object would start a YAML mapping in a plain scalar
       - id: list
@@ -43,7 +45,9 @@ jobs:
       matrix:
         include: ${{ fromJSON(needs.projects.outputs.projects) }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       # Outside the checkout, which installs igor in the projects; an absolute path without "..",
       # as actions/upload-artifact requires
@@ -51,23 +55,25 @@ jobs:
         run: echo "IGOR_CORPUS_DIR=$RUNNER_TEMP/corpus" >> "$GITHUB_ENV"
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version: '1.26.2'
 
       - name: Setup PHP
-        uses: shivammathur/setup-php@v2
+        uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
         with:
           php-version: ${{ matrix.php }}
           extensions: ctype, dom, gd, iconv, intl, json, mbstring, pdo_sqlite, zip
           tools: composer
 
       - name: Run the corpus
-        run: scripts/corpus.sh --strict "${{ matrix.project }}"
+        env:
+          PROJECT: ${{ matrix.project }}
+        run: scripts/corpus.sh --strict "$PROJECT"
 
       - name: Upload the findings
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: corpus-${{ matrix.project }}
           path: ${{ env.IGOR_CORPUS_DIR }}/results/
