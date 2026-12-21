@@ -6,18 +6,23 @@ on:
   # Every pull request, including stacked ones whose base is another pull request's branch
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   lint:
     name: Lint Go Code
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version: '1.26.2'
           cache: false
       - name: golangci-lint
-        uses: golangci/golangci-lint-action@v6
+        uses: golangci/golangci-lint-action@55c2c1448f86e01eaae002a5a3a9624417608d84 # v6.5.2
         with:
           version: v1.64.5
           install-mode: goinstall
@@ -27,7 +32,9 @@ jobs:
     name: Validate Composer Config
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - name: Validate Composer
         run: composer validate --strict
 
@@ -35,9 +42,11 @@ jobs:
     name: Lint PHP Syntax
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - name: Setup PHP
-        uses: shivammathur/setup-php@v2
+        uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
         with:
           php-version: '8.2'
       - name: Run PHP Lint
@@ -53,15 +62,17 @@ jobs:
         os: [ubuntu-latest, macos-latest, windows-latest]
         php-version: ['8.1', '8.2', '8.3', '8.4']
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version: '1.26.2'
       
       - name: Setup PHP
-        uses: shivammathur/setup-php@v2
+        uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
         with:
           php-version: ${{ matrix.php-version }}
 
@@ -86,7 +97,7 @@ jobs:
         run: go test -race -v -coverprofile coverage.out -covermode atomic ./...
 
       - name: Upload coverage to Codecov
-        uses: codecov/codecov-action@v5
+        uses: codecov/codecov-action@0fb7174895f61a3b6b78fc075e0cd60383518dac # v5.5.5
         with:
           files: ./coverage.out
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -105,25 +116,30 @@ jobs:
           - { symfony: '7.4', php: '8.2' }
           - { symfony: '7.4', php: '8.4' }
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version: '1.26.2'
 
       - name: Setup PHP
-        uses: shivammathur/setup-php@v2
+        uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
         with:
           php-version: ${{ matrix.php }}
 
       - name: Install demo-leak on Symfony ${{ matrix.symfony }}
         working-directory: examples/demo-leak
+        env:
+          PHP_VERSION: ${{ matrix.php }}
+          SYMFONY_VERSION: ${{ matrix.symfony }}
         run: |
-          composer require --no-update --no-interaction "php:>=${{ matrix.php }}" \
-            "symfony/console:${{ matrix.symfony }}.*" "symfony/dotenv:${{ matrix.symfony }}.*" \
-            "symfony/framework-bundle:${{ matrix.symfony }}.*" "symfony/runtime:${{ matrix.symfony }}.*" \
-            "symfony/yaml:${{ matrix.symfony }}.*"
+          composer require --no-update --no-interaction "php:>=$PHP_VERSION" \
+            "symfony/console:$SYMFONY_VERSION.*" "symfony/dotenv:$SYMFONY_VERSION.*" \
+            "symfony/framework-bundle:$SYMFONY_VERSION.*" "symfony/runtime:$SYMFONY_VERSION.*" \
+            "symfony/yaml:$SYMFONY_VERSION.*"
           composer update -W --no-interaction --no-progress --no-scripts
           composer show symfony/framework-bundle | grep -E '^versions'
           php bin/console cache:clear
@@ -148,22 +164,27 @@ jobs:
           - { laravel: '12', php: '8.2' }
           - { laravel: '12', php: '8.4' }
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version: '1.26.2'
 
       - name: Setup PHP
-        uses: shivammathur/setup-php@v2
+        uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
         with:
           php-version: ${{ matrix.php }}
 
       - name: Install demo-leak-laravel on Laravel ${{ matrix.laravel }}
         working-directory: examples/demo-leak-laravel
+        env:
+          PHP_VERSION: ${{ matrix.php }}
+          LARAVEL_VERSION: ${{ matrix.laravel }}
         run: |
-          composer require --no-update --no-interaction "php:>=${{ matrix.php }}" "laravel/framework:^${{ matrix.laravel }}.0"
+          composer require --no-update --no-interaction "php:>=$PHP_VERSION" "laravel/framework:^$LARAVEL_VERSION.0"
           composer update -W --no-interaction --no-progress --no-scripts
           composer show laravel/framework | grep -E '^versions'
           composer show laravel/octane | grep -E '^versions'
