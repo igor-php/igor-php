@@ -106,18 +106,36 @@ cannot follow it to the end (a call on a returned object), mark it `#[WorkerSafe
 reason: igor then drops the finding at every call site, but still reports a closure the method, or
 a method it calls, provably stores. Otherwise add it to the baseline.
 
-## StaleDependency (Laravel)
+## StaleDependency
 
 **Messages**: `Property '<prop>' of <Class> keeps the HTTP request (...)`,
-`... keeps the application container (...)`, `... keeps the configuration repository (...)`.
+`... keeps the HTTP session (...)`, `... keeps the security token (...)`,
+`... keeps the authenticated user (...)`, `... keeps the application container (...)`,
+`... keeps the configuration repository (...)`,
+`Property '<prop>' of <Class> keeps a value from the HTTP request|the HTTP session|the security token|the authenticated user (...) across requests.`
 
-**Why**: Octane clones the request, container and config for every request, but a singleton built
-at boot keeps the first request's copy for the whole worker life.
+**Why**: a persistent service outlives a single request. Keeping a per-request object in a typed
+property or promoted parameter (`Request`, `SessionInterface`, `TokenInterface`, `UserInterface`,
+Laravel `Session` or `Authenticatable`, or Octane's cloned `Container` / `Config\Repository`)
+freezes the first request's instance on the singleton. Likewise, reading per-request state inside
+`__construct()` — via `RequestStack::getCurrentRequest()` / `getMainRequest()` /
+`getParentRequest()` / `getSession()`, `Security::getUser()` / `getToken()`,
+`TokenStorageInterface::getToken()`, or Laravel's `request()`, `session()`, `auth()->user()`,
+`auth()->id()` — captures either `null` (when instantiated at worker boot) or the first request's
+value for every subsequent request.
 
-**Fix**: `request()`, `app()` or `config()` when the value is needed, pass the request to the
-method that uses it, or inject a closure (`fn () => app('request')`). With Octane, making the
-service `scoped()` also works, but only if no persistent singleton keeps it: see
-`laravel-octane.md`.
+**Fix**:
+- **Symfony**: inject and store `RequestStack`, `Security`, or `TokenStorageInterface` itself, and
+  call `getCurrentRequest()`, `getSession()`, `getUser()`, or `getToken()` inside the method that
+  handles the request (or pass the value as a method argument).
+- **Laravel**: call `request()`, `session()`, `auth()->user()`, `auth()->id()`, `app()`, or
+  `config()` when the value is needed, pass the request/user to the method that uses it, or inject
+  a closure (`fn () => request()`). With Octane, making the service `scoped()` also works, but only
+  if no persistent singleton keeps it: see `laravel-octane.md`.
+
+**False positive**: the class is transient (`shared: false` in Symfony, `bind()` in Laravel) and
+scanned without the container map, or the value read at construction is intentionally fixed for the
+worker's lifetime (`#[WorkerSafe(reason: ...)]` on the property or constructor).
 
 ## IncompleteReset
 

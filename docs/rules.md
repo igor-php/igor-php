@@ -129,10 +129,17 @@ A destructuring that writes a property or an entry counts as the plain assignmen
 
 **Impact:** 🔴 Critical
 
-A persistent service keeps, in a typed property or a promoted constructor parameter, an object that belongs to one request: the HTTP `Request` (Laravel or Symfony), or the Laravel container or config repository that Octane clones for every request. The service keeps the first request's copy for the whole worker life.
+A persistent service keeps, in a typed property or a promoted constructor parameter, an object that belongs to one request: the HTTP request (`Symfony\Component\HttpFoundation\Request`, `Illuminate\Http\Request`), the session (`SessionInterface`, `Illuminate\Contracts\Session\Session`), the security token or authenticated user (`TokenInterface`, `UserInterface`, `Authenticatable`), or the Laravel container or config repository that Octane clones for every request. The service keeps the first request's copy for the whole worker life.
+
+Igor also reports constructor assignments (`$this->prop = ...` in `__construct()`) that extract per-request values from `RequestStack` (`getCurrentRequest()`, `getMainRequest()`, `getParentRequest()`, `getSession()`), `Security` (`getUser()`, `getToken()`), `TokenStorageInterface` (`getToken()`), or Laravel's `request()`, `session()`, `auth()->user()`, and `auth()->id()` helpers — including values chained from them (`$requestStack->getCurrentRequest()?->getLocale()`). Depending on when the container builds the service, the property stays `null` (built at worker boot) or keeps the first request's value for every following request.
 
 ```php
 public function __construct(private Request $request) {}
+
+public function __construct(RequestStack $requestStack)
+{
+    $this->locale = $requestStack->getCurrentRequest()?->getLocale() ?? 'en';
+}
 ```
 
 ### Reset Interface (`IncompleteReset`)

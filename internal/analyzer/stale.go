@@ -24,6 +24,26 @@ var staleDependencies = map[string]staleDependency{
 		what: "the HTTP request",
 		hint: "Inject the RequestStack and read getCurrentRequest() when you need it, or pass the request to the method that uses it.",
 	},
+	"Symfony\\Component\\HttpFoundation\\Session\\SessionInterface": {
+		what: "the HTTP session",
+		hint: "Inject the RequestStack and read getSession() when you need it, or pass the session to the method that uses it.",
+	},
+	"Symfony\\Component\\Security\\Core\\Authentication\\Token\\TokenInterface": {
+		what: "the security token",
+		hint: "Inject Security or TokenStorageInterface and read getToken() when you need it, or pass the token to the method that uses it.",
+	},
+	"Symfony\\Component\\Security\\Core\\User\\UserInterface": {
+		what: "the authenticated user",
+		hint: "Inject Security and read getUser() when you need it, or pass the user to the method that uses it.",
+	},
+	"Illuminate\\Contracts\\Session\\Session": {
+		what: "the HTTP session",
+		hint: "Resolve the current session when you need it, with the session() helper or $request->session(), or pass it to the method that uses it.",
+	},
+	"Illuminate\\Contracts\\Auth\\Authenticatable": {
+		what: "the authenticated user",
+		hint: "Resolve the authenticated user when you need it, with auth()->user() or $request->user(), or pass the user to the method that uses it.",
+	},
 	"Illuminate\\Contracts\\Container\\Container":    staleContainer,
 	"Illuminate\\Container\\Container":               staleContainer,
 	"Illuminate\\Contracts\\Foundation\\Application": staleContainer,
@@ -43,8 +63,90 @@ var (
 	}
 )
 
+// staleExtraction describes a per-request value read inside __construct() and stored on $this.
+type staleExtraction struct {
+	what   string
+	source string
+	hint   string
+}
+
+var (
+	staleSecurityMethods = map[string]staleExtraction{
+		"getuser": {
+			what:   "the authenticated user",
+			source: "Security::getUser()",
+			hint:   "Keep Security and read getUser() in the method that needs it, or pass the user as a method argument.",
+		},
+		"gettoken": {
+			what:   "the security token",
+			source: "Security::getToken()",
+			hint:   "Keep Security and read getToken() in the method that needs it, or pass the token as a method argument.",
+		},
+	}
+	staleTokenStorageMethods = map[string]staleExtraction{
+		"gettoken": {
+			what:   "the security token",
+			source: "TokenStorageInterface::getToken()",
+			hint:   "Keep TokenStorageInterface and read getToken() in the method that needs it, or pass the token as a method argument.",
+		},
+	}
+	staleExtractorMethods = map[string]map[string]staleExtraction{
+		"Symfony\\Component\\HttpFoundation\\RequestStack": {
+			"getcurrentrequest": {
+				what:   "the HTTP request",
+				source: "RequestStack::getCurrentRequest()",
+				hint:   "Keep the RequestStack and read getCurrentRequest() in the method that needs it, or pass the value as a method argument.",
+			},
+			"getmainrequest": {
+				what:   "the HTTP request",
+				source: "RequestStack::getMainRequest()",
+				hint:   "Keep the RequestStack and read getMainRequest() in the method that needs it, or pass the value as a method argument.",
+			},
+			"getparentrequest": {
+				what:   "the HTTP request",
+				source: "RequestStack::getParentRequest()",
+				hint:   "Keep the RequestStack and read getParentRequest() in the method that needs it, or pass the value as a method argument.",
+			},
+			"getsession": {
+				what:   "the HTTP session",
+				source: "RequestStack::getSession()",
+				hint:   "Keep the RequestStack and read getSession() in the method that needs it, or pass the value as a method argument.",
+			},
+		},
+		"Symfony\\Bundle\\SecurityBundle\\Security":                                                  staleSecurityMethods,
+		"Symfony\\Component\\Security\\Core\\Security":                                               staleSecurityMethods,
+		"Symfony\\Component\\Security\\Core\\Authentication\\Token\\Storage\\TokenStorageInterface": staleTokenStorageMethods,
+		"Symfony\\Component\\Security\\Core\\Authentication\\Token\\Storage\\TokenStorage":          staleTokenStorageMethods,
+	}
+	staleLaravelHelpers = map[string]staleExtraction{
+		"request": {
+			what:   "the HTTP request",
+			source: "request()",
+			hint:   "Call request() in the method that needs it, or pass the value as a method argument.",
+		},
+		"session": {
+			what:   "the HTTP session",
+			source: "session()",
+			hint:   "Call session() in the method that needs it, or pass the value as a method argument.",
+		},
+	}
+	staleLaravelAuthMethods = map[string]staleExtraction{
+		"user": {
+			what:   "the authenticated user",
+			source: "auth()->user()",
+			hint:   "Call auth()->user() in the method that needs it, or pass the user as a method argument.",
+		},
+		"id": {
+			what:   "the authenticated user",
+			source: "auth()->id()",
+			hint:   "Call auth()->id() in the method that needs it, or pass the user ID as a method argument.",
+		},
+	}
+)
+
 // checkStaleDependencies flags the properties of a persistent service typed with a per-request object
-// (the request, or the container and config of Octane's per-request application clone).
+// (request, session, security token/user, or Octane's cloned container/config), as well as constructor
+// assignments that extract per-request state into service properties.
 func (v *PHPVisitor) checkStaleDependencies(classNode *sitter.Node, fullName string) {
 	if v.isTransientClass(fullName) {
 		return
@@ -57,37 +159,78 @@ func (v *PHPVisitor) checkStaleDependencies(classNode *sitter.Node, fullName str
 	method, workerSafeMethod := v.curMethod, v.isWorkerSafeMethod
 	defer func() { v.curMethod, v.isWorkerSafeMethod = method, workerSafeMethod }()
 
+	reportedProps := make(map[string]bool)
+	propExtractors := make(map[string]string)
+	var constructors []*sitter.Node
+
 	for i := uint(0); i < body.ChildCount(); i++ {
 		member := body.Child(i)
 		switch member.Kind() {
 		case "property_declaration":
 			v.curMethod, v.isWorkerSafeMethod = "", false
-			v.checkStaleProperty(member, member, "property_element")
+			v.recordPropertyExtractor(member, propExtractors)
+			v.checkStaleProperty(member, member, "property_element", reportedProps)
 		case "method_declaration":
 			nameNode := member.ChildByFieldName("name")
-			if nameNode == nil || strings.ToLower(v.getContent(nameNode)) != "__construct" {
+			if nameNode == nil || !strings.EqualFold(v.getContent(nameNode), "__construct") {
 				continue
 			}
 			v.curMethod, v.isWorkerSafeMethod = v.getContent(nameNode), v.hasAttribute(member, "WorkerSafe")
-			v.checkStalePromotions(member)
+			v.checkStalePromotions(member, reportedProps, propExtractors)
+			constructors = append(constructors, member)
+		}
+	}
+
+	for _, ctor := range constructors {
+		nameNode := ctor.ChildByFieldName("name")
+		v.curMethod, v.isWorkerSafeMethod = v.getContent(nameNode), v.hasAttribute(ctor, "WorkerSafe")
+		v.checkStaleConstructorBody(ctor, fullName, propExtractors, reportedProps)
+	}
+}
+
+func (v *PHPVisitor) recordPropertyExtractor(member *sitter.Node, propExtractors map[string]string) {
+	typeNode := member.ChildByFieldName("type")
+	if typeNode == nil {
+		return
+	}
+	cls := v.staleExtractorClass(v.getContent(typeNode))
+	if cls == "" {
+		return
+	}
+	for j := uint(0); j < member.ChildCount(); j++ {
+		child := member.Child(j)
+		if child.Kind() != "property_element" {
+			continue
+		}
+		if nameNode := child.ChildByFieldName("name"); nameNode != nil {
+			propExtractors[strings.TrimPrefix(v.getContent(nameNode), "$")] = cls
 		}
 	}
 }
 
-func (v *PHPVisitor) checkStalePromotions(constructor *sitter.Node) {
+func (v *PHPVisitor) checkStalePromotions(constructor *sitter.Node, reportedProps map[string]bool, propExtractors map[string]string) {
 	params := constructor.ChildByFieldName("parameters")
 	if params == nil {
 		return
 	}
 	for j := uint(0); j < params.ChildCount(); j++ {
-		if param := params.Child(j); param.Kind() == "property_promotion_parameter" {
-			v.checkStaleProperty(param, param, "variable_name")
+		param := params.Child(j)
+		if param.Kind() != "property_promotion_parameter" {
+			continue
+		}
+		v.checkStaleProperty(param, param, "variable_name", reportedProps)
+		if typeNode := param.ChildByFieldName("type"); typeNode != nil {
+			if cls := v.staleExtractorClass(v.getContent(typeNode)); cls != "" {
+				if varName := v.parameterVarName(param); varName != "" {
+					propExtractors[strings.TrimPrefix(varName, "$")] = cls
+				}
+			}
 		}
 	}
 }
 
 // checkStaleProperty reports each property declared by n whose type names a stale dependency.
-func (v *PHPVisitor) checkStaleProperty(n, typed *sitter.Node, nameKind string) {
+func (v *PHPVisitor) checkStaleProperty(n, typed *sitter.Node, nameKind string, reportedProps map[string]bool) {
 	typeNode := typed.ChildByFieldName("type")
 	if typeNode == nil {
 		return
@@ -112,9 +255,287 @@ func (v *PHPVisitor) checkStaleProperty(n, typed *sitter.Node, nameKind string) 
 		if v.workerSafeProps[prop] {
 			continue
 		}
+		reportedProps[prop] = true
 		msg := fmt.Sprintf("Property '%s' of %s keeps %s (%s) across requests.", prop, v.curClass, dep.what, typeName)
 		v.addFinding(n, symbol.RuleStaleDependency, msg, "This service outlives the request: it keeps the object of the first request. "+dep.hint, "ERROR")
 	}
+}
+
+// staleConstructorScan tracks per-request sources and local variables across a constructor body.
+type staleConstructorScan struct {
+	v               *PHPVisitor
+	fullName        string
+	localExtractors map[string]string
+	propExtractors  map[string]string
+	authLocals      map[string]bool
+	extractedLocals map[string]staleExtraction
+	reportedProps   map[string]bool
+}
+
+func (v *PHPVisitor) checkStaleConstructorBody(constructor *sitter.Node, fullName string, propExtractors map[string]string, reportedProps map[string]bool) {
+	body := constructor.ChildByFieldName("body")
+	if body == nil {
+		return
+	}
+	scan := &staleConstructorScan{
+		v:               v,
+		fullName:        fullName,
+		localExtractors: v.constructorParamExtractors(constructor),
+		propExtractors:  propExtractors,
+		authLocals:      make(map[string]bool),
+		extractedLocals: make(map[string]staleExtraction),
+		reportedProps:   reportedProps,
+	}
+	walkSameScope(body, scan.visitNode)
+}
+
+func (v *PHPVisitor) constructorParamExtractors(constructor *sitter.Node) map[string]string {
+	extractors := make(map[string]string)
+	params := constructor.ChildByFieldName("parameters")
+	if params == nil {
+		return extractors
+	}
+	for j := uint(0); j < params.ChildCount(); j++ {
+		param := params.Child(j)
+		typeNode := param.ChildByFieldName("type")
+		if typeNode == nil {
+			continue
+		}
+		if cls := v.staleExtractorClass(v.getContent(typeNode)); cls != "" {
+			if varName := v.parameterVarName(param); varName != "" {
+				extractors[varName] = cls
+			}
+		}
+	}
+	return extractors
+}
+
+func (v *PHPVisitor) parameterVarName(param *sitter.Node) string {
+	for k := uint(0); k < param.ChildCount(); k++ {
+		if child := param.Child(k); child.Kind() == "variable_name" {
+			return v.getContent(child)
+		}
+	}
+	return ""
+}
+
+func (s *staleConstructorScan) visitNode(n *sitter.Node) {
+	if n.Kind() != "assignment_expression" && n.Kind() != "augmented_assignment_expression" {
+		return
+	}
+	left := n.ChildByFieldName("left")
+	right := n.ChildByFieldName("right")
+	if left == nil || right == nil {
+		return
+	}
+
+	if left.Kind() == "variable_name" && n.Kind() == "assignment_expression" {
+		s.trackLocalAssignment(n, s.v.getContent(left), right)
+		return
+	}
+
+	if n.Kind() == "assignment_expression" {
+		if prop, ok := s.v.directThisProperty(left); ok && s.extractorOfProp(prop) == "" {
+			if cls := s.directExtractorClass(right); cls != "" {
+				s.propExtractors[prop] = cls
+			}
+		}
+	}
+
+	targets := s.thisPropertyTargets(left)
+	if len(targets) == 0 {
+		return
+	}
+	ext, ok := s.extractedFrom(right)
+	if !ok {
+		return
+	}
+	for _, prop := range targets {
+		if s.v.workerSafeProps[prop] || s.reportedProps[prop] {
+			continue
+		}
+		msg := fmt.Sprintf("Property '%s' of %s keeps a value from %s (%s) across requests.", prop, s.v.curClass, ext.what, ext.source)
+		remediation := "This service outlives the request: a value read in __construct() comes from the first request (or is null at boot). " + ext.hint
+		if s.v.addFinding(n, symbol.RuleStaleDependency, msg, remediation, "ERROR") == SourceReported {
+			s.reportedProps[prop] = true
+		}
+	}
+}
+
+func (s *staleConstructorScan) trackLocalAssignment(n *sitter.Node, local string, right *sitter.Node) {
+	if cls := s.directExtractorClass(right); cls != "" {
+		s.localExtractors[local] = cls
+		delete(s.authLocals, local)
+		delete(s.extractedLocals, local)
+		return
+	}
+	if s.isLaravelAuthCall(unwrapParens(right)) {
+		s.authLocals[local] = true
+		delete(s.localExtractors, local)
+		delete(s.extractedLocals, local)
+		return
+	}
+	if ext, ok := s.extractedFrom(right); ok {
+		s.extractedLocals[local] = ext
+		delete(s.localExtractors, local)
+		delete(s.authLocals, local)
+		return
+	}
+	if stmt := n.Parent(); stmt != nil && runsOnEveryPath(stmt) {
+		delete(s.localExtractors, local)
+		delete(s.authLocals, local)
+		delete(s.extractedLocals, local)
+	}
+}
+
+func (s *staleConstructorScan) thisPropertyTargets(left *sitter.Node) []string {
+	if prop, ok := s.v.directThisProperty(left); ok {
+		return []string{prop}
+	}
+	if left == nil || left.Kind() != "list_literal" {
+		return nil
+	}
+	var props []string
+	for _, target := range destructuringTargets(left) {
+		props = append(props, s.thisPropertyTargets(target)...)
+	}
+	return props
+}
+
+func (s *staleConstructorScan) extractedFrom(expr *sitter.Node) (staleExtraction, bool) {
+	if expr == nil {
+		return staleExtraction{}, false
+	}
+	switch expr.Kind() {
+	case "anonymous_function", "arrow_function", "function_definition", "class_declaration", "anonymous_class", "method_declaration":
+		return staleExtraction{}, false
+	case "variable_name":
+		if ext, ok := s.extractedLocals[s.v.getContent(expr)]; ok {
+			return ext, true
+		}
+	case "function_call_expression":
+		if !hasVariadicPlaceholder(expr) {
+			if ext, ok := staleLaravelHelpers[s.v.builtinName(expr)]; ok {
+				return ext, true
+			}
+		}
+	case "member_call_expression", "nullsafe_member_call_expression":
+		if !hasVariadicPlaceholder(expr) {
+			if ext, ok := s.matchMemberExtraction(expr); ok {
+				return ext, true
+			}
+		}
+	}
+	for i := uint(0); i < expr.ChildCount(); i++ {
+		if ext, ok := s.extractedFrom(expr.Child(i)); ok {
+			return ext, true
+		}
+	}
+	return staleExtraction{}, false
+}
+
+func (s *staleConstructorScan) matchMemberExtraction(call *sitter.Node) (staleExtraction, bool) {
+	obj := unwrapParens(call.ChildByFieldName("object"))
+	nameNode := call.ChildByFieldName("name")
+	if obj == nil || nameNode == nil || nameNode.Kind() != "name" {
+		return staleExtraction{}, false
+	}
+	method := strings.ToLower(s.v.getContent(nameNode))
+	if s.isLaravelAuthReceiver(obj) {
+		ext, ok := staleLaravelAuthMethods[method]
+		return ext, ok
+	}
+	if cls := s.directExtractorClass(obj); cls != "" {
+		ext, ok := staleExtractorMethods[cls][method]
+		return ext, ok
+	}
+	return staleExtraction{}, false
+}
+
+func (s *staleConstructorScan) isLaravelAuthReceiver(n *sitter.Node) bool {
+	if n == nil {
+		return false
+	}
+	if n.Kind() == "variable_name" {
+		return s.authLocals[s.v.getContent(n)]
+	}
+	return s.isLaravelAuthCall(n)
+}
+
+func (s *staleConstructorScan) isLaravelAuthCall(n *sitter.Node) bool {
+	return n != nil && n.Kind() == "function_call_expression" && !hasVariadicPlaceholder(n) && s.v.builtinName(n) == "auth"
+}
+
+func (s *staleConstructorScan) directExtractorClass(n *sitter.Node) string {
+	n = unwrapParens(n)
+	if n == nil {
+		return ""
+	}
+	if n.Kind() == "variable_name" {
+		return s.localExtractors[s.v.getContent(n)]
+	}
+	if n.Kind() == "member_access_expression" || n.Kind() == "nullsafe_member_access_expression" {
+		obj := n.ChildByFieldName("object")
+		nameNode := n.ChildByFieldName("name")
+		if obj != nil && s.v.getContent(obj) == "$this" && nameNode != nil && nameNode.Kind() == "name" {
+			return s.extractorOfProp(s.v.getContent(nameNode))
+		}
+	}
+	return ""
+}
+
+func (s *staleConstructorScan) extractorOfProp(prop string) string {
+	if cls, ok := s.propExtractors[prop]; ok {
+		return cls
+	}
+	if s.v.engine != nil {
+		if t := s.v.engine.GetPropertyType(s.fullName, prop); t != "" {
+			if cls := s.v.staleExtractorClass("\\" + strings.TrimPrefix(t, "\\")); cls != "" {
+				s.propExtractors[prop] = cls
+				return cls
+			}
+		}
+	}
+	return ""
+}
+
+func (v *PHPVisitor) directThisProperty(n *sitter.Node) (string, bool) {
+	for n != nil && n.Kind() == "subscript_expression" {
+		n = n.Child(0)
+	}
+	if !v.isThisProperty(n) {
+		return "", false
+	}
+	nameNode := n.ChildByFieldName("name")
+	if nameNode == nil || nameNode.Kind() != "name" {
+		return "", false
+	}
+	return v.getContent(nameNode), true
+}
+
+func unwrapParens(n *sitter.Node) *sitter.Node {
+	for n != nil && n.Kind() == "parenthesized_expression" && n.NamedChildCount() == 1 {
+		n = n.NamedChild(0)
+	}
+	return n
+}
+
+// staleExtractorClass resolves each class of a type declaration and returns the first one whose
+// methods expose per-request state (RequestStack, Security, TokenStorageInterface).
+func (v *PHPVisitor) staleExtractorClass(typeStr string) string {
+	for _, part := range strings.FieldsFunc(typeStr, func(r rune) bool { return r == '|' || r == '&' || r == '(' || r == ')' }) {
+		name := strings.TrimPrefix(strings.TrimSpace(part), "?")
+		if name == "" || strings.EqualFold(name, "null") {
+			continue
+		}
+		fqcn := v.resolveFQCN(name)
+		for class := range staleExtractorMethods {
+			if strings.EqualFold(class, fqcn) {
+				return class
+			}
+		}
+	}
+	return ""
 }
 
 // staleType resolves each class of a type declaration (nullable and union types included)
