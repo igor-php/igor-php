@@ -1135,21 +1135,39 @@ func (s *stateSummarizer) safeObject(obj *sitter.Node) (class string, safe bool)
 		}
 		return s.safeClasses[name], true
 	case "member_access_expression", "nullsafe_member_access_expression":
-		holder, name := obj.ChildByFieldName("object"), obj.ChildByFieldName("name")
-		if holder != nil && name != nil && name.Kind() == "name" && !isThisVariable(v, holder) {
+		if holder, prop, ok := v.memberTarget(obj); ok && !isThisVariable(v, holder) {
 			// $request->attributes, $this->requestStack->getCurrentRequest()?->cookies: the
 			// declared type of the property says what the object of a safe namespace holds there
 			holderClass, _ := s.safeObject(holder)
-			class = s.heldClass(holderClass, v.getContent(name))
+			class = s.heldClass(holderClass, prop)
 			return class, class != "" && v.engine.IsSafeNamespace(class)
 		}
+	case "member_call_expression", "nullsafe_member_call_expression":
+		if holder, method, ok := v.memberTarget(obj); ok {
+			if holderClass, _ := s.safeObject(holder); holderClass != "" {
+				return s.safeClass(v.engine.GetMethodReturnType(holderClass, method))
+			}
+		}
 	}
-	class = v.resolveReceiverType(obj)
-	// A union or an intersection (Collection|Mutable) may be a class outside the safe namespace
-	if class == "" || strings.ContainsAny(class, "|&()") || !v.engine.IsSafeNamespace(class) {
+	return s.safeClass(v.resolveReceiverType(obj))
+}
+
+// safeClass checks whether class names a single class in a safe namespace (excluding unions and
+// intersections, which may hold a class outside the safe namespace).
+func (s *stateSummarizer) safeClass(class string) (string, bool) {
+	if class == "" || strings.ContainsAny(class, "|&()") || !s.v.engine.IsSafeNamespace(class) {
 		return "", false
 	}
 	return class, true
+}
+
+// memberTarget returns the receiver and static member name of a property access or method call.
+func (v *PHPVisitor) memberTarget(obj *sitter.Node) (*sitter.Node, string, bool) {
+	holder, name := obj.ChildByFieldName("object"), obj.ChildByFieldName("name")
+	if holder == nil || name == nil || name.Kind() != "name" {
+		return nil, "", false
+	}
+	return holder, v.getContent(name), true
 }
 
 // untypedRequestBags are the bags a Symfony request declares without a type before Symfony 7, with

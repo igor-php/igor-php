@@ -987,7 +987,8 @@ func isBuiltinType(t string) bool {
 }
 
 // parseMethodDeclaration returns the name of a method and its return type, resolved against the
-// namespace and the imports of the file declaring it (lines).
+// namespace and the imports of the file declaring it (lines). When no native return type is
+// written, it falls back to the method's @return PHPDoc annotation.
 func parseMethodDeclaration(node *sitter.Node, content []byte, lines []string, namespace, className string) (string, string) {
 	nameNode := node.ChildByFieldName("name")
 	if nameNode == nil {
@@ -997,6 +998,8 @@ func parseMethodDeclaration(node *sitter.Node, content []byte, lines []string, n
 	var retType string
 	if retNode := node.ChildByFieldName("return_type"); retNode != nil {
 		retType = resolveDeclaredType(string(content[retNode.StartByte():retNode.EndByte()]), lines, namespace, className)
+	} else {
+		retType = docblockReturnType(node, content, lines, namespace, className)
 	}
 	return mName, retType
 }
@@ -1067,9 +1070,10 @@ func (a *Auditor) parseClassDecl(className, filePath string) (classDecl, error) 
 	defer tree.Close()
 
 	var namespace string
+	var matched bool
 	var walk func(*sitter.Node)
 	walk = func(n *sitter.Node) {
-		if n == nil {
+		if n == nil || matched {
 			return
 		}
 		kind := n.Kind()
@@ -1091,6 +1095,7 @@ func (a *Auditor) parseClassDecl(className, filePath string) (classDecl, error) 
 			}
 
 			if normalizeClassName(fqcn) == normalizeClassName(className) {
+				matched = true
 				// Only the imports of the namespace declaring the class apply to it, and they come
 				// before it: "use SomeTrait;" in its body is not an import
 				lines := importLines(n, content)
@@ -1161,12 +1166,15 @@ func readClassMembers(n *sitter.Node, content []byte, lines []string, namespace,
 }
 
 // recordProp records a property declared by member (a property declaration or a promoted
-// parameter): its type, "" when it has none, and whether it is private.
+// parameter): its type (falling back to @var PHPDoc when untyped), "" when unknown, and whether
+// it is private.
 func (decl *classDecl) recordProp(member *sitter.Node, name string, typeNode *sitter.Node, content []byte, lines []string, namespace, className string) {
 	name = strings.TrimPrefix(name, "$")
 	var t string
 	if typeNode != nil {
 		t = resolveDeclaredType(string(content[typeNode.StartByte():typeNode.EndByte()]), lines, namespace, className)
+	} else {
+		t = docblockPropType(member, name, content, lines, namespace, className)
 	}
 	decl.props[name] = t
 	for i := uint(0); i < member.NamedChildCount(); i++ {
