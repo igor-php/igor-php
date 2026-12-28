@@ -1,8 +1,11 @@
 package main
 
 import (
+	"io"
+	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/igor-php/igor-php/internal/auditor"
@@ -324,5 +327,49 @@ func TestGenerateBaselineFile_SkipsOutOfRequestUnlessShowAll(t *testing.T) {
 	}
 	if len(allBaseline.Files[filepath.FromSlash("src/Kernel.php")]) != 2 {
 		t.Errorf("expected both Kernel findings with --show-all, got %+v", allBaseline.Files)
+	}
+}
+
+func TestGenerateBaselineFile_ReportsOmittedFindings(t *testing.T) {
+	finding := func(category string) symbol.Finding {
+		return symbol.Finding{Rule: symbol.RuleStateMutation, Message: "Mutation of state 'mode' in A::b()", Line: 1, OutOfRequest: category}
+	}
+	tests := []struct {
+		name     string
+		findings []symbol.Finding
+		showAll  bool
+		want     string
+	}{
+		{"several", []symbol.Finding{finding("profiler"), finding("console"), finding("")}, false, "2 findings left out: code that does not run during a request (console, profiler)"},
+		{"single", []symbol.Finding{finding("console")}, false, "1 finding left out: code that does not run during a request (console)"},
+		{"show-all", []symbol.Finding{finding("console")}, true, ""},
+		{"nothing omitted", []symbol.Finding{finding("")}, false, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := t.TempDir()
+			results := []symbol.AuditStatus{{FilePath: filepath.Join(root, "A.php"), Findings: tt.findings}}
+
+			r, w, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			stderr := os.Stderr
+			os.Stderr = w
+			genErr := generateBaselineFile(root, config.Config{BaselinePath: "igor-baseline.json", ShowAll: tt.showAll}, results)
+			os.Stderr = stderr
+			_ = w.Close()
+			out, _ := io.ReadAll(r)
+			if genErr != nil {
+				t.Fatal(genErr)
+			}
+
+			if tt.want == "" && strings.Contains(string(out), "left out") {
+				t.Errorf("unexpected omission notice:\n%s", out)
+			}
+			if !strings.Contains(string(out), tt.want) {
+				t.Errorf("missing %q in:\n%s", tt.want, out)
+			}
+		})
 	}
 }

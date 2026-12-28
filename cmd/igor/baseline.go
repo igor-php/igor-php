@@ -266,7 +266,9 @@ func generateBaselineFile(rootPath string, cfg config.Config, results []symbol.A
 	if !filepath.IsAbs(baselineFile) {
 		baselineFile = filepath.Join(rootPath, baselineFile)
 	}
+	omitted, categories := 0, []string(nil)
 	if !cfg.ShowAll {
+		omitted, categories = foldedSummary(results)
 		results = inRequestResults(results)
 	}
 	err := config.SaveBaseline(baselineFile, results, rootPath)
@@ -275,5 +277,13 @@ func generateBaselineFile(rootPath string, cfg config.Config, results []symbol.A
 	}
 	fmt.Fprintf(os.Stderr, "\n✨ Baseline successfully generated at: %s\n", baselineFile)
 	fmt.Fprintln(os.Stderr, "👉 Future audits will ignore these existing findings.")
+	if omitted > 0 {
+		noun := "findings"
+		if omitted == 1 {
+			noun = "finding"
+		}
+		fmt.Fprintf(os.Stderr, "ℹ️  %d %s left out: code that does not run during a request (%s) — add --show-all to include them\n",
+			omitted, noun, strings.Join(categories, ", "))
+	}
 	return nil
 }
