@@ -257,3 +257,72 @@ func TestReportAllFindings_FoldsOutOfRequestFindings(t *testing.T) {
 		t.Errorf("--show-all printed %d findings and a folded notice of %d, want 5 and none", len(all.printed), all.foldedCount)
 	}
 }
+
+func TestGenerateBaselineFile_SkipsOutOfRequestUnlessShowAll(t *testing.T) {
+	root := t.TempDir()
+	cmdFile := filepath.Join(root, "src", "Command", "SeedCommand.php")
+	kernelFile := filepath.Join(root, "src", "Kernel.php")
+	svcFile := filepath.Join(root, "src", "Service.php")
+
+	results := []symbol.AuditStatus{
+		{
+			FilePath:     cmdFile,
+			OutOfRequest: "console",
+			Findings: []symbol.Finding{
+				{Rule: symbol.RuleStateMutation, Message: "Mutation of state 'mode' in SeedCommand::initialize()", Line: 18, OutOfRequest: "console"},
+			},
+		},
+		{
+			FilePath: kernelFile,
+			Findings: []symbol.Finding{
+				{Rule: symbol.RuleStateMutation, Message: "Mutation of state 'built' in Kernel::configureContainer()", Line: 25, OutOfRequest: kernelBootCategory},
+				{Rule: symbol.RuleStateMutation, Message: "Mutation of state 'lastRequest' in Kernel::handle()", Line: 42},
+			},
+		},
+		{
+			FilePath: svcFile,
+			Findings: []symbol.Finding{
+				{Rule: symbol.RuleStateMutation, Message: "Mutation of state 'items' in Service::add()", Line: 14},
+			},
+		},
+	}
+
+	defaultPath := filepath.Join(root, "igor-baseline.json")
+	if err := generateBaselineFile(root, config.Config{BaselinePath: defaultPath}, results); err != nil {
+		t.Fatalf("generateBaselineFile default failed: %v", err)
+	}
+
+	baseline, err := config.LoadBaseline(defaultPath)
+	if err != nil {
+		t.Fatalf("LoadBaseline failed: %v", err)
+	}
+
+	if _, exists := baseline.Files[filepath.FromSlash("src/Command/SeedCommand.php")]; exists {
+		t.Errorf("expected out-of-request console command to be omitted from default baseline, got %+v", baseline.Files)
+	}
+	kernelEntries := baseline.Files[filepath.FromSlash("src/Kernel.php")]
+	if len(kernelEntries) != 1 || kernelEntries[0].Line != 42 {
+		t.Errorf("expected only in-request Kernel::handle() finding in default baseline, got %+v", kernelEntries)
+	}
+	if len(baseline.Files[filepath.FromSlash("src/Service.php")]) != 1 {
+		t.Errorf("expected in-request Service finding in default baseline, got %+v", baseline.Files)
+	}
+	if stale := config.IdentifyStaleEntries(baseline, results, root); len(stale) != 0 {
+		t.Errorf("generated baseline must pass --check-baseline with 0 stale entries, got %+v", stale)
+	}
+
+	showAllPath := filepath.Join(root, "igor-baseline-all.json")
+	if err := generateBaselineFile(root, config.Config{BaselinePath: showAllPath, ShowAll: true}, results); err != nil {
+		t.Fatalf("generateBaselineFile --show-all failed: %v", err)
+	}
+	allBaseline, err := config.LoadBaseline(showAllPath)
+	if err != nil {
+		t.Fatalf("LoadBaseline --show-all failed: %v", err)
+	}
+	if len(allBaseline.Files[filepath.FromSlash("src/Command/SeedCommand.php")]) != 1 {
+		t.Errorf("expected console command finding with --show-all, got %+v", allBaseline.Files)
+	}
+	if len(allBaseline.Files[filepath.FromSlash("src/Kernel.php")]) != 2 {
+		t.Errorf("expected both Kernel findings with --show-all, got %+v", allBaseline.Files)
+	}
+}

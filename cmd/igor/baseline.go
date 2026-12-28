@@ -266,6 +266,9 @@ func generateBaselineFile(rootPath string, cfg config.Config, results []symbol.A
 	if !filepath.IsAbs(baselineFile) {
 		baselineFile = filepath.Join(rootPath, baselineFile)
 	}
+	if !cfg.ShowAll {
+		results = inRequestResults(results)
+	}
 	err := config.SaveBaseline(baselineFile, results, rootPath)
 	if err != nil {
 		return fmt.Errorf("error saving baseline: %w", err)
