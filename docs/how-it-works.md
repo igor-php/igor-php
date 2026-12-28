@@ -130,5 +130,5 @@ Some services are audited but never run while the worker serves a request. In th
 
 - Services are classified by their container tags (exported by `IgorPhpBundle`), not by path. A class that also backs a service running during a request is never folded.
 - Folded findings do not count in the summary or the exit code. **`--show-all`** lists them, marked `[OUT OF REQUEST: <reason>]`, and counts them again.
-- The JSON and LLM exports always contain every finding, with an `out_of_request` field naming the reason. Baselines are generated from every finding too.
+- The JSON and LLM exports always contain every finding, with an `out_of_request` field naming the reason. `--generate-baseline` omits folded out-of-request findings by default unless `--show-all` is passed.
 - Dev-mode workers still run the profiler and the debug decorators: use `--show-all` when you audit a worker that serves the dev environment.
