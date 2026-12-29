@@ -461,9 +461,12 @@ func (s *staleConstructorScan) visitNode(n *sitter.Node) {
 func (s *staleConstructorScan) trackForeach(n *sitter.Node) {
 	source := n.NamedChild(0)
 	ext, stale := s.extractedFrom(source)
-	if !stale && (!runsOnEveryPath(n) || !isNonEmptyArrayLiteral(unwrapStaleParens(source)) || s.readsTrackedLocal(source)) {
+	if !stale && (!runsOnEveryPath(n) || !isNonEmptyArrayLiteral(unwrapStaleParens(source))) {
 		return
 	}
+	// The value keeps the last element: a service that gives per-request state, or the auth() guard
+	last := lastArrayElement(unwrapStaleParens(source))
+	class, auth := s.directExtractorClass(last), s.isLaravelAuthReceiver(unwrapStaleParens(last))
 	for _, local := range s.foreachLocals(n) {
 		delete(s.localExtractors, local)
 		delete(s.authLocals, local)
@@ -472,21 +475,28 @@ func (s *staleConstructorScan) trackForeach(n *sitter.Node) {
 			s.extractedLocals[local] = ext
 		}
 	}
+	targets := foreachTargets(n)
+	if stale || len(targets) == 0 || targets[len(targets)-1].Kind() != "variable_name" {
+		return
+	}
+	value := s.v.getContent(targets[len(targets)-1])
+	if class != "" {
+		s.localExtractors[value] = class
+	}
+	if auth {
+		s.authLocals[value] = true
+	}
 }
 
-// readsTrackedLocal reports an expression that reads a local holding a per-request value or a service
-// that gives one: foreach ([$requestStack] as $service).
-func (s *staleConstructorScan) readsTrackedLocal(expr *sitter.Node) bool {
-	found := false
-	walkSameScope(expr, func(n *sitter.Node) {
-		if n.Kind() != "variable_name" {
-			return
-		}
-		local := s.v.getContent(n)
-		_, extracted := s.extractedLocals[local]
-		found = found || extracted || s.authLocals[local] || s.localExtractors[local] != ""
-	})
-	return found
+// lastArrayElement returns the value of the last element of an array literal.
+func lastArrayElement(array *sitter.Node) *sitter.Node {
+	if array == nil || array.Kind() != "array_creation_expression" {
+		return nil
+	}
+	if last := lastNamedChild(array); last != nil {
+		return lastNamedChild(last)
+	}
+	return nil
 }
 
 // foreachLocals names the variables a foreach writes, through a destructuring or a reference too.

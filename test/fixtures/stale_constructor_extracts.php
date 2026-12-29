@@ -26,6 +26,7 @@ class ExtractsInConstructor
     private $resolver;
     private $lastName;
     private $loopedLocale;
+    private $stack;
 
     public function __construct(RequestStack $requestStack)
     {
@@ -53,6 +54,11 @@ class ExtractsInConstructor
         foreach ([$requestStack] as $requestStack) {
         }
         $this->loopedLocale = $requestStack->getCurrentRequest()?->getLocale(); // reported
+
+        $service = request('tenant');
+        foreach ([$requestStack] as $service) {
+        }
+        $this->stack = $service; // not reported
 
         // A loop over fixed values replaces what the locals held
         $value = request('tenant');
