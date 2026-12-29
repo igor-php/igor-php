@@ -68,6 +68,8 @@ type PHPVisitor struct {
 	firstExits map[blockKey]uint
 	// methodGuards indexes the cache guards of the method last looked at
 	methodGuards *methodGuards
+	// statics counts the static variables of the function last looked at
+	statics staticsOf
 	// inEndOfRequestListener is set in a kernel.response, kernel.finish_request or kernel.terminate listener
 	inEndOfRequestListener bool
 	// doctrineEntityProps are the properties of the class that hold a Doctrine entity, by the name
@@ -209,10 +211,7 @@ func (v *PHPVisitor) walk(n *sitter.Node) {
 	case "variable_name":
 		v.handleVariable(n)
 	case "static_variable_declaration":
-		// A closure returned to the caller gets its own static variables each time it is created
-		if !inReturnedClosure(n) {
-			v.addFinding(n, symbol.RuleLocalStaticVariable, "Usage of local static variable is dangerous in Worker mode.", "Static variables persist across requests.", "ERROR")
-		}
+		v.handleStaticVariableDeclaration(n)
 	default:
 		v.handleGlobalStateNode(n, nodeType)
 	}
@@ -236,6 +235,17 @@ func (v *PHPVisitor) walk(n *sitter.Node) {
 	}
 	v.inEndOfRequestListener = oldEndOfRequest
 	leaveGlobalScope()
+}
+
+func (v *PHPVisitor) handleStaticVariableDeclaration(n *sitter.Node) {
+	// A closure returned to the caller gets its own static variables each time it is created
+	switch {
+	case inReturnedClosure(n):
+	case v.isStatelessLocalStatic(n):
+		v.markSource(n, SourceExempt)
+	default:
+		v.addFinding(n, symbol.RuleLocalStaticVariable, "Usage of local static variable is dangerous in Worker mode.", "Static variables persist across requests.", "ERROR")
+	}
 }
 
 func (v *PHPVisitor) handleTypeDeclaration(n *sitter.Node) {
