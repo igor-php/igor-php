@@ -458,6 +458,8 @@ type stateSummarizer struct {
 	safeLocals map[string]bool
 	// safeClasses are the classes of those objects, "" once two assignments disagree
 	safeClasses map[string]string
+	// safeDoctrine notes locals that may hold a Doctrine manager: only UnitOfWork calls stay safe on them
+	safeDoctrine map[string]bool
 	// walked are the closures array_walk() calls with the entries of a property, by byte offset,
 	// with the parameter that receives each entry by value.
 	walked map[int]string
@@ -471,7 +473,7 @@ func (v *PHPVisitor) summarizeMethodState(method *sitter.Node) MethodState {
 		v: v, tainted: map[string]bool{}, params: map[string]int{}, self: map[string]bool{},
 		aliases: map[string][]int{}, containers: map[string]bool{}, wrappers: map[string]bool{},
 		sources: map[string][]string{}, opaque: map[string]bool{}, arrayParams: map[string]bool{},
-		safeLocals: map[string]bool{}, safeClasses: map[string]string{}, walked: map[int]string{},
+		safeLocals: map[string]bool{}, safeClasses: map[string]string{}, safeDoctrine: map[string]bool{}, walked: map[int]string{},
 	}
 	s.st.VariadicFrom = -1
 	s.st.Pass = v.pass
@@ -958,6 +960,11 @@ func (s *stateSummarizer) holdSafeObject(assignment *sitter.Node, name string, r
 	if held, assigned := s.safeClasses[name]; assigned && held != class && !s.unconditional(assignment) {
 		class = ""
 	}
+	if s.unconditional(assignment) {
+		s.safeDoctrine[name] = isDoctrineManager(class)
+	} else if isDoctrineManager(class) {
+		s.safeDoctrine[name] = true
+	}
 	s.safeLocals[name] = s.keptThrough(assignment, s.safeLocals, name, safe)
 	s.safeClasses[name] = class
 }
@@ -1069,6 +1076,9 @@ func (s *stateSummarizer) enterLoop(loop *sitter.Node) {
 				}
 				if held, assigned := s.safeClasses[name]; assigned && held != class {
 					s.safeClasses[name] = ""
+				}
+				if isDoctrineManager(class) {
+					s.safeDoctrine[name] = true
 				}
 				if !s.isContainerCreation(right) {
 					s.containers[name] = false
@@ -1339,7 +1349,7 @@ func (s *stateSummarizer) memberCall(n *sitter.Node) {
 		})
 	}
 	if mutator && (len(props) == 0 || opaque) {
-		if len(props) == 0 && s.onSafeNamespace(obj) {
+		if len(props) == 0 && s.onSafeNamespace(obj, method) {
 			// $this->getEntityManager()->persist($entity): an object of a safe namespace, which
 			// the injected dependency rule does not report either
 			return
@@ -1354,14 +1364,26 @@ func (s *stateSummarizer) onImmutableDate(obj *sitter.Node) bool {
 }
 
 // onSafeNamespace reports a receiver whose class, resolved through the return types of the calls
-// leading to it ($this->getEntityManager()->getConnection()), belongs to a safe namespace.
-func (s *stateSummarizer) onSafeNamespace(obj *sitter.Node) bool {
-	_, safe := s.safeObject(obj)
-	return safe
+// leading to it ($this->getEntityManager()->getConnection()), belongs to a safe namespace and does
+// not mutate persistent state of a shared framework singleton.
+func (s *stateSummarizer) onSafeNamespace(obj *sitter.Node, method string) bool {
+	class, safe := s.safeObject(obj)
+	if !safe {
+		return false
+	}
+	if class == "" {
+		return !s.safeDoctrine[s.v.getContent(obj)]
+	}
+	if isDoctrineManager(class) {
+		return isUnitOfWorkLifecycleMethod(method)
+	}
+	return !IsPersistentFrameworkMutationCall(class, method)
 }
 
 // safeObject tells whether obj is an object of a safe namespace, and names its class when a
-// single one is known.
+// single one is known. Persistent framework state holders (FilterCollection, RequestContext,
+// Twig\Environment, EventDispatcher, Doctrine Configuration/EventManager) are excluded so their
+// mutators propagate through helper methods.
 func (s *stateSummarizer) safeObject(obj *sitter.Node) (class string, safe bool) {
 	v := s.v
 	if v.engine == nil {
@@ -1380,7 +1402,7 @@ func (s *stateSummarizer) safeObject(obj *sitter.Node) (class string, safe bool)
 			// declared type of the property says what the object of a safe namespace holds there
 			holderClass, _ := s.safeObject(holder)
 			class = s.heldClass(holderClass, prop)
-			return class, class != "" && v.engine.IsSafeNamespace(class)
+			return class, class != "" && v.engine.IsSafeNamespace(class) && !isPersistentFrameworkStateType(class)
 		}
 	case "member_call_expression", "nullsafe_member_call_expression":
 		if holder, method, ok := v.memberTarget(obj); ok {
@@ -1389,13 +1411,17 @@ func (s *stateSummarizer) safeObject(obj *sitter.Node) (class string, safe bool)
 			}
 		}
 	}
+	if inferred := v.inferFrameworkGetterType(obj); inferred != "" && isPersistentFrameworkStateType(inferred) {
+		return "", false
+	}
 	return s.safeClass(v.resolveReceiverType(obj))
 }
 
 // safeClass checks whether class names a single class in a safe namespace (excluding unions and
-// intersections, which may hold a class outside the safe namespace).
+// intersections, which may hold a class outside the safe namespace), other than one that keeps state
+// between requests.
 func (s *stateSummarizer) safeClass(class string) (string, bool) {
-	if class == "" || strings.ContainsAny(class, "|&()") || !s.v.engine.IsSafeNamespace(class) {
+	if class == "" || strings.ContainsAny(class, "|&()") || !s.v.engine.IsSafeNamespace(class) || isPersistentFrameworkStateType(class) {
 		return "", false
 	}
 	return class, true

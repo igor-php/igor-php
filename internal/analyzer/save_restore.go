@@ -36,6 +36,21 @@ type saveRestore struct {
 	calls map[string]bool
 	// exemptCalls are the process-state function or static calls balanced by a finally block
 	exemptCalls map[uint]bool
+	// holders are the locals that only ever hold an object a dependency returned: $context, after
+	// $context = $this->router->getContext()
+	holders map[string]bool
+	// changed are the locals that may change without being assigned again: $old['host'] = ...
+	changed map[string]bool
+	// filterToggles are paired disable()/enable() calls on a Doctrine FilterCollection undone in finally
+	filterToggles []filterToggleRestore
+}
+
+// filterToggleRestore pairs a disable($name) / enable($name) call on a Doctrine FilterCollection
+// with its inverse call in an enclosing or following finally block.
+type filterToggleRestore struct {
+	open, close *sitter.Node
+	// enables is set when the pair turns the filter on, then off again
+	enables bool
 }
 
 // depRead is a getter call on a dependency whose result a local saves.
@@ -43,6 +58,8 @@ type depRead struct {
 	object string
 	// args are the getter's arguments: the setter restoring the value must pass the same ones
 	args []string
+	// setting is what the getter reads (Host for getHost()), for a value saved in an array
+	setting string
 	// end is where the save ends: the setter calls after it are the temporary changes
 	end uint
 }
@@ -72,6 +89,8 @@ func (v *PHPVisitor) scanSaveRestore(method *sitter.Node) saveRestore {
 	}
 
 	v.recordAssigns(body, sr.assigns)
+	v.scanFilterToggleRestores(method, body, &sr)
+	sr.holders, sr.changed = v.dependencyHolders(body, sr.assigns)
 	v.scanProcessStateRestores(body, &sr)
 
 	// 1. The locals assigned a previous value
@@ -81,7 +100,7 @@ func (v *PHPVisitor) scanSaveRestore(method *sitter.Node) saveRestore {
 			return
 		}
 		left, right := n.ChildByFieldName("left"), n.ChildByFieldName("right")
-		if left != nil && right != nil && left.Kind() == "variable_name" && v.readsPreviousValue(right) {
+		if left != nil && right != nil && left.Kind() == "variable_name" && v.readsPreviousValue(right, sr.holders) {
 			local := v.getContent(left)
 			candidates[local] = true
 			if right.Kind() == "member_call_expression" {
@@ -89,6 +108,7 @@ func (v *PHPVisitor) scanSaveRestore(method *sitter.Node) saveRestore {
 					sr.readFrom[local] = append(sr.readFrom[local], depRead{object: v.getContent(obj), args: v.callArgs(right), end: n.EndByte()})
 				}
 			}
+			v.recordArrayReads(right, local, n.EndByte(), candidates, &sr)
 			v.recordSources(right, local, sr.sources)
 		}
 	})
@@ -159,7 +179,7 @@ func (v *PHPVisitor) markRestored(local, entry string, sr *saveRestore) bool {
 // $this->state->removePending($id) only cleans up, it restores nothing.
 func (v *PHPVisitor) scanDependencyRestore(w, fin *sitter.Node, candidates map[string]bool, sr *saveRestore) {
 	obj, name := w.ChildByFieldName("object"), w.ChildByFieldName("name")
-	if obj == nil || name == nil || !strings.HasPrefix(v.getContent(obj), "$this->") {
+	if obj == nil || name == nil || !v.isDependencyObject(obj, sr.holders) {
 		return
 	}
 	key := v.getContent(obj) + "->" + v.getContent(name)
@@ -169,7 +189,11 @@ func (v *PHPVisitor) scanDependencyRestore(w, fin *sitter.Node, candidates map[s
 	args := v.callArgs(w)
 	for i, arg := range args {
 		read, ok := lastReadBefore(sr.readFrom[arg], w.StartByte())
-		if !candidates[arg] || !ok || lastWriteBefore(sr.assigns[arg], w.StartByte()) != read.end || read.object != v.getContent(obj) || !sameArgs(read.args, without(args, i)) {
+		if !candidates[arg] || !ok || lastWriteBefore(sr.assigns[baseLocal(arg)], w.StartByte()) != read.end || read.object != v.getContent(obj) || !sameArgs(read.args, without(args, i)) {
+			continue
+		}
+		if read.setting != "" && settingOf(v.getContent(name)) != read.setting {
+			// setHost($old['scheme'])
 			continue
 		}
 		pattern := append([]string(nil), args...)
@@ -178,6 +202,91 @@ func (v *PHPVisitor) scanDependencyRestore(w, fin *sitter.Node, candidates map[s
 		sr.restores = append(sr.restores, depRestore{key: key, pattern: pattern, from: read.end, to: fin.StartByte(), tryStart: fin.Parent().StartByte(), at: w.StartByte()})
 		return
 	}
+}
+
+// dependencyHolders returns the locals assigned once, from a call on a dependency, and the locals
+// that may change without being assigned again: $old['port']++, unset($old['host']), sort($old).
+func (v *PHPVisitor) dependencyHolders(body *sitter.Node, assigns map[string][]uint) (holders, changed map[string]bool) {
+	holders, changed = map[string]bool{}, map[string]bool{}
+	walkSameScope(body, func(n *sitter.Node) {
+		switch n.Kind() {
+		case "assignment_expression":
+			left, right := n.ChildByFieldName("left"), n.ChildByFieldName("right")
+			if left != nil && right != nil && left.Kind() == "variable_name" && right.Kind() == "member_call_expression" && len(assigns[v.getContent(left)]) == 1 {
+				holders[v.getContent(left)] = v.isDependencyObject(right, nil)
+			}
+		case "variable_name":
+			if !isAssignedOrPassedToMethod(n) && !v.isReadOnlyStaticUse(n) {
+				changed[v.getContent(n)] = true
+			}
+		}
+	})
+	return holders, changed
+}
+
+// isAssignedOrPassedToMethod reports the uses of a saved array that keep its entries: the assignment
+// that fills it, and an argument of a method call ($context->setHost($old['host'])).
+func isAssignedOrPassedToMethod(n *sitter.Node) bool {
+	parent := n.Parent()
+	if parent != nil && parent.Kind() == "assignment_expression" {
+		return sameNode(parent.ChildByFieldName("left"), n)
+	}
+	if use := outermostSubscript(n); use.Parent() != nil {
+		parent = use.Parent()
+	}
+	if parent == nil || parent.Kind() != "argument" || parent.Parent() == nil {
+		return false
+	}
+	call := parent.Parent().Parent()
+	return call != nil && call.Kind() == "member_call_expression"
+}
+
+// isDependencyObject reports an object reached through a property ($this->router->getContext()), or
+// a local that holds one.
+func (v *PHPVisitor) isDependencyObject(obj *sitter.Node, holders map[string]bool) bool {
+	content := v.getContent(obj)
+	return strings.HasPrefix(content, "$this->") || (obj.Kind() == "variable_name" && holders[content])
+}
+
+// recordArrayReads records the values an array saves: $old = ['host' => $context->getHost()] is read
+// back as $old['host'].
+func (v *PHPVisitor) recordArrayReads(array *sitter.Node, local string, end uint, candidates map[string]bool, sr *saveRestore) {
+	if array.Kind() != "array_creation_expression" || sr.changed[local] {
+		return
+	}
+	for i := uint(0); i < array.NamedChildCount(); i++ {
+		element := array.NamedChild(i)
+		if element.Kind() != "array_element_initializer" || element.NamedChildCount() != 2 {
+			continue
+		}
+		key, value := element.NamedChild(0), element.NamedChild(1)
+		if !isLiteralKey(key) || value.Kind() != "member_call_expression" {
+			continue
+		}
+		obj, name := value.ChildByFieldName("object"), value.ChildByFieldName("name")
+		if obj == nil || name == nil || !v.isDependencyObject(obj, sr.holders) {
+			continue
+		}
+		saved := compactCode(local + "[" + v.getContent(key) + "]")
+		candidates[saved] = true
+		sr.readFrom[saved] = append(sr.readFrom[saved], depRead{object: v.getContent(obj), args: v.callArgs(value), setting: settingOf(v.getContent(name)), end: end})
+	}
+}
+
+// settingOf returns what an accessor reads or writes: Host for getHost() and setHost().
+func settingOf(method string) string {
+	for _, prefix := range []string{"get", "set", "is", "has"} {
+		if len(method) > len(prefix) && hasBoundedPrefix(method, prefix) {
+			return method[len(prefix):]
+		}
+	}
+	return method
+}
+
+// baseLocal returns the local an argument reads: $old for $old['host'].
+func baseLocal(arg string) string {
+	base, _, _ := strings.Cut(arg, "[")
+	return base
 }
 
 // recordAssigns records where each write to a local ends: $x = ..., $x .= ..., $x++, [$x] = ...,
@@ -342,7 +451,7 @@ func unquote(s string) string {
 
 // readsPreviousValue tells whether an expression reads the current value of shared state: a
 // superglobal, getenv(), or a getter of a dependency ($this->app->areExceptionsCaught()).
-func (v *PHPVisitor) readsPreviousValue(n *sitter.Node) bool {
+func (v *PHPVisitor) readsPreviousValue(n *sitter.Node, holders map[string]bool) bool {
 	found := false
 	walkSameScope(n, func(c *sitter.Node) {
 		switch c.Kind() {
@@ -353,7 +462,7 @@ func (v *PHPVisitor) readsPreviousValue(n *sitter.Node) bool {
 				found = found || strings.TrimPrefix(strings.ToLower(v.getContent(name)), `\`) == "getenv"
 			}
 		case "member_call_expression":
-			if obj := c.ChildByFieldName("object"); obj != nil && strings.HasPrefix(v.getContent(obj), "$this->") {
+			if obj := c.ChildByFieldName("object"); obj != nil && v.isDependencyObject(obj, holders) {
 				found = true
 			}
 		}
@@ -423,6 +532,9 @@ func (v *PHPVisitor) restoresEnv(n *sitter.Node) bool {
 // is undone by a finally block of the method: the restoring call itself, or a call of the same
 // setting between the save and that finally block. A call after the finally block keeps its finding.
 func (v *PHPVisitor) restoresDependencyCall(call *sitter.Node) bool {
+	if v.restoresFilterToggle(call) {
+		return true
+	}
 	obj, name := call.ChildByFieldName("object"), call.ChildByFieldName("name")
 	if obj == nil || name == nil || len(v.saveRestore.restores) == 0 {
 		return false
@@ -437,6 +549,257 @@ func (v *PHPVisitor) restoresDependencyCall(call *sitter.Node) bool {
 		}
 	}
 	return false
+}
+
+// restoresFilterToggle reports whether call is part of a paired FilterCollection disable()/enable()
+// toggle undone in a finally block (including a setParameter() chained directly on a temporary enable()).
+func (v *PHPVisitor) restoresFilterToggle(call *sitter.Node) bool {
+	if len(v.saveRestore.filterToggles) == 0 {
+		return false
+	}
+	obj, name := call.ChildByFieldName("object"), call.ChildByFieldName("name")
+	for _, t := range v.saveRestore.filterToggles {
+		if sameNode(call, t.open) || sameNode(call, t.close) {
+			return true
+		}
+		// The filter enable() creates is dropped by disable(), with its parameters
+		if t.enables && obj != nil && name != nil && sameNode(obj, t.open) && hasBoundedPrefix(v.getContent(name), "set") {
+			return true
+		}
+	}
+	return false
+}
+
+type filterToggleCall struct {
+	node    *sitter.Node
+	argNode *sitter.Node
+	target  string
+	method  string
+	arg     string
+}
+
+// scanFilterToggleRestores pairs disable($name)/enable($name) calls on a Doctrine FilterCollection
+// with their inverse enable($name)/disable($name) in a finally block.
+func (v *PHPVisitor) scanFilterToggleRestores(method, body *sitter.Node, sr *saveRestore) {
+	localExprs := make(map[string]*sitter.Node)
+	walkSameScope(body, func(n *sitter.Node) {
+		if n.Kind() != "assignment_expression" {
+			return
+		}
+		left, right := n.ChildByFieldName("left"), n.ChildByFieldName("right")
+		if left != nil && right != nil && left.Kind() == "variable_name" {
+			local := v.getContent(left)
+			if len(sr.assigns[local]) == 1 {
+				localExprs[local] = right
+			}
+		}
+	})
+
+	var opens []filterToggleCall
+	walkSameScope(body, func(n *sitter.Node) {
+		if n.Kind() == "member_call_expression" && enclosingFinally(n, method) == nil {
+			if tc, ok := v.parseFilterToggleCall(n, localExprs); ok {
+				opens = append(opens, tc)
+			}
+		}
+	})
+	if len(opens) == 0 || len(opens) > maxProcessStateCalls {
+		return
+	}
+
+	used := make([]bool, len(opens))
+	isToggle := func(w *sitter.Node) bool {
+		if w.Kind() != "member_call_expression" {
+			return false
+		}
+		_, ok := v.parseFilterToggleCall(w, localExprs)
+		return ok
+	}
+	walkFinallyRestores(body, isToggle, func(w, fin, _ *sitter.Node) {
+		if exitsBetween(fin, fin.StartByte(), w.StartByte()) {
+			return
+		}
+		closeCall, _ := v.parseFilterToggleCall(w, localExprs)
+		for i := len(opens) - 1; i >= 0; i-- {
+			if used[i] || !v.matchesFilterToggle(method, fin, opens[i], closeCall) {
+				continue
+			}
+			enables := opens[i].method == "enable"
+			if enables && !v.knownDisabled(method, opens[i], closeCall, localExprs) {
+				continue
+			}
+			used[i] = true
+			sr.filterToggles = append(sr.filterToggles, filterToggleRestore{open: opens[i].node, close: w, enables: enables})
+			return
+		}
+	})
+}
+
+func (v *PHPVisitor) parseFilterToggleCall(call *sitter.Node, localExprs map[string]*sitter.Node) (filterToggleCall, bool) {
+	obj, name := call.ChildByFieldName("object"), call.ChildByFieldName("name")
+	args := call.ChildByFieldName("arguments")
+	if obj == nil || name == nil || args == nil || args.NamedChildCount() != 1 {
+		return filterToggleCall{}, false
+	}
+	method := v.getContent(name)
+	if method != "disable" && method != "enable" {
+		return filterToggleCall{}, false
+	}
+	argNode := args.NamedChild(0)
+	if argNode.Kind() != "argument" || argNode.ChildByFieldName("name") != nil {
+		return filterToggleCall{}, false
+	}
+	val := lastNamedChild(argNode)
+	if val == nil {
+		return filterToggleCall{}, false
+	}
+	switch val.Kind() {
+	case "string", "variable_name", "name", "qualified_name", "class_constant_access_expression":
+	case "encapsed_string":
+		if strings.Contains(v.getContent(val), "$") {
+			return filterToggleCall{}, false
+		}
+	default:
+		// $options['filter'] or $this->filter may change between the two calls
+		return filterToggleCall{}, false
+	}
+	target := v.canonicalFilterTarget(obj, localExprs, 0)
+	if target == "" {
+		return filterToggleCall{}, false
+	}
+	return filterToggleCall{
+		node:    call,
+		argNode: val,
+		target:  target,
+		method:  method,
+		arg:     compactCode(v.getContent(val)),
+	}, true
+}
+
+func (v *PHPVisitor) canonicalFilterTarget(expr *sitter.Node, localExprs map[string]*sitter.Node, depth int) string {
+	if expr == nil || depth > 4 {
+		return ""
+	}
+	switch expr.Kind() {
+	case "variable_name":
+		return v.canonicalFilterTarget(localExprs[v.getContent(expr)], localExprs, depth+1)
+	case "member_access_expression":
+		if prop, ok := v.isPropertyFetchOnThis(expr); ok && isDoctrineFilterCollection(normalizeFQCN(v.propertyClass(prop))) {
+			return "$this->" + prop
+		}
+	case "member_call_expression":
+		obj, name := expr.ChildByFieldName("object"), expr.ChildByFieldName("name")
+		if obj == nil || name == nil || v.getContent(name) != "getFilters" || countArguments(expr) != 0 {
+			return ""
+		}
+		holder := v.expandFilterHolder(obj, localExprs, depth+1)
+		if holder == "" {
+			return ""
+		}
+		return holder + "->getFilters()"
+	}
+	return ""
+}
+
+func (v *PHPVisitor) expandFilterHolder(obj *sitter.Node, localExprs map[string]*sitter.Node, depth int) string {
+	if obj == nil || depth > 4 {
+		return ""
+	}
+	if obj.Kind() == "variable_name" {
+		name := v.getContent(obj)
+		if rhs := localExprs[name]; rhs != nil {
+			return v.expandFilterHolder(rhs, localExprs, depth+1)
+		}
+		return ""
+	}
+	if prop, ok := v.isPropertyFetchOnThis(obj); ok {
+		cls := v.propertyClass(prop)
+		if cls != "" && !isDoctrineNamespace(cls) {
+			return ""
+		}
+		return "$this->" + prop
+	}
+	return compactCode(v.getContent(obj))
+}
+
+func (v *PHPVisitor) matchesFilterToggle(method, fin *sitter.Node, open, closeCall filterToggleCall) bool {
+	if open.target != closeCall.target || open.arg != closeCall.arg || open.method == closeCall.method {
+		return false
+	}
+	tryStmt := fin.Parent()
+	if tryStmt == nil || open.node.EndByte() > fin.StartByte() {
+		return false
+	}
+	if v.writesLocalOf(method, open.argNode, open.node.EndByte(), closeCall.node.StartByte()) {
+		return false
+	}
+	if tryBody := tryStmt.ChildByFieldName("body"); tryBody != nil && open.node.StartByte() >= tryBody.StartByte() && open.node.EndByte() <= tryBody.EndByte() {
+		return v.sameGuardPath(method, open.node, tryBody, closeCall.node, fin)
+	}
+	shared := enclosingSharedBlock(open.node, closeCall.node)
+	if shared == nil || exitsBetween(method, open.node.EndByte(), tryStmt.StartByte()) {
+		return false
+	}
+	return v.sameGuardPath(method, open.node, shared, closeCall.node, shared)
+}
+
+// knownDisabled reports an enable() that only runs when the filter was off: if (!$wasEnabled), with
+// $wasEnabled = $filters->isEnabled('x'), or a test of isEnabled() around the whole toggle. Without
+// it, the disable() of the finally block may turn off a filter that was on. The other way round
+// needs no test: Doctrine's disable() throws when the filter is off.
+func (v *PHPVisitor) knownDisabled(method *sitter.Node, open, closeCall filterToggleCall, localExprs map[string]*sitter.Node) bool {
+	guards, ok := guardsOf(open.node, method)
+	if !ok {
+		return false
+	}
+	for _, g := range guards {
+		cond, off := unwrapExpr(g.cond), g.els
+		for cond != nil && cond.Kind() == "unary_op_expression" && strings.HasPrefix(v.getContent(cond), "!") {
+			cond, off = unwrapExpr(lastNamedChild(cond)), !off
+		}
+		if cond == nil || !off {
+			continue
+		}
+		if cond.Kind() == "variable_name" {
+			cond = unwrapExpr(localExprs[v.getContent(cond)])
+		} else if around := g.cond.Parent(); around == nil || around.EndByte() < closeCall.node.EndByte() {
+			// Read again in the finally block, isEnabled() gives the new state
+			continue
+		}
+		if cond != nil && cond.EndByte() <= open.node.StartByte() && v.isFilterEnabledCheck(cond, open, localExprs) {
+			return true
+		}
+	}
+	return false
+}
+
+func (v *PHPVisitor) isFilterEnabledCheck(n *sitter.Node, open filterToggleCall, localExprs map[string]*sitter.Node) bool {
+	if n.Kind() != "member_call_expression" {
+		return false
+	}
+	name, args := n.ChildByFieldName("name"), v.callArgs(n)
+	return name != nil && v.getContent(name) == "isEnabled" && len(args) == 1 && args[0] == open.arg &&
+		v.canonicalFilterTarget(n.ChildByFieldName("object"), localExprs, 0) == open.target
+}
+
+func (v *PHPVisitor) sameGuardPath(method, open, openBound, closeNode, closeBound *sitter.Node) bool {
+	openGuards, ok1 := guardsOf(open, openBound)
+	closeGuards, ok2 := guardsOf(closeNode, closeBound)
+	return ok1 && ok2 && v.sameCounterPath(method, openGuards, closeGuards, open.EndByte(), closeNode.StartByte())
+}
+
+func enclosingSharedBlock(open, closeNode *sitter.Node) *sitter.Node {
+	shared := open.Parent()
+	for shared != nil && (shared.StartByte() > closeNode.StartByte() || shared.EndByte() < closeNode.EndByte()) {
+		if shared.Kind() == "try_statement" {
+			return nil
+		}
+		shared = shared.Parent()
+	}
+	if shared == nil || shared.Kind() != "compound_statement" {
+		return nil
+	}
+	return shared
 }
 
 // matchesPattern tells whether a setter call passes the same arguments as the restore, apart from
