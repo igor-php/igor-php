@@ -542,7 +542,7 @@ func (v *PHPVisitor) scanLibxmlRestores(body *sitter.Node, sr *saveRestore) {
 // libxml_use_internal_errors($prev);: nothing in between can skip the restore.
 func (v *PHPVisitor) exemptLibxmlNextTo(save localCallSave, calls []*sitter.Node, sr *saveRestore) {
 	var restore *sitter.Node
-	if !v.closedNextTo(save.call, func(c *sitter.Node) bool {
+	if !v.closedNextTo(sr.method, save.call, func(c *sitter.Node) bool {
 		if !v.isLibxmlCall(c) {
 			return false
 		}
@@ -678,7 +678,7 @@ func (v *PHPVisitor) scanOutputBufferCleanups(body *sitter.Node, sr *saveRestore
 	balancing := map[uint]bool{} // the closing calls that end a buffer the method opened
 	for _, start := range starts {
 		var closing *sitter.Node
-		closed := v.closedNextTo(start, func(c *sitter.Node) bool {
+		closed := v.closedNextTo(sr.method, start, func(c *sitter.Node) bool {
 			if !v.isObCloseCall(c) {
 				return false
 			}
@@ -898,7 +898,7 @@ func (v *PHPVisitor) beforeTryOnSamePath(method, n, tryStmt *sitter.Node) bool {
 	if n.EndByte() > tryStmt.StartByte() || enclosingFinally(n, method) != nil {
 		return false
 	}
-	if exitsBetween(method, n.EndByte(), tryStmt.StartByte()) || !sameEnclosingTries(n, tryStmt, method) {
+	if anyBetween(v.stopsOf(method).exits, n.EndByte(), tryStmt.StartByte()) || !sameEnclosingTries(n, tryStmt, method) {
 		return false
 	}
 	nGuards, ok := guardsOf(n, method)

@@ -66,12 +66,17 @@ func (v *PHPVisitor) restoreRunsWhenNeeded(n, fin *sitter.Node, saved map[string
 func exitsBetween(n *sitter.Node, from, to uint) bool {
 	found := false
 	walkSameScope(n, func(c *sitter.Node) {
-		switch c.Kind() {
-		case "return_statement", "throw_expression", "exit_statement", "break_statement", "continue_statement", "goto_statement":
-			found = found || (c.StartByte() >= from && c.StartByte() < to)
-		}
+		found = found || (c.StartByte() >= from && c.StartByte() < to && isExit(c))
 	})
 	return found
+}
+
+func isExit(n *sitter.Node) bool {
+	switch n.Kind() {
+	case "return_statement", "throw_expression", "exit_statement", "break_statement", "continue_statement", "goto_statement":
+		return true
+	}
+	return false
 }
 
 // mentionsLocal tells whether n mentions one of the locals.
@@ -235,8 +240,7 @@ func (v *PHPVisitor) writesLocalOf(method, cond *sitter.Node, from, to uint) boo
 	if len(locals) == 0 {
 		return false
 	}
-	writes := make(map[string][]uint)
-	v.recordAssigns(method.ChildByFieldName("body"), writes)
+	writes := v.stopsOf(method).writes
 	for local := range locals {
 		for _, end := range writes[local] {
 			if end > from && end <= to {

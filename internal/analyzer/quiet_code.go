@@ -1,6 +1,7 @@
 package analyzer
 
 import (
+	"slices"
 	"strings"
 
 	sitter "github.com/tree-sitter/go-tree-sitter"
@@ -30,33 +31,63 @@ var quietFunctions = map[string]bool{
 	"function_exists": true, "file_exists": true, "is_file": true,
 }
 
-// isQuiet reports whether nothing that starts in n between two offsets can throw, leave the method
-// or run other code: no call but the quiet functions and the clocks the rules pair.
-func (v *PHPVisitor) isQuiet(n *sitter.Node, from, to uint) bool {
-	quiet := true
-	walkSameScope(n, func(c *sitter.Node) {
-		if !quiet || c.StartByte() < from || c.StartByte() >= to {
-			return
+// methodStops are the offsets of a method, in order, where its code may be left. They are read once:
+// each pair of calls of the method asks what lies between them.
+type methodStops struct {
+	method uint
+	// exits leave the method or a loop (see exitsBetween), loud may also throw or run other code
+	exits, loud []uint
+	// writes are where each write to a local ends
+	writes map[string][]uint
+}
+
+func (v *PHPVisitor) stopsOf(method *sitter.Node) *methodStops {
+	if v.methodStops != nil && v.methodStops.method == method.StartByte() {
+		return v.methodStops
+	}
+	stops := &methodStops{method: method.StartByte(), writes: map[string][]uint{}}
+	walkSameScope(method, func(c *sitter.Node) {
+		if isExit(c) {
+			stops.exits = append(stops.exits, c.StartByte())
 		}
-		switch c.Kind() {
-		case "function_call_expression":
-			quiet = quietFunctions[v.builtinName(c)]
-		case "scoped_call_expression":
-			quiet = v.testNowTarget(c) != "" || v.testNowGetterTarget(c) != ""
-		case "member_call_expression", "nullsafe_member_call_expression", "object_creation_expression", "clone_expression",
-			"include_expression", "include_once_expression", "require_expression", "require_once_expression",
-			"throw_expression", "exit_statement", "return_statement", "break_statement", "continue_statement",
-			"goto_statement", "yield_expression":
-			quiet = false
+		if !v.isQuietNode(c) {
+			stops.loud = append(stops.loud, c.StartByte())
 		}
 	})
-	return quiet
+	v.recordAssigns(method.ChildByFieldName("body"), stops.writes)
+	v.methodStops = stops
+	return stops
+}
+
+// anyBetween reports whether an ordered list holds an offset from from, included, to to, excluded.
+func anyBetween(offsets []uint, from, to uint) bool {
+	next, _ := slices.BinarySearch(offsets, from)
+	return next < len(offsets) && offsets[next] < to
+}
+
+// isQuiet reports whether nothing that starts between two offsets of a method can throw, leave the
+// method or run other code: no call but the quiet functions and the clocks the rules pair.
+func (v *PHPVisitor) isQuiet(method *sitter.Node, from, to uint) bool {
+	return !anyBetween(v.stopsOf(method).loud, from, to)
+}
+
+func (v *PHPVisitor) isQuietNode(c *sitter.Node) bool {
+	switch c.Kind() {
+	case "function_call_expression":
+		return quietFunctions[v.builtinName(c)]
+	case "scoped_call_expression":
+		return v.testNowTarget(c) != "" || v.testNowGetterTarget(c) != ""
+	case "member_call_expression", "nullsafe_member_call_expression", "object_creation_expression", "clone_expression",
+		"include_expression", "include_once_expression", "require_expression", "require_once_expression", "yield_expression":
+		return false
+	}
+	return !isExit(c)
 }
 
 // closedNextTo reports whether the statements that follow a call in its block bring the state back,
 // with only quiet code before them: ob_start(); imagejpeg($image); return ob_get_clean();. No
 // exception can skip that cleanup, so it needs no finally.
-func (v *PHPVisitor) closedNextTo(call *sitter.Node, closes func(*sitter.Node) bool) bool {
+func (v *PHPVisitor) closedNextTo(method, call *sitter.Node, closes func(*sitter.Node) bool) bool {
 	stmt := call.Parent()
 	for stmt != nil && stmt.Kind() != "expression_statement" {
 		switch stmt.Kind() {
@@ -74,7 +105,7 @@ func (v *PHPVisitor) closedNextTo(call *sitter.Node, closes func(*sitter.Node) b
 		closing := v.unconditionalCall(next, closes)
 		if closing != nil {
 			// What the statement runs before the closing call counts, what it does with the result does not
-			if !v.isQuiet(next, closing.StartByte(), closing.EndByte()) || !v.isQuiet(stmt.Parent(), stmt.EndByte(), next.StartByte()) {
+			if !v.isQuiet(method, closing.StartByte(), closing.EndByte()) || !v.isQuiet(method, stmt.EndByte(), next.StartByte()) {
 				return false
 			}
 			if depth--; depth == 0 {
@@ -82,7 +113,7 @@ func (v *PHPVisitor) closedNextTo(call *sitter.Node, closes func(*sitter.Node) b
 			}
 			continue
 		}
-		if !v.isQuiet(next, next.StartByte(), next.EndByte()) {
+		if !v.isQuiet(method, next.StartByte(), next.EndByte()) {
 			return false
 		}
 		if v.opensAnother(next, call) {
