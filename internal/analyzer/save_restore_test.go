@@ -482,3 +482,344 @@ class Settings
 		}
 	}
 }
+
+func TestSaveRestoreProcessState(t *testing.T) {
+	got := findingsByMarker(t, `<?php
+namespace App;
+
+use Carbon\Carbon;
+use Carbon\CarbonImmutable;
+use Illuminate\Support\Carbon as LaravelCarbon;
+
+class BalancedProcessState
+{
+    public function libxmlSaveAndRestore(string $xml): void
+    {
+        $prev = libxml_use_internal_errors(true);
+        try {
+            $this->parse($xml);
+        } finally {
+            libxml_clear_errors();
+            libxml_use_internal_errors($prev);
+        }
+    }
+
+    public function libxmlGetterThenRestore(string $xml): void
+    {
+        $prev = libxml_use_internal_errors();
+        libxml_use_internal_errors(true);
+        try {
+            $this->parse($xml);
+        } finally {
+            \libxml_use_internal_errors($prev);
+        }
+    }
+
+    public function libxmlSaveInsideTryFirstStmt(string $xml): void
+    {
+        try {
+            $prev = libxml_use_internal_errors(true);
+            $this->parse($xml);
+        } finally {
+            libxml_use_internal_errors($prev);
+        }
+    }
+
+    public function obEndClean(): string
+    {
+        ob_start();
+        try {
+            echo 'ok';
+            return (string) ob_get_contents();
+        } finally {
+            ob_end_clean();
+        }
+    }
+
+    public function obGetCleanInFinally(): string
+    {
+        $out = '';
+        ob_start();
+        try {
+            echo 'ok';
+        } finally {
+            $out = ob_get_clean();
+        }
+        return $out;
+    }
+
+    public function obEndFlush(): void
+    {
+        try {
+            ob_start();
+            echo 'ok';
+        } finally {
+            ob_end_flush();
+        }
+    }
+
+    public function obGetFlush(): string
+    {
+        $out = '';
+        ob_start();
+        try {
+            echo 'ok';
+        } finally {
+            $out = ob_get_flush();
+        }
+        return $out;
+    }
+
+    public function obLevelLoop(): string
+    {
+        $level = ob_get_level();
+        ob_start();
+        try {
+            echo 'ok';
+            return (string) ob_get_clean();
+        } finally {
+            while (ob_get_level() > $level) {
+                ob_end_clean();
+            }
+        }
+    }
+
+    public function carbonTestNowZeroArg(): void
+    {
+        Carbon::setTestNow('2025-01-01 00:00:00');
+        try {
+            $this->parse('x');
+        } finally {
+            Carbon::setTestNow();
+        }
+    }
+
+    public function carbonTestNowNullArg(): void
+    {
+        LaravelCarbon::setTestNow('2025-01-01 00:00:00');
+        try {
+            $this->parse('x');
+        } finally {
+            LaravelCarbon::setTestNow(null);
+        }
+    }
+
+    public function carbonImmutableInsideTry(): void
+    {
+        try {
+            CarbonImmutable::setTestNow('2025-01-01 00:00:00');
+            $this->parse('x');
+        } finally {
+            CarbonImmutable::setTestNow();
+        }
+    }
+
+    public function carbonSavedPrevious(): void
+    {
+        $prev = Carbon::getTestNow();
+        Carbon::setTestNow('2025-01-01 00:00:00');
+        try {
+            $this->parse('x');
+        } finally {
+            Carbon::setTestNow($prev);
+        }
+    }
+
+    private function parse(string $xml): void
+    {
+    }
+}
+
+class UnbalancedProcessState
+{
+    public function obWithoutFinally(): string
+    {
+        ob_start(); // ob_start without finally
+        echo 'x';
+        return (string) ob_get_clean();
+    }
+
+    public function obCleanDoesNotClose(): void
+    {
+        ob_start(); // ob_start with ob_clean only
+        try {
+            echo 'x';
+        } finally {
+            ob_clean();
+        }
+    }
+
+    public function obTwoStartsOneClose(): void
+    {
+        ob_start(); // unpaired outer ob_start
+        ob_start();
+        try {
+            echo 'x';
+        } finally {
+            ob_end_clean();
+        }
+    }
+
+    public function obConditionalClose(bool $clean): void
+    {
+        ob_start(); // ob_start conditionally closed
+        try {
+            echo 'x';
+        } finally {
+            if ($clean) {
+                ob_end_clean();
+            }
+        }
+    }
+
+    public function obAfterRiskyCallInTry(): void
+    {
+        try {
+            $this->work();
+            ob_start(); // ob_start after risky call in try
+        } finally {
+            ob_end_clean();
+        }
+    }
+
+    public function libxmlHardcodedFalse(): void
+    {
+        libxml_use_internal_errors(true); // libxml set without saving prev
+        try {
+            $this->work();
+        } finally {
+            libxml_use_internal_errors(false); // libxml hardcoded false in finally
+        }
+    }
+
+    public function libxmlOverwrittenPrev(): void
+    {
+        $prev = libxml_use_internal_errors(true); // libxml saved then overwritten
+        $prev = false;
+        try {
+            $this->work();
+        } finally {
+            libxml_use_internal_errors($prev); // libxml restored from overwritten local
+        }
+    }
+
+    public function libxmlReturnBeforeTry(bool $skip): void
+    {
+        $prev = libxml_use_internal_errors(true); // libxml return before try
+        if ($skip) {
+            return;
+        }
+        try {
+            $this->work();
+        } finally {
+            libxml_use_internal_errors($prev); // libxml restore after skipped try
+        }
+    }
+
+    public function carbonWithoutFinally(): void
+    {
+        Carbon::setTestNow('2025-01-01'); // carbon set without finally
+        $this->work();
+        Carbon::setTestNow(); // carbon reset without finally
+    }
+
+    public function carbonCleanupWithoutSet(): void
+    {
+        try {
+            $this->work();
+        } finally {
+            Carbon::setTestNow(); // carbon reset in finally without set
+        }
+    }
+
+    public function carbonWrongClassCleanup(): void
+    {
+        Carbon::setTestNow('2025-01-01'); // carbon mutable set
+        try {
+            $this->work();
+        } finally {
+            CarbonImmutable::setTestNow(); // carbon immutable reset
+        }
+    }
+
+    public function carbonNonNullInFinally(): void
+    {
+        Carbon::setTestNow('2025-01-01'); // carbon set before non-null finally
+        try {
+            $this->work();
+        } finally {
+            Carbon::setTestNow('2026-01-01'); // carbon non-null in finally
+        }
+    }
+
+    private function work(): void
+    {
+    }
+}
+`)
+
+	want := map[string][]string{
+		"ob_start without finally":               {"ProcessStateMutation"},
+		"ob_start with ob_clean only":            {"ProcessStateMutation"},
+		"unpaired outer ob_start":                {"ProcessStateMutation"},
+		"ob_start conditionally closed":          {"ProcessStateMutation"},
+		"ob_start after risky call in try":       {"ProcessStateMutation"},
+		"libxml set without saving prev":         {"ProcessStateMutation"},
+		"libxml hardcoded false in finally":      {"ProcessStateMutation"},
+		"libxml saved then overwritten":          {"ProcessStateMutation"},
+		"libxml restored from overwritten local": {"ProcessStateMutation"},
+		"libxml return before try":               {"ProcessStateMutation"},
+		"libxml restore after skipped try":       {"ProcessStateMutation"},
+		"carbon set without finally":             {"ProcessStateMutation"},
+		"carbon reset without finally":           {"ProcessStateMutation"},
+		"carbon reset in finally without set":    {"ProcessStateMutation"},
+		"carbon mutable set":                     {"ProcessStateMutation"},
+		"carbon immutable reset":                 {"ProcessStateMutation"},
+		"carbon set before non-null finally":     {"ProcessStateMutation"},
+		"carbon non-null in finally":             {"ProcessStateMutation"},
+	}
+	for marker, rules := range want {
+		if strings.Join(got[marker], ",") != strings.Join(rules, ",") {
+			t.Errorf("%s: got %v, want %v", marker, got[marker], rules)
+		}
+	}
+	for marker, rules := range got {
+		if _, expected := want[marker]; !expected {
+			t.Errorf("unexpected findings %v on %s", rules, marker)
+		}
+	}
+}
+
+func TestSaveRestoreProcessStateSourceMarks(t *testing.T) {
+	code := `<?php
+namespace App;
+
+use Carbon\Carbon;
+
+class BalancedWorkerHelper {
+    public function setXmlAndBuffer(): string {
+        $prev = libxml_use_internal_errors(true); // mark:exempt
+        Carbon::setTestNow('2025-01-01'); // mark:exempt
+        ob_start(); // mark:exempt
+        try {
+            echo 'ok';
+            return (string) ob_get_contents();
+        } finally {
+            ob_end_clean();
+            Carbon::setTestNow(); // mark:exempt
+            libxml_use_internal_errors($prev); // mark:exempt
+        }
+    }
+}`
+	want := annotatedMarks(t, code)
+	engine := walkForState(code)
+	if got := marksByLine(code, engine.marks[`App\BalancedWorkerHelper`]); got.Lines == nil || len(got.Lines) != len(want.Lines) {
+		t.Fatalf("marks of BalancedWorkerHelper:\n got %+v\nwant %+v", got, want)
+	} else {
+		for line, level := range want.Lines {
+			if got.Lines[line] != level {
+				t.Errorf("line %d: got mark %v, want %v", line, got.Lines[line], level)
+			}
+		}
+	}
+}
