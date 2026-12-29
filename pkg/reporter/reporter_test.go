@@ -477,6 +477,14 @@ func TestReporter_PrintFindings_GroupsNotResetAndCaches(t *testing.T) {
 		t.Errorf("unexpected single-property group:\n%s", one)
 	}
 
+	// The method a kernel.reset tag names
+	tagged := notReset("only", "", 3)
+	tagged.ResetMethod = "onClear"
+	named := capturePrintFindings(t, &CLIReporter{}, symbol.AuditStatus{FilePath: "/tmp/project/src/S.php", Findings: []symbol.Finding{tagged}}, false)
+	if !strings.Contains(named, "not reset in onClear():") || !strings.Contains(named, "Clear these properties in the onClear() method.") {
+		t.Errorf("the group must name the method of the tag:\n%s", named)
+	}
+
 	// Properties with different reachability keep their own tags
 	high, info := notReset("globals", "addGlobal", 12), notReset("loadedTemplates", "load", 40)
 	high.Reachability = "HIGH"

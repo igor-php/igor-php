@@ -350,7 +350,7 @@ func (v *PHPVisitor) noteEntityWrite(key, prop string, skipped bool) {
 	held := v.entityPropOf(key)
 	switch {
 	case held == nil:
-	case v.curMethod == "reset":
+	case v.inResetMethod():
 		// Nothing calls the reset() of a service that is not resettable, and its write reports nothing
 		held.borrowed = true
 	case !skipped:

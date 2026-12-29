@@ -40,15 +40,20 @@ func (v *PHPVisitor) isLazyInit(n, left, right *sitter.Node) bool {
 
 // isResetMethodWrite reports an empty value (null, [], 0, false, ”) written to a property in
 // clear(), close() or __destruct(): that write is what frees the state. reset() itself is already
-// tracked by the reset check.
+// tracked by the reset check, as is any method a kernel.reset tag names.
 func (v *PHPVisitor) isResetMethodWrite(n, left, right *sitter.Node) bool {
-	if n.Kind() != "assignment_expression" || !resetMethodNames[strings.ToLower(v.curMethod)] {
+	if n.Kind() != "assignment_expression" || !v.inUntrackedResetMethod() {
 		return false
 	}
 	if !v.isThisProperty(left) && !v.isOwnStaticProperty(left) {
 		return false
 	}
 	return v.isEmptyValue(right)
+}
+
+// inUntrackedResetMethod reports a clear(), close() or __destruct() the reset check does not track.
+func (v *PHPVisitor) inUntrackedResetMethod() bool {
+	return resetMethodNames[strings.ToLower(v.curMethod)] && !v.inResetMethod()
 }
 
 // isExemptWrite reports an assignment that cannot carry state from one request to the next (#105).
@@ -67,7 +72,7 @@ func (v *PHPVisitor) isResetMethodDestructuring(n, left, right *sitter.Node) boo
 	if n.Kind() != "assignment_expression" || left.Kind() != "list_literal" {
 		return false
 	}
-	return resetMethodNames[strings.ToLower(v.curMethod)] && v.emptiesTargets(left, right)
+	return v.inUntrackedResetMethod() && v.emptiesTargets(left, right)
 }
 
 // emptiesTargets reports a destructuring target given an empty value: a property of $this or a

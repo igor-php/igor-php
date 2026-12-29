@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -669,6 +670,23 @@ func (a *Auditor) IsResettable(className string) bool {
 		}
 	}
 	return false
+}
+
+// ResetMethods returns the methods that the kernel.reset tags of the services of this class name,
+// sorted, or nil when they name none (Laravel, or a map that predates their export).
+func (a *Auditor) ResetMethods(className string) []string {
+	if a.Symfony == nil || a.Symfony.Container == nil {
+		return nil
+	}
+	normClass := normalizeClassName(className)
+	var methods []string
+	for _, def := range a.Symfony.Container.Definitions {
+		if normalizeClassName(def.Class) == normClass {
+			methods = append(methods, def.ResetMethods()...)
+		}
+	}
+	slices.Sort(methods)
+	return slices.Compact(methods)
 }
 
 // HasServiceDefinition reports whether the framework service map defines a service of this class,

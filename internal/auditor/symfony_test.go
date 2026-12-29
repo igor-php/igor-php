@@ -572,3 +572,35 @@ spl_autoload_register(function (string $class): void {
 		t.Error("a real service stays shared")
 	}
 }
+
+func TestAuditor_ResetMethods(t *testing.T) {
+	tag := func(methods ...string) []any {
+		var tags []any
+		for _, m := range methods {
+			tags = append(tags, map[string]any{"name": "kernel.reset", "parameters": map[string]any{"method": m}})
+		}
+		return tags
+	}
+	a := NewAuditor(config.Config{})
+	if got := a.ResetMethods(`App\Tagged`); got != nil {
+		t.Errorf("ResetMethods without a container = %v, want nil", got)
+	}
+	a.Symfony = &SymfonyBridge{Framework: FrameworkSymfony, Container: &symbol.SymfonyContainer{Definitions: map[string]symbol.SymfonyService{
+		"app.tagged":  {Class: `App\Tagged`, Resettable: true, Tags: tag("onClear")},
+		"app.twice.a": {Class: `App\Twice`, Resettable: true, Tags: tag("reset", "clear")},
+		"app.twice.b": {Class: `App\Twice`, Resettable: true, Tags: tag("clear")},
+		// A map written before the method was exported
+		"app.old": {Class: `App\Old`, Resettable: true, Tags: []any{map[string]any{"name": "kernel.reset"}}},
+	}}}
+	for class, want := range map[string]string{
+		`App\Tagged`:  "onClear",
+		`\App\Tagged`: "onClear",
+		`App\Twice`:   "clear,reset",
+		`App\Old`:     "",
+		`App\Unknown`: "",
+	} {
+		if got := strings.Join(a.ResetMethods(class), ","); got != want {
+			t.Errorf("ResetMethods(%q) = %q, want %q", class, got, want)
+		}
+	}
+}
