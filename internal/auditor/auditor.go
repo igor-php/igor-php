@@ -33,6 +33,8 @@ type Auditor struct {
 	parentClassCache     map[string]string
 	// classDecls caches the parsed declarations read by the type lookups, by normalized class name.
 	classDecls map[string]classDecl
+	// checkedDecls are the classes that property_exists() and method_exists() conditions test.
+	checkedDecls map[string][]classDecl
 	// sharedTypes caches, by interface or abstract class, whether a shared service is of that type.
 	sharedTypes          map[string]bool
 	FileContentOverrides map[string][]byte
@@ -1131,9 +1133,10 @@ func (a *Auditor) parseClassDecls(className, filePath string, conditions bool) (
 	var namespace string
 	var decls []classDecl
 	var branches []branchState
+	tooMany := false
 	var walk func(*sitter.Node)
 	walk = func(n *sitter.Node) {
-		if n == nil {
+		if n == nil || tooMany {
 			return
 		}
 		kind := n.Kind()
@@ -1157,6 +1160,10 @@ func (a *Auditor) parseClassDecls(className, filePath string, conditions bool) (
 			if strings.EqualFold(normalizeClassName(fqcn), normalizeClassName(className)) {
 				// Only the imports of the namespace declaring the class apply to it, and they come
 				// before it: "use SomeTrait;" in its body is not an import
+				if len(decls) == maxClassDecls {
+					tooMany = true
+					return
+				}
 				lines := importLines(n, content)
 				decl := newClassDecl()
 				decl.docblockNames = declaredDocblockNames(docblockBefore(n, content))
@@ -1180,6 +1187,12 @@ func (a *Auditor) parseClassDecls(className, filePath string, conditions bool) (
 	}
 	walk(tree.RootNode())
 
+	if tooMany {
+		// Generated code: nothing is known of the class, but that it may keep state
+		decl := newClassDecl()
+		decl.undeclaredProps = true
+		return []classDecl{decl}, nil
+	}
 	return activeDecls(decls, branches), nil
 }
 

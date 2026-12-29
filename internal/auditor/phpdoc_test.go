@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/igor-php/igor-php/internal/config"
 	"github.com/igor-php/igor-php/pkg/symbol"
@@ -418,5 +419,27 @@ if (property_exists(Mutual::class, 'x')) { class Mutual extends First {} } else 
 	}
 	if aud.IsStatelessClass(`App\Unknown`) {
 		t.Error("a class whose parent is unknown passes for one without state")
+	}
+}
+
+// Each condition reads the class it tests: a generated file must not read it thousands of times.
+func TestConditionalClassDeclarationsAreBounded(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "Generated.php")
+	branch := "if (property_exists(Big::class, 'x')) { class Generated extends Big {} }\n"
+	code := "<?php\nnamespace App;\nclass Big { " + strings.Repeat("public function m(): int {}\n", 2000) + "}\n" + strings.Repeat(branch, 5000)
+	if err := os.WriteFile(path, []byte(code), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	aud := NewAuditor(config.Config{})
+	aud.Symfony = &SymfonyBridge{ClassToFile: map[string]string{`App\Generated`: path, `App\Big`: path}}
+	start := time.Now()
+	if got := aud.GetMethodReturnType(`App\Generated`, "m"); got != "" {
+		t.Errorf("m() returns %q, want an unknown type", got)
+	}
+	if aud.IsStatelessClass(`App\Generated`) {
+		t.Error("a class with too many declarations passes for one without state")
+	}
+	if took := time.Since(start); took > 10*time.Second {
+		t.Errorf("read in %s", took)
 	}
 }

@@ -6,6 +6,10 @@ import (
 	sitter "github.com/tree-sitter/go-tree-sitter"
 )
 
+// maxClassDecls is how many declarations of a class are read in its file: compatibility code holds
+// two or three.
+const maxClassDecls = 16
+
 // branchState tells whether the code of a branch runs with the installed versions.
 type branchState int
 
@@ -88,13 +92,8 @@ func (a *Auditor) existsCheck(cond *sitter.Node, content []byte, lines []string,
 // declaresMember answers for the class alone: a member that a parent or a trait may declare is unknown.
 func (a *Auditor) declaresMember(class, function, member string) branchState {
 	class = normalizeClassName(class)
-	file := a.classFile(class)
-	if class == "" || file == "" {
-		return branchUnknown
-	}
-	// Without conditions: two files that test each other's classes would be read forever
-	decls, err := a.parseClassDecls(class, file, false)
-	if err != nil || len(decls) != 1 {
+	decls := a.checkedClass(class)
+	if len(decls) != 1 {
 		return branchUnknown
 	}
 	var exists bool
@@ -115,6 +114,28 @@ func (a *Auditor) declaresMember(class, function, member string) branchState {
 		return branchUnknown
 	}
 	return branchInactive
+}
+
+// checkedClass returns the declarations of a class that a condition tests. Its file is read once,
+// however many conditions test it.
+func (a *Auditor) checkedClass(class string) []classDecl {
+	a.mu.Lock()
+	decls, cached := a.checkedDecls[class]
+	a.mu.Unlock()
+	if cached {
+		return decls
+	}
+	if file := a.classFile(class); class != "" && file != "" {
+		// Without conditions: two files that test each other's classes would be read forever
+		decls, _ = a.parseClassDecls(class, file, false)
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.checkedDecls == nil {
+		a.checkedDecls = map[string][]classDecl{}
+	}
+	a.checkedDecls[class] = decls
+	return decls
 }
 
 // mergeClassDecls returns what the possible declarations of a class agree on. A type they give
