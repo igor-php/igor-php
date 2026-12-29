@@ -270,13 +270,12 @@ type importsBefore struct {
 }
 
 func (i importsBefore) find(alias string) (string, bool) {
-	found := ""
-	for _, imported := range i.scope.imports[strings.ToLower(alias)] {
-		if imported.at < i.at {
-			found = imported.class
-		}
+	imported := i.scope.imports[strings.ToLower(alias)]
+	after := sort.Search(len(imported), func(n int) bool { return imported[n].at >= i.at })
+	if after == 0 {
+		return "", false
 	}
-	return found, found != ""
+	return imported[after-1].class, true
 }
 
 // importsInScopeOf returns the classes imported in the namespace of decl. The imports of the file are
