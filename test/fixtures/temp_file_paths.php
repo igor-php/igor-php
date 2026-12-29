@@ -137,6 +137,129 @@ class TempFilePaths
         $this->filesystem->remove($path);
     }
 
+    public function leaksWhenTheListMissesTheFile(bool $keep): void
+    {
+        $paths = [];
+        $path = tempnam(sys_get_temp_dir(), 'a');
+        if ($keep) {
+            $paths[] = $path;
+        }
+        array_map('unlink', $paths);
+    }
+
+    public function leaksWhenTheFinallyListMissesTheFile(bool $keep): void
+    {
+        $paths = [];
+        try {
+            $path = tempnam(sys_get_temp_dir(), 'a');
+            if ($keep) {
+                $paths[] = $path;
+            }
+        } finally {
+            array_map('unlink', $paths);
+        }
+    }
+
+    public function leaksWhenTheListIsEmptied(): void
+    {
+        $path = tempnam(sys_get_temp_dir(), 'a');
+        $paths[] = $path;
+        $paths = [];
+        array_map('unlink', $paths);
+    }
+
+    public function leaksWhenItThrows(string $data): void
+    {
+        $path = tempnam(sys_get_temp_dir(), 'a');
+        if (file_put_contents($path, $data) === false) {
+            throw new \RuntimeException('disk full');
+        }
+        unlink($path);
+    }
+
+    public function leaksWhenACleanupLoopThrows(array $pages): void
+    {
+        $paths = [];
+        foreach ($pages as $page) {
+            $paths[] = tempnam(sys_get_temp_dir(), 'a');
+        }
+        foreach ($paths as $path) {
+            $this->pdf->render($path);
+            unlink($path);
+        }
+    }
+
+    public function leaksTheFileWrittenAgain(string $data): void
+    {
+        $path = tempnam(sys_get_temp_dir(), 'a');
+        unlink($path);
+        file_put_contents($path, $data);
+    }
+
+    public function leaksWhenTheFailureComesBeforeTheTry(): void
+    {
+        $path = tempnam(sys_get_temp_dir(), 'a');
+        $this->pdf->render($path);
+        try {
+            readfile($path);
+        } finally {
+            unlink($path);
+        }
+    }
+
+    private function leaksAsTheCallerOnlyGetsAStatus(): bool
+    {
+        $path = tempnam(sys_get_temp_dir(), 'a');
+
+        return $path !== false;
+    }
+
+    private function leaksOnOneSideOfTheReturn(bool $ok): ?string
+    {
+        $path = tempnam(sys_get_temp_dir(), 'a');
+
+        return $ok ? $path : null;
+    }
+
+    private function cleansInItsCallerOrHasNoFile(): ?string
+    {
+        $path = tempnam(sys_get_temp_dir(), 'a');
+
+        return $path !== false ? $path : null;
+    }
+
+    private function cleansInItsCallerAfterAGuard(string $dir): string
+    {
+        if (!is_dir($dir) || false === $path = tempnam($dir, 'a')) {
+            throw new \RuntimeException('no temporary file');
+        }
+
+        return $path;
+    }
+
+    public function cleansWhenItThrowsAndCatches(string $data): void
+    {
+        $path = tempnam(sys_get_temp_dir(), 'a');
+        try {
+            if (file_put_contents($path, $data) === false) {
+                throw new \RuntimeException('disk full');
+            }
+            unlink($path);
+        } catch (\Exception $e) {
+            unlink($path);
+
+            throw $e;
+        }
+    }
+
+    public function cleansOnceTheNameIsReused(string $target, string $data): void
+    {
+        $path = tempnam(sys_get_temp_dir(), 'a');
+        unlink($path);
+        $path = $target;
+        file_put_contents($path, $data);
+    }
+
     public function cleansOnFailureAndSuccess(): string
     {
         if (false === $path = tempnam(sys_get_temp_dir(), 'a')) {

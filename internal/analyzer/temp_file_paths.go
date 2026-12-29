@@ -2,6 +2,7 @@ package analyzer
 
 import (
 	"maps"
+	"slices"
 	"strings"
 
 	sitter "github.com/tree-sitter/go-tree-sitter"
@@ -36,6 +37,10 @@ type tempFileState struct {
 	// responses are the locals holding a response that serves the file: true when it deletes the
 	// file once it is sent
 	responses map[string]bool
+	// lists are the locals holding the path in an array on this path
+	lists map[string]bool
+	// replaced is true once the local of the path holds something else
+	replaced bool
 }
 
 // tempFileRun follows a temporary file through the statements of a method.
@@ -47,6 +52,8 @@ type tempFileRun struct {
 	lists map[string]bool
 	// private is true when only the class itself receives what the method returns
 	private bool
+	// catching is the number of enclosing try blocks with a catch, which an exception reaches first
+	catching int
 	// covered is the number of enclosing try blocks whose finally deletes the file
 	covered int
 	leaked  bool
@@ -111,6 +118,18 @@ func mergeTempFile(a, b tempFileState) tempFileState {
 	}
 	out.alive = a.alive || b.alive
 	out.risky = a.risky || b.risky
+	out.replaced = a.replaced && b.replaced
+	switch {
+	case a.alive && b.alive:
+		out.lists = map[string]bool{}
+		for name := range a.lists {
+			if b.lists[name] {
+				out.lists[name] = true
+			}
+		}
+	case b.alive:
+		out.lists = b.lists
+	}
 	out.responses = map[string]bool{}
 	for name, deletes := range a.responses {
 		other, both := b.responses[name]
@@ -176,12 +195,6 @@ func (r *tempFileRun) statement(n *sitter.Node, st tempFileState) tempFileState 
 		return tempFileState{}
 	case "exit_statement":
 		return tempFileState{}
-	case "expression_statement":
-		st = r.expression(n, st)
-		if inner := unwrapped(lastNamedChild(n)); inner != nil && inner.Kind() == "throw_expression" {
-			return tempFileState{}
-		}
-		return st
 	}
 	return r.expression(n, st)
 }
@@ -206,6 +219,27 @@ func (r *tempFileRun) ifStatement(n *sitter.Node, st tempFileState) tempFileStat
 // condition returns the states when a condition holds and when it does not. A check on the path
 // ($path !== false, is_file($path)) settles that there is no file on one side.
 func (r *tempFileRun) condition(n *sitter.Node, st tempFileState) (tempFileState, tempFileState) {
+	n = unwrapped(n)
+	if n == nil {
+		return st, st
+	}
+	switch op := n.ChildByFieldName("operator"); {
+	case n.Kind() == "unary_op_expression" && hasChildOfKind(n, "!"):
+		hit, miss := r.condition(lastNamedChild(n), st)
+		return miss, hit
+	case n.Kind() == "binary_expression" && op != nil:
+		// The right operand only runs when the left one does not settle the condition
+		switch strings.ToLower(r.v.getContent(op)) {
+		case "&&", "and":
+			left, missed := r.condition(n.ChildByFieldName("left"), st)
+			hit, miss := r.condition(n.ChildByFieldName("right"), left)
+			return hit, mergeTempFile(missed, miss)
+		case "||", "or":
+			held, left := r.condition(n.ChildByFieldName("left"), st)
+			hit, miss := r.condition(n.ChildByFieldName("right"), left)
+			return mergeTempFile(held, hit), miss
+		}
+	}
 	st = r.expression(n, st)
 	hit, miss := st, st
 	switch r.presence(n, st.target) {
@@ -227,14 +261,13 @@ func (r *tempFileRun) presence(n *sitter.Node, target tempFileCandidate) int {
 	if assigned := n; assigned.Kind() == "assignment_expression" {
 		n = unwrapped(assigned.ChildByFieldName("left"))
 	}
-	if r.v.matchesTempTarget(n, target) && target.key != "" {
+	if n == nil {
+		return 0
+	}
+	if (r.v.matchesTempTarget(n, target) && target.key != "") || r.isCreation(n) {
 		return 1
 	}
 	switch n.Kind() {
-	case "unary_op_expression":
-		if hasChildOfKind(n, "!") {
-			return -r.presence(lastNamedChild(n), target)
-		}
 	case "function_call_expression":
 		switch r.v.builtinName(n) {
 		case "is_file", "file_exists", "is_string", "isset":
@@ -253,23 +286,9 @@ func (r *tempFileRun) binaryPresence(n *sitter.Node, target tempFileCandidate) i
 	if left == nil || right == nil {
 		return 0
 	}
-	op := strings.ToLower(r.v.getContent(n.ChildByFieldName("operator")))
+	op := r.v.getContent(n.ChildByFieldName("operator"))
 	a, b := r.presence(left, target), r.presence(right, target)
 	switch op {
-	case "&&", "and":
-		if a == 1 && b == 1 {
-			return 1
-		}
-		if a == -1 || b == -1 {
-			return -1
-		}
-	case "||", "or":
-		if a == -1 && b == -1 {
-			return -1
-		}
-		if a == 1 || b == 1 {
-			return 1
-		}
 	case "===", "==", "!==", "!=":
 		found, other := a, right
 		if a == 0 {
@@ -287,34 +306,24 @@ func (r *tempFileRun) binaryPresence(n *sitter.Node, target tempFileCandidate) i
 }
 
 func (r *tempFileRun) tryStatement(n *sitter.Node, st tempFileState) tempFileState {
-	var catches []*sitter.Node
-	var finally *sitter.Node
-	for _, c := range tempFileChildren(n) {
-		switch c.Kind() {
-		case "catch_clause":
-			catches = append(catches, c)
-		case "finally_clause":
-			finally = c.ChildByFieldName("body")
-		}
-	}
+	catches, finally := tryClauses(n)
 	body := n.ChildByFieldName("body")
 
-	deletes := false
-	if finally != nil {
-		probe := st
-		probe.reachable, probe.alive, probe.risky = true, true, false
-		after := r.block(finally, probe)
-		deletes = after.reachable && !after.alive
-	}
+	deletes := r.finallyDeletes(finally, st)
+	outermost := r.covered == 0
 	if deletes {
 		r.covered++
 	}
+	caughtHere := min(len(catches), 1)
+	r.catching += caughtHere
 	out := r.block(body, st)
+	r.catching -= caughtHere
 
 	// A catch may run whatever the body did: before the cleanup it holds, or after it
 	thrown := st
 	thrown.alive = st.alive || r.createdIn(body)
 	thrown.risky = st.risky
+	thrown.lists = r.lists
 	caught := false
 	for _, c := range catches {
 		handled := r.block(c.ChildByFieldName("body"), thrown)
@@ -323,6 +332,10 @@ func (r *tempFileRun) tryStatement(n *sitter.Node, st tempFileState) tempFileSta
 		})
 		out = mergeTempFile(out, handled)
 	}
+	// An exception before the try skips the cleanup of its catch or finally
+	if (caught || deletes) && st.risky && outermost && r.catching == 0 {
+		r.leaked = r.leaked || (st.reachable && st.alive)
+	}
 	if caught {
 		out.risky = st.risky
 		r.guaranteed = true
@@ -330,9 +343,35 @@ func (r *tempFileRun) tryStatement(n *sitter.Node, st tempFileState) tempFileSta
 	if deletes {
 		r.covered--
 		r.guaranteed = true
+		if out.reachable && out.alive && r.block(finally, out).alive {
+			r.exit(out) // the list the finally empties does not hold this file
+		}
 		out.alive, out.risky = false, false
 	}
 	return out
+}
+
+// tryClauses returns the catch clauses of a try and the body of its finally.
+func tryClauses(try *sitter.Node) (catches []*sitter.Node, finally *sitter.Node) {
+	for _, c := range tempFileChildren(try) {
+		switch c.Kind() {
+		case "catch_clause":
+			catches = append(catches, c)
+		case "finally_clause":
+			finally = c.ChildByFieldName("body")
+		}
+	}
+	return catches, finally
+}
+
+// finallyDeletes reports whether a finally block deletes the file, given that its lists hold it.
+func (r *tempFileRun) finallyDeletes(finally *sitter.Node, st tempFileState) bool {
+	if finally == nil {
+		return false
+	}
+	st.reachable, st.alive, st.risky, st.lists = true, true, false, r.lists
+	after := r.block(finally, st)
+	return after.reachable && !after.alive
 }
 
 func (r *tempFileRun) catchesAll(clause *sitter.Node) bool {
@@ -383,7 +422,7 @@ func (r *tempFileRun) switchStatement(n *sitter.Node, st tempFileState) tempFile
 func (r *tempFileRun) loop(n *sitter.Node, st tempFileState) tempFileState {
 	body := n.ChildByFieldName("body")
 	if n.Kind() == "foreach_statement" {
-		if r.deletesEachPath(n, body) {
+		if r.deletesEachPath(n, body, st) {
 			return r.deleted(st)
 		}
 		if body == nil {
@@ -412,9 +451,9 @@ func (r *tempFileRun) loop(n *sitter.Node, st tempFileState) tempFileState {
 }
 
 // deletesEachPath matches foreach ($paths as $path) { unlink($path); } on a list holding the path.
-func (r *tempFileRun) deletesEachPath(loop, body *sitter.Node) bool {
+func (r *tempFileRun) deletesEachPath(loop, body *sitter.Node, st tempFileState) bool {
 	subject := unwrapped(loop.NamedChild(0))
-	if subject == nil || subject.Kind() != "variable_name" || !r.lists[r.v.getContent(subject)] {
+	if subject == nil || subject.Kind() != "variable_name" || !st.lists[r.v.getContent(subject)] {
 		return false
 	}
 	targets := foreachTargets(loop)
@@ -429,7 +468,7 @@ func (r *tempFileRun) deletesEachPath(loop, body *sitter.Node) bool {
 	inner := &tempFileRun{v: r.v}
 	inner.jumps = []*tempFileState{{}}
 	after := inner.block(body, tempFileState{reachable: true, alive: true, target: tempFileCandidate{key: name, varName: name}})
-	return !inner.leaked && !after.alive && !inner.jumps[0].alive
+	return !inner.leaked && !after.alive && !inner.jumps[0].alive && (!inner.unlinkedLate || inner.guaranteed)
 }
 
 // deleted is the state once the file is deleted by a call.
@@ -450,6 +489,11 @@ func (r *tempFileRun) expression(n *sitter.Node, st tempFileState) tempFileState
 	switch n.Kind() {
 	case "anonymous_function", "arrow_function", "anonymous_class", "class_declaration", "function_definition", "comment":
 		return st
+	case "throw_expression":
+		if st = r.expression(lastNamedChild(n), st); r.catching == 0 {
+			r.exit(st)
+		}
+		return tempFileState{}
 	case "binary_expression":
 		switch strings.ToLower(r.v.getContent(n.ChildByFieldName("operator"))) {
 		case "&&", "and":
@@ -485,16 +529,18 @@ func (r *tempFileRun) apply(n *sitter.Node, st tempFileState) tempFileState {
 	case "assignment_expression":
 		return r.assign(n, st)
 	case "function_call_expression", "member_call_expression", "nullsafe_member_call_expression", "scoped_call_expression", "object_creation_expression":
-		for _, creation := range r.creations {
-			if sameNode(n, creation) {
-				if st.alive && r.covered == 0 && len(r.lists) == 0 && st.target.key != "" {
-					r.leaked = true // the path of the previous file is overwritten
-				}
-				st.alive, st.risky = true, false
-				return st
+		if r.isCreation(n) {
+			if st.alive && r.covered == 0 && len(r.lists) == 0 && st.target.key != "" {
+				r.leaked = true // the path of the previous file is overwritten
 			}
+			st.alive, st.risky, st.replaced = true, false, false
+			st.lists = nil
+			return st
 		}
 		if !st.alive {
+			if !st.replaced && st.target.key != "" && r.writesTo(n, st.target) {
+				st.alive, st.risky = true, false
+			}
 			return st
 		}
 		if r.deletes(n, st) {
@@ -511,6 +557,19 @@ func (r *tempFileRun) apply(n *sitter.Node, st tempFileState) tempFileState {
 	return st
 }
 
+func (r *tempFileRun) isCreation(call *sitter.Node) bool {
+	return slices.ContainsFunc(r.creations, func(creation *sitter.Node) bool { return sameNode(call, creation) })
+}
+
+// writesTo reports a call that creates the file again once it is deleted.
+func (r *tempFileRun) writesTo(call *sitter.Node, target tempFileCandidate) bool {
+	if call.Kind() != "function_call_expression" {
+		return false
+	}
+	path, ok := r.v.writtenTempPathArg(call, r.v.builtinName(call))
+	return ok && path != nil && r.v.matchesTempTarget(unwrapped(path), target)
+}
+
 func (r *tempFileRun) isQuiet(call *sitter.Node) bool {
 	return call.Kind() == "function_call_expression" && quietFileFunctions[r.v.builtinName(call)]
 }
@@ -520,10 +579,20 @@ func (r *tempFileRun) assign(n *sitter.Node, st tempFileState) tempFileState {
 	if left == nil || right == nil {
 		return st
 	}
+	if left.Kind() == "subscript_expression" {
+		return r.append(left, right, st)
+	}
 	if left.Kind() != "variable_name" {
 		return st
 	}
 	name := r.v.getContent(left)
+	if st.lists[name] && !r.v.mentionsLocal(right, map[string]bool{name: true}) {
+		st.lists = maps.Clone(st.lists)
+		delete(st.lists, name)
+	}
+	if name == st.target.varName && !r.createdIn(right) {
+		st.replaced = true
+	}
 	st.responses = maps.Clone(st.responses)
 	delete(st.responses, name)
 	if deletes, serves := r.serves(right, st); serves {
@@ -535,6 +604,17 @@ func (r *tempFileRun) assign(n *sitter.Node, st tempFileState) tempFileState {
 	if st.alive && name == st.target.varName && !r.createdIn(right) && r.covered == 0 && len(r.lists) == 0 &&
 		!r.v.mentionsLocal(right, map[string]bool{name: true}) {
 		r.leaked = true // nothing holds the path any more
+	}
+	return st
+}
+
+// append follows the path into a list: $paths[] = $path.
+func (r *tempFileRun) append(left, right *sitter.Node, st tempFileState) tempFileState {
+	list := r.v.getContent(left.NamedChild(0))
+	if r.lists[list] && (r.createdIn(right) || r.v.matchesTempTarget(right, st.target)) {
+		lists := map[string]bool{list: true}
+		maps.Copy(lists, st.lists)
+		st.lists = lists
 	}
 	return st
 }
@@ -659,13 +739,26 @@ func (r *tempFileRun) handsOver(n *sitter.Node, st tempFileState) bool {
 	if n == nil {
 		return false
 	}
-	if r.v.matchesTempTarget(n, st.target) || (n.Kind() == "variable_name" && r.lists[r.v.getContent(n)]) {
+	if r.v.matchesTempTarget(n, st.target) || (n.Kind() == "variable_name" && st.lists[r.v.getContent(n)]) {
 		return true
 	}
 	switch n.Kind() {
-	case "array_creation_expression", "array_element_initializer", "conditional_expression":
+	case "array_creation_expression", "array_element_initializer":
+	case "conditional_expression":
+		hit, miss := r.condition(n.ChildByFieldName("condition"), st)
+		body := n.ChildByFieldName("body")
+		if body == nil { // $path ?: $other
+			body = n.ChildByFieldName("condition")
+		}
+		return (!hit.alive || r.handsOver(body, hit)) && (!miss.alive || r.handsOver(n.ChildByFieldName("alternative"), miss))
 	case "binary_expression":
-		// ?? and ?: keep the path
+		switch r.v.getContent(n.ChildByFieldName("operator")) {
+		case "??":
+			return r.handsOver(n.ChildByFieldName("left"), st)
+		case ".":
+		default:
+			return false // $path !== false only tells the caller that there is a file
+		}
 	case "object_creation_expression":
 		n = callArgumentsNode(n)
 	case "argument":
@@ -700,7 +793,7 @@ func (r *tempFileRun) deletes(n *sitter.Node, st tempFileState) bool {
 			args := callArgumentsNode(n)
 			callback, ok := r.v.callArgument(args, 0, "callback")
 			list, okList := r.v.callArgument(args, 1, "array")
-			return ok && okList && callback != nil && unquote(r.v.getContent(callback)) == "unlink" && r.isList(list)
+			return ok && okList && callback != nil && unquote(r.v.getContent(callback)) == "unlink" && r.isList(list, st)
 		}
 		return false
 	case "member_call_expression", "nullsafe_member_call_expression", "scoped_call_expression":
@@ -717,12 +810,12 @@ func (r *tempFileRun) deletes(n *sitter.Node, st tempFileState) bool {
 	if !r.v.isFilesystemReceiver(n) {
 		return false
 	}
-	return r.v.callArgsMatchTarget(n, st.target) || anyArgument(n, func(arg *sitter.Node) bool { return r.isList(arg) })
+	return r.v.callArgsMatchTarget(n, st.target) || anyArgument(n, func(arg *sitter.Node) bool { return r.isList(arg, st) })
 }
 
-func (r *tempFileRun) isList(n *sitter.Node) bool {
+func (r *tempFileRun) isList(n *sitter.Node, st tempFileState) bool {
 	n = unwrapped(n)
-	return n != nil && n.Kind() == "variable_name" && r.lists[r.v.getContent(n)]
+	return n != nil && n.Kind() == "variable_name" && st.lists[r.v.getContent(n)]
 }
 
 // isFilesystemReceiver reports whether a call is made on something that handles files, by its type or
