@@ -1,10 +1,12 @@
-# yaml-language-server: $schema=https://golangci-lint.run/jsonschema/golangci.v1.64.jsonschema.json
+# yaml-language-server: $schema=https://golangci-lint.run/jsonschema/golangci.v2.jsonschema.json
+
+version: "2"
 
 run:
   modules-download-mode: readonly
 
 linters:
-  disable-all: true
+  default: none
   enable:
     - errcheck
     - gocritic
@@ -16,19 +18,32 @@ linters:
     - revive
     - staticcheck
     - unused
-
-linters-settings:
-  gocyclo:
-    min-complexity: 20
-  revive:
-    rules:
-      - name: exported
-        disabled: true
+  settings:
+    gocyclo:
+      min-complexity: 20
+    revive:
+      rules:
+        - name: exported
+          disabled: true
+    staticcheck:
+      # v2 merges stylecheck (ST) and the quickfix suggestions (QF) into staticcheck: neither ran with v1
+      checks:
+        - all
+        - -ST*
+        - -QF*
+  exclusions:
+    generated: lax
+    # The exclusions v1 applied by default
+    presets:
+      - comments
+      - common-false-positives
+      - legacy
+      - std-error-handling
+    paths:
+      - third_party
+      - builtin
+      - examples
 
 issues:
   max-issues-per-linter: 0
   max-same-issues: 0
-  exclude-dirs:
-    - third_party
-    - builtin
-    - examples

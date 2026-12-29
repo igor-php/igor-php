@@ -39,9 +39,9 @@ corpus-update:
 
 # Run the linter locally
 # Note: If this fails due to a Go compiler version mismatch, use 'make docker-lint' or reinstall locally with:
-# go install github.com/golangci/golangci-lint/cmd/golangci-lint@v1.64.5
+# go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0
 lint:
-	@golangci-lint run ./... || (printf "\n⚠️  \033[33mLocal lint failed!\033[0m\n👉 If this is a Go version mismatch, use \033[36mmake docker-lint\033[0m or reinstall the linter locally via:\n   \033[32mgo install github.com/golangci/golangci-lint/cmd/golangci-lint@v1.64.5\033[0m\n\n" && exit 1)
+	@golangci-lint run ./... || (printf "\n⚠️  \033[33mLocal lint failed!\033[0m\n👉 If this is a Go version mismatch, use \033[36mmake docker-lint\033[0m or reinstall the linter locally via:\n   \033[32mgo install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0\033[0m\n\n" && exit 1)
 
 # Run all CI checks locally
 ci: build test lint

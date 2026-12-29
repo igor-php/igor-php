@@ -807,10 +807,10 @@ class ConcreteAdapterWithLocalProps implements Symfony\Contracts\Service\ResetIn
 	foundSaleWarning := false
 
 	for _, f := range findings {
-		if f.Message == fmt.Sprintf("Property 'sale' of ConcreteAdapter is mutated but not reset in reset().") {
+		if f.Message == "Property 'sale' of ConcreteAdapter is mutated but not reset in reset()." {
 			foundSaleWarning = true
 		}
-		if f.Message == fmt.Sprintf("Property 'localProp' of ConcreteAdapterWithLocalProps is mutated but not reset in reset().") {
+		if f.Message == "Property 'localProp' of ConcreteAdapterWithLocalProps is mutated but not reset in reset()." {
 			foundLocalPropWarning = true
 		}
 	}
