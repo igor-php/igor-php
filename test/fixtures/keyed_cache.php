@@ -153,6 +153,28 @@ class Caches
         return $this->items[$k];
     }
 
+    public function localDiscarded(string $k): object
+    {
+        $hit = $this->items[$k] ?? null;
+        if ($hit === null) {
+            $this->items[$k] = new \stdClass(); // cache
+        }
+        unset($hit);
+
+        return $this->items[$k];
+    }
+
+    public function localReplaced(string $k): object
+    {
+        $hit = $this->items[$k] ?? null;
+        if ($hit === null) {
+            $this->items[$k] = new \stdClass(); // mutation
+        }
+        $hit = new \stdClass();
+
+        return $hit;
+    }
+
     public function objectCounter(string $k): object
     {
         $hit = $this->items[$k] ?? null;

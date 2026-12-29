@@ -104,11 +104,30 @@ func (v *PHPVisitor) collectWrites(method *sitter.Node) map[string][]byteRange {
 	walkSameScope(method, func(c *sitter.Node) {
 		for _, target := range v.writtenTargets(c) {
 			if name := v.writtenRoot(target); name != "" {
-				writes[name] = append(writes[name], byteRange{c.StartByte(), c.EndByte()})
+				at := byteRange{c.StartByte(), c.EndByte()}
+				writes[name] = append(writes[name], at)
+				if writesThroughObject(target) {
+					writes[name+"->"] = append(writes[name+"->"], at)
+				}
 			}
 		}
 	})
 	return writes
+}
+
+// writesThroughObject reports a write to a property of an object ($hit->count, $hit->tags['a']): it
+// changes the object everywhere it is held, whereas $hit = ... and unset($hit) only change the local.
+func writesThroughObject(target *sitter.Node) bool {
+	for n := unwrapParens(target); n != nil; n = unwrapParens(n.NamedChild(0)) {
+		switch n.Kind() {
+		case "member_access_expression":
+			return true
+		case "subscript_expression":
+		default:
+			return false
+		}
+	}
+	return false
 }
 
 // writtenTargets returns the expressions a node writes: the targets of an assignment, a
@@ -371,7 +390,11 @@ func (v *PHPVisitor) readPopulatesOnMiss(index *methodGuards, block *guardBlock,
 		return false
 	}
 	// $hit->count++ updates the entry as well as $this->items[$k]->count++
-	for _, name := range []string{guard.ref.stateKey(), guard.local} {
+	entryNames := []string{guard.ref.stateKey(), guard.local + "->"}
+	if v.returnsLocal(after, guard) {
+		entryNames = append(entryNames, guard.local)
+	}
+	for _, name := range entryNames {
 		if slices.ContainsFunc(index.writes[name], func(w byteRange) bool {
 			return w.start >= guard.ifStmt.EndByte() && w.start < after.EndByte()
 		}) {
@@ -402,18 +425,28 @@ func (v *PHPVisitor) isTernaryCacheGuard(index *methodGuards, condExpr, assignme
 
 // returnsEntry reports whether stmt returns the guarded entry, or the local that holds it.
 func (v *PHPVisitor) returnsEntry(stmt *sitter.Node, guard *cacheGuard) bool {
+	if v.returnsLocal(stmt, guard) {
+		return true
+	}
+	returned := returnedValue(stmt)
+	return returned != nil && v.isSameCacheTarget(returned, guard.ref)
+}
+
+// returnsLocal reports a return of the local that holds the entry.
+func (v *PHPVisitor) returnsLocal(stmt *sitter.Node, guard *cacheGuard) bool {
+	returned := returnedValue(stmt)
+	return returned != nil && guard.local != "" && returned.Kind() == "variable_name" && v.getContent(returned) == guard.local
+}
+
+func returnedValue(stmt *sitter.Node) *sitter.Node {
 	if stmt.Kind() != "return_statement" {
-		return false
+		return nil
 	}
 	children := nonCommentStatements(stmt)
 	if len(children) != 1 {
-		return false
+		return nil
 	}
-	returned := unwrapParens(children[0])
-	if guard.local != "" && returned.Kind() == "variable_name" && v.getContent(returned) == guard.local {
-		return true
-	}
-	return v.isSameCacheTarget(returned, guard.ref)
+	return unwrapParens(children[0])
 }
 
 // branchStatements returns the statements of the body of an if or else, braces or not.
