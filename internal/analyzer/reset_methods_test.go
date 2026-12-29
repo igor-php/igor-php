@@ -77,6 +77,19 @@ final class Holder {
 	if findings := parseAndVisitWithEngine(t, code, engine, nil); len(findings) != 0 {
 		t.Errorf("expected no finding, got %+v", findings)
 	}
+
+	unsetCode := []byte(`<?php
+namespace App;
+use Symfony\Component\HttpFoundation\Request;
+final class UnsetHolder {
+    private Request $request;
+    public function onClear(): void { unset($this->request); }
+    public function on(Request $r): void { $this->request = $r; }
+}`)
+	unsetEngine := &mockEngine{resetMethods: map[string][][]string{`App\UnsetHolder`: {{"onClear"}}}}
+	if findings := parseAndVisitWithEngine(t, unsetCode, unsetEngine, nil); len(findings) != 0 {
+		t.Errorf("expected no finding when non-nullable property is unset, got %+v", findings)
+	}
 }
 
 // The calls on a dependency are judged against the tagged method too (#186).

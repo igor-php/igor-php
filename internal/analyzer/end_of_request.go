@@ -140,8 +140,10 @@ func (v *PHPVisitor) clearedOnEveryPath(block *sitter.Node) map[string]bool {
 	}
 	for i := uint(0); i < block.NamedChildCount(); i++ {
 		stmt := block.NamedChild(i)
-		if prop, ok := v.clearStatement(stmt); ok {
-			cleared[prop] = true
+		if props, ok := v.clearStatements(stmt); ok {
+			for _, prop := range props {
+				cleared[prop] = true
+			}
 			continue
 		}
 		// A later write, even conditional or in a return, may fill it again
@@ -170,32 +172,59 @@ func (v *PHPVisitor) clearedOnEveryPath(block *sitter.Node) map[string]bool {
 	return finish()
 }
 
-// clearStatement reports `$this->prop = null;` (or [] or ”, or self::/static::$prop) as a
-// statement, with the property's key as logMutation names it.
-func (v *PHPVisitor) clearStatement(stmt *sitter.Node) (string, bool) {
+// clearStatements reports `$this->prop = null;` (or [] or ”, or self::/static::$prop) or
+// `unset($this->prop);` as a statement, with each property's key as logMutation names it.
+func (v *PHPVisitor) clearStatements(stmt *sitter.Node) ([]string, bool) {
+	if stmt.Kind() == "unset_statement" {
+		var props []string
+		for i := uint(0); i < stmt.NamedChildCount(); i++ {
+			target := stmt.NamedChild(i)
+			if prop, ok := v.ownPropertyName(target); ok {
+				props = append(props, prop)
+				continue
+			}
+			if target.Kind() != "variable_name" {
+				return nil, false
+			}
+		}
+		return props, len(props) > 0
+	}
 	if stmt.Kind() != "expression_statement" || stmt.NamedChildCount() != 1 {
-		return "", false
+		return nil, false
 	}
 	assignment := stmt.NamedChild(0)
 	if assignment.Kind() != "assignment_expression" {
-		return "", false
+		return nil, false
 	}
 	left, right := assignment.ChildByFieldName("left"), assignment.ChildByFieldName("right")
 	if left == nil || right == nil || !v.isClearedValue(right) {
-		return "", false
+		return nil, false
 	}
 	switch {
 	case v.isThisProperty(left):
-		if name := left.ChildByFieldName("name"); name != nil {
-			return v.getContent(name), true
+		if prop, ok := v.ownPropertyName(left); ok {
+			return []string{prop}, true
 		}
 	case v.isOwnStaticProperty(left):
 		if name := left.ChildByFieldName("name"); name != nil {
 			// logMutation's key keeps the $: static::$cache
-			return "static::" + v.getContent(name), true
+			return []string{"static::" + v.getContent(name)}, true
 		}
 	}
-	return "", false
+	return nil, false
+}
+
+// ownPropertyName returns prop for a direct `$this->prop` access (excluding chained `$this->a->prop`
+// and dynamic `$this->$prop`).
+func (v *PHPVisitor) ownPropertyName(n *sitter.Node) (string, bool) {
+	if !v.isThisProperty(n) {
+		return "", false
+	}
+	name := n.ChildByFieldName("name")
+	if name == nil || name.Kind() != "name" {
+		return "", false
+	}
+	return v.getContent(name), true
 }
 
 // earlyReturnClears reads `if (...) { $this->a = null; return; }` with no else: the properties the
@@ -215,8 +244,10 @@ func (v *PHPVisitor) earlyReturnClears(stmt *sitter.Node) (map[string]bool, bool
 	cleared := make(map[string]bool)
 	for i := uint(0); i+1 < body.NamedChildCount(); i++ {
 		stmt := body.NamedChild(i)
-		if prop, ok := v.clearStatement(stmt); ok {
-			cleared[prop] = true
+		if props, ok := v.clearStatements(stmt); ok {
+			for _, prop := range props {
+				cleared[prop] = true
+			}
 			continue
 		}
 		v.forgetRefilled(stmt, cleared)

@@ -60,10 +60,12 @@ interface Unread
 final class FixedFacade implements ResetInterface
 {
     private ?Order $order = null;
+    private Order $unsetOrder;
 
     public function __construct(
         private readonly OrderManager $clean,
         private readonly OrderManager $freshArgument,
+        private readonly OrderManager $unsetArgument,
         private readonly OrderManager $keptArgument,
         private readonly OrderManager $keptVouched,
         private readonly OrderManager $vouched,
@@ -79,6 +81,7 @@ final class FixedFacade implements ResetInterface
     public function reset(): void
     {
         $this->order = null;
+        unset($this->unsetOrder);
     }
 
     public function clean(Order $order): void
@@ -90,6 +93,12 @@ final class FixedFacade implements ResetInterface
     {
         $this->order = $order;
         $this->freshArgument->setStatus($this->order, 'a');
+    }
+
+    public function unsetArgument(Order $order): void
+    {
+        $this->unsetOrder = $order;
+        $this->unsetArgument->setStatus($this->unsetOrder, 'a');
     }
 
     public function keptArgument(): void

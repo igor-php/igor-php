@@ -19,6 +19,7 @@ func TestResolveDependencyMutations_InResettableClass(t *testing.T) {
 	assertDependencyCalls(t, results[0].Findings, "FixedFacade", []dependencyCallCase{
 		{"clean", callDropped, "", "setStatus() changes only the order it is given"},
 		{"freshArgument", callDropped, "", "reset() clears the order it passes"},
+		{"unsetArgument", callDropped, "", "reset() unsets the non-nullable order it passes"},
 		{"keptArgument", "ERROR", "", "setStatus() changes an order the service keeps"},
 		{"nestedArgument", "ERROR", "", "reset() clears $this->order, not the one of the holder"},
 		{"keptVouched", "ERROR", "", "#[WorkerSafe] vouches for the manager, not for the order the caller keeps"},
