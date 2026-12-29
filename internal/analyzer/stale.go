@@ -2,7 +2,6 @@ package analyzer
 
 import (
 	"fmt"
-	"maps"
 	"strings"
 
 	"github.com/igor-php/igor-php/pkg/symbol"
@@ -213,9 +212,9 @@ func (v *PHPVisitor) checkStaleDependencies(classNode *sitter.Node, fullName str
 }
 
 // scanResetMethodClears returns the properties unconditionally cleared to null, [] or ” in reset(),
-// or in the methods the kernel.reset tags name.
+// or in the methods the kernel.reset tags name, for every service of the class.
 func (v *PHPVisitor) scanResetMethodClears(body *sitter.Node) map[string]bool {
-	cleared := make(map[string]bool)
+	clearedBy := make(map[string][]string)
 	for i := uint(0); i < body.NamedChildCount(); i++ {
 		member := body.NamedChild(i)
 		if member.Kind() != "method_declaration" {
@@ -224,8 +223,14 @@ func (v *PHPVisitor) scanResetMethodClears(body *sitter.Node) map[string]bool {
 		nameNode := member.ChildByFieldName("name")
 		methodBody := member.ChildByFieldName("body")
 		if nameNode != nil && methodBody != nil && v.isResetMethod(v.getContent(nameNode)) {
-			maps.Copy(cleared, v.clearedOnEveryPath(methodBody))
+			for prop := range v.clearedOnEveryPath(methodBody) {
+				clearedBy[prop] = append(clearedBy[prop], v.getContent(nameNode))
+			}
 		}
+	}
+	cleared := make(map[string]bool)
+	for prop, methods := range clearedBy {
+		cleared[prop] = v.resetsEveryService(methods)
 	}
 	return cleared
 }

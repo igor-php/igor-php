@@ -15,14 +15,17 @@ func TestResetMethods_NamedByTheKernelResetTag(t *testing.T) {
 	}
 	engine := &mockEngine{
 		definedServices: map[string]bool{`App\Reset\NotTagged`: true},
-		resetMethods: map[string][]string{
-			`App\Reset\TalentFactory`:  {"onClear"},
-			`App\Reset\LineBuffer`:     {"clear"},
-			`App\Reset\TwoTags`:        {"clearA", "clearB"},
-			`App\Reset\Delegates`:      {"onClear"},
-			`App\Reset\Forgets`:        {"onClear"},
-			`App\Reset\WrongMethod`:    {"onClear"},
-			`App\Reset\MaybeDelegates`: {"onClear"},
+		resetMethods: map[string][][]string{
+			`App\Reset\TalentFactory`:  {{"onClear"}},
+			`App\Reset\LineBuffer`:     {{"clear"}},
+			`App\Reset\TwoTags`:        {{"clearA", "clearB"}},
+			`App\Reset\Delegates`:      {{"onClear"}},
+			`App\Reset\ReturnsReset`:   {{"onClear"}},
+			`App\Reset\TwoServices`:    {{"clearA"}, {"clearB"}},
+			`App\Reset\LeavesEarly`:    {{"onClear"}},
+			`App\Reset\Forgets`:        {{"onClear"}},
+			`App\Reset\WrongMethod`:    {{"onClear"}},
+			`App\Reset\MaybeDelegates`: {{"onClear"}},
 		},
 	}
 
@@ -41,6 +44,8 @@ func TestResetMethods_NamedByTheKernelResetTag(t *testing.T) {
 		"Property 'names' of Forgets is mutated but not reset in onClear().",
 		"Property 'items' of WrongMethod is mutated but not reset in onClear().",
 		"Property 'items' of MaybeDelegates is mutated but not reset in onClear().",
+		"Property 'items' of LeavesEarly is mutated but not reset in onClear().",
+		"Property 'a' of TwoServices is mutated but not reset in clearB().",
 	}
 	if !slices.Equal(unreset, wantUnreset) {
 		t.Errorf("IncompleteReset = %q, want %q", unreset, wantUnreset)
@@ -64,7 +69,7 @@ final class Holder {
     public function onClear(): void { $this->request = null; }
     public function on(Request $r): void { $this->request = $r; }
 }`)
-	engine := &mockEngine{resetMethods: map[string][]string{`App\Holder`: {"onClear"}}}
+	engine := &mockEngine{resetMethods: map[string][][]string{`App\Holder`: {{"onClear"}}}}
 	if findings := parseAndVisitWithEngine(t, code, engine, nil); len(findings) != 0 {
 		t.Errorf("expected no finding, got %+v", findings)
 	}

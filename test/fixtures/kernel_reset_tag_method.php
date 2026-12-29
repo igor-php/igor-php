@@ -146,6 +146,77 @@ final class MaybeDelegates
     }
 }
 
+// onClear() returns what reset() does
+final class ReturnsReset
+{
+    private array $items = [];
+
+    public function onClear()
+    {
+        return $this->reset();
+    }
+
+    public function reset(): void
+    {
+        $this->items = [];
+    }
+
+    public function add(string $v): void
+    {
+        $this->items[] = $v;
+    }
+}
+
+// Reported: a path of onClear() leaves before reset()
+final class LeavesEarly
+{
+    private array $items = [];
+    private bool $keep = false;
+
+    public function onClear(): void
+    {
+        if ($this->keep) {
+            return;
+        }
+        $this->reset();
+    }
+
+    public function reset(): void
+    {
+        $this->items = [];
+    }
+
+    public function add(string $v): void
+    {
+        $this->items[] = $v;
+    }
+}
+
+// Two services of this class, one reset by clearA() and the other by clearB(). Reported: only the
+// first one clears $a
+final class TwoServices
+{
+    private array $a = [];
+    private array $both = [];
+
+    public function clearA(): void
+    {
+        $this->a = [];
+        $this->both = [];
+    }
+
+    public function clearB(): void
+    {
+        $this->both = [];
+    }
+
+    public function add(string $v): void
+    {
+        $this->a[] = $v;
+        $this->both[] = $v;
+    }
+}
+
 // Not tagged: onClear() is a method like another
 final class NotTagged
 {

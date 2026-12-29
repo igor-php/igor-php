@@ -2,6 +2,7 @@ package auditor
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -586,21 +587,24 @@ func TestAuditor_ResetMethods(t *testing.T) {
 		t.Errorf("ResetMethods without a container = %v, want nil", got)
 	}
 	a.Symfony = &SymfonyBridge{Framework: FrameworkSymfony, Container: &symbol.SymfonyContainer{Definitions: map[string]symbol.SymfonyService{
-		"app.tagged":  {Class: `App\Tagged`, Resettable: true, Tags: tag("onClear")},
-		"app.twice.a": {Class: `App\Twice`, Resettable: true, Tags: tag("reset", "clear")},
-		"app.twice.b": {Class: `App\Twice`, Resettable: true, Tags: tag("clear")},
+		"app.tagged":  {Class: `App\Tagged`, Shared: true, Resettable: true, Tags: tag("onClear")},
+		"app.twice.a": {Class: `App\Twice`, Shared: true, Resettable: true, Tags: tag("reset", "clear")},
+		"app.twice.b": {Class: `App\Twice`, Shared: true, Resettable: true, Tags: tag("clear")},
+		"app.same.a":  {Class: `App\Same`, Shared: true, Resettable: true, Tags: tag("clear")},
+		"app.same.b":  {Class: `App\Same`, Shared: true, Resettable: true, Tags: tag("clear")},
 		// A map written before the method was exported
-		"app.old": {Class: `App\Old`, Resettable: true, Tags: []any{map[string]any{"name": "kernel.reset"}}},
+		"app.old": {Class: `App\Old`, Shared: true, Resettable: true, Tags: []any{map[string]any{"name": "kernel.reset"}}},
 	}}}
 	for class, want := range map[string]string{
-		`App\Tagged`:  "onClear",
-		`\App\Tagged`: "onClear",
-		`App\Twice`:   "clear,reset",
-		`App\Old`:     "",
-		`App\Unknown`: "",
+		`App\Tagged`:  "[[onClear]]",
+		`\App\Tagged`: "[[onClear]]",
+		`App\Twice`:   "[[clear] [clear reset]]",
+		`App\Same`:    "[[clear]]",
+		`App\Old`:     "[[]]",
+		`App\Unknown`: "[]",
 	} {
-		if got := strings.Join(a.ResetMethods(class), ","); got != want {
-			t.Errorf("ResetMethods(%q) = %q, want %q", class, got, want)
+		if got := fmt.Sprint(a.ResetMethods(class)); got != want {
+			t.Errorf("ResetMethods(%q) = %s, want %s", class, got, want)
 		}
 	}
 }

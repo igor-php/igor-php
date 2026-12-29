@@ -10,26 +10,25 @@ import (
 // defaultResetMethod is the method of ResetInterface.
 const defaultResetMethod = "reset"
 
-// resetMethodsOf returns the methods that reset the class between requests: those its kernel.reset
-// tags name, or reset() when they name none. A tagged method that calls $this->reset() resets what
-// reset() does.
-func (v *PHPVisitor) resetMethodsOf(class *sitter.Node, fullName string) []string {
+// resetMethodsOf returns, for each service of the class, the methods that reset it between requests:
+// those its kernel.reset tags name, or reset() when they name none. A tagged method that calls
+// $this->reset() resets what reset() does.
+func (v *PHPVisitor) resetMethodsOf(class *sitter.Node, fullName string) [][]string {
 	if !v.isReset || v.engine == nil {
-		return []string{defaultResetMethod}
+		return nil
 	}
-	methods := v.engine.ResetMethods(fullName)
-	if len(methods) == 0 {
-		return []string{defaultResetMethod}
+	var services [][]string
+	for _, tagged := range v.engine.ResetMethods(fullName) {
+		methods := slices.Clone(tagged)
+		if len(methods) == 0 || (!containsFold(methods, defaultResetMethod) && v.callsReset(v.getClassBody(class), methods)) {
+			methods = append(methods, defaultResetMethod)
+		}
+		services = append(services, methods)
 	}
-	methods = slices.Clone(methods)
-	if !containsFold(methods, defaultResetMethod) && v.callsReset(v.getClassBody(class), methods) {
-		methods = append(methods, defaultResetMethod)
-	}
-	return methods
+	return services
 }
 
-// callsReset reports whether one of the methods calls $this->reset() as a statement of its body:
-// a call under a condition may not run.
+// callsReset reports whether one of the methods always calls $this->reset().
 func (v *PHPVisitor) callsReset(body *sitter.Node, methods []string) bool {
 	if body == nil {
 		return false
@@ -37,28 +36,57 @@ func (v *PHPVisitor) callsReset(body *sitter.Node, methods []string) bool {
 	for i := uint(0); i < body.NamedChildCount(); i++ {
 		member := body.NamedChild(i)
 		nameNode, block := member.ChildByFieldName("name"), member.ChildByFieldName("body")
-		if member.Kind() != "method_declaration" || nameNode == nil || block == nil || !containsFold(methods, v.getContent(nameNode)) {
-			continue
-		}
-		for j := uint(0); j < block.NamedChildCount(); j++ {
-			stmt := block.NamedChild(j)
-			if stmt.Kind() == "return_statement" {
-				break
-			}
-			if stmt.Kind() != "expression_statement" || stmt.NamedChildCount() == 0 {
-				continue
-			}
-			call := stmt.NamedChild(0)
-			if call.Kind() != "member_call_expression" {
-				continue
-			}
-			obj, name := call.ChildByFieldName("object"), call.ChildByFieldName("name")
-			if obj != nil && name != nil && v.getContent(obj) == "$this" && strings.EqualFold(v.getContent(name), defaultResetMethod) {
-				return true
-			}
+		if member.Kind() == "method_declaration" && nameNode != nil && block != nil &&
+			containsFold(methods, v.getContent(nameNode)) && v.alwaysCallsReset(block) {
+			return true
 		}
 	}
 	return false
+}
+
+// alwaysCallsReset reports $this->reset() among the statements of a method body, returned or not,
+// before anything that may leave the method.
+func (v *PHPVisitor) alwaysCallsReset(block *sitter.Node) bool {
+	for i := uint(0); i < block.NamedChildCount(); i++ {
+		stmt := block.NamedChild(i)
+		if (stmt.Kind() == "expression_statement" || stmt.Kind() == "return_statement") && v.isResetCall(stmt.NamedChild(0)) {
+			return true
+		}
+		if hasExit(stmt) {
+			return false
+		}
+	}
+	return false
+}
+
+func (v *PHPVisitor) isResetCall(call *sitter.Node) bool {
+	if call == nil || call.Kind() != "member_call_expression" {
+		return false
+	}
+	obj, name := call.ChildByFieldName("object"), call.ChildByFieldName("name")
+	return obj != nil && name != nil && v.getContent(obj) == "$this" && strings.EqualFold(v.getContent(name), defaultResetMethod)
+}
+
+// noteReset records that the current method resets a property. The property only counts as reset
+// once every service of the class has a method doing so.
+func (v *PHPVisitor) noteReset(key string) {
+	v.resetBy[key] = append(v.resetBy[key], v.curMethod)
+	if v.resetsEveryService(v.resetBy[key]) {
+		v.resetted[key] = true
+	}
+}
+
+// resetsEveryService reports whether each service of the class is reset by one of the methods.
+func (v *PHPVisitor) resetsEveryService(methods []string) bool {
+	if len(v.resetMethods) == 0 {
+		return containsFold(methods, defaultResetMethod)
+	}
+	for _, service := range v.resetMethods {
+		if !slices.ContainsFunc(service, func(m string) bool { return containsFold(methods, m) }) {
+			return false
+		}
+	}
+	return true
 }
 
 // inResetMethod reports whether the current method is one that resets the class.
@@ -70,15 +98,22 @@ func (v *PHPVisitor) isResetMethod(name string) bool {
 	if len(v.resetMethods) == 0 {
 		return strings.EqualFold(name, defaultResetMethod)
 	}
-	return containsFold(v.resetMethods, name)
+	return slices.ContainsFunc(v.resetMethods, func(service []string) bool { return containsFold(service, name) })
 }
 
-// resetMethodName names, for the messages, the method expected to reset the class.
-func (v *PHPVisitor) resetMethodName() string {
-	if len(v.resetMethods) == 0 || containsFold(v.resetMethods, defaultResetMethod) {
-		return defaultResetMethod
+// resetMethodFor names, for the messages, the method expected to reset a property: one of a
+// service that does not reset it.
+func (v *PHPVisitor) resetMethodFor(key string) string {
+	for _, service := range v.resetMethods {
+		if slices.ContainsFunc(service, func(m string) bool { return containsFold(v.resetBy[key], m) }) {
+			continue
+		}
+		if !containsFold(service, defaultResetMethod) {
+			return service[0]
+		}
+		break
 	}
-	return v.resetMethods[0]
+	return defaultResetMethod
 }
 
 func containsFold(names []string, name string) bool {

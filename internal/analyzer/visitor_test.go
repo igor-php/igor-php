@@ -24,7 +24,7 @@ type mockEngine struct {
 	definedServices   map[string]bool
 	unresetServices   map[string]bool
 	doctrineEntities  map[string]bool
-	resetMethods      map[string][]string
+	resetMethods      map[string][][]string
 }
 
 func (m *mockEngine) RecordMethodCall(callerClass, callerMethod, calleeClass, calleeMethod string) {
@@ -107,7 +107,7 @@ func (m *mockEngine) IsResettable(className string) bool {
 	return className == "Xynnn\\GoogleTagManagerBundle\\Service\\GoogleTagManagerInterface" || className == "App\\Service\\ResettableService" || m.resetMethods[className] != nil
 }
 
-func (m *mockEngine) ResetMethods(className string) []string {
+func (m *mockEngine) ResetMethods(className string) [][]string {
 	return m.resetMethods[className]
 }
 
