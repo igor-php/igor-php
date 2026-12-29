@@ -144,67 +144,6 @@ func (v *PHPVisitor) cachePropertyRoot(root *sitter.Node) (string, bool, bool) {
 	return "", false, false
 }
 
-// hasMemoizationGuard reports whether the enclosing method_declaration guards assignment with an
-// isset() or array_key_exists() memoization check on the same property and key prefix.
-func (v *PHPVisitor) hasMemoizationGuard(assignment *sitter.Node, target cacheTarget) bool {
-	method := enclosingMethod(assignment)
-	if method == nil {
-		return false
-	}
-	for p := assignment.Parent(); p != nil && !sameNode(p, method); p = p.Parent() {
-		switch p.Kind() {
-		case "conditional_expression":
-			if v.isTernaryCacheGuard(method, p, assignment, target) {
-				return true
-			}
-		case "compound_statement", "colon_block":
-			if v.blockHasCacheGuard(method, p, assignment, target) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// blockHasCacheGuard checks the statements of an enclosing block up to assignment for either an
-// early-return cache-hit guard (`if (isset(...)) { return ...; }`) or a negated populate-then-return
-// guard (`if (!isset(...)) { ... } return ...;`).
-func (v *PHPVisitor) blockHasCacheGuard(method, block, assignment *sitter.Node, target cacheTarget) bool {
-	stmts := nonCommentStatements(block)
-	for i, stmt := range stmts {
-		if stmt.StartByte() > assignment.StartByte() {
-			break
-		}
-		if stmt.Kind() != "if_statement" {
-			continue
-		}
-		if v.isEarlyReturnCacheGuard(method, stmt, assignment, target) {
-			return true
-		}
-		if containsNode(stmt, assignment) && v.isNegatedPopulateCacheGuard(method, stmts, i, assignment, target) {
-			return true
-		}
-	}
-	return false
-}
-
-// isEarlyReturnCacheGuard matches `if (isset($this->p[$k])) { return $this->p[$k]; }` (and the
-// array_key_exists equivalent) when assignment runs only after that check misses.
-func (v *PHPVisitor) isEarlyReturnCacheGuard(method, ifStmt, assignment *sitter.Node, target cacheTarget) bool {
-	cond := ifStmt.ChildByFieldName("condition")
-	guardRef, negated, ok := v.keyExistsCondition(cond)
-	if !ok || negated || !guardRef.covers(target) {
-		return false
-	}
-	if !v.singleReturnOfCacheTarget(ifStmt.ChildByFieldName("body"), guardRef) {
-		return false
-	}
-	if !runsWhenIfConditionFalse(ifStmt, assignment) {
-		return false
-	}
-	return !v.writesKeyLocalsBetween(method, guardRef.keyNodes, cond.EndByte(), assignment.StartByte())
-}
-
 // runsWhenIfConditionFalse reports whether assignment executes only when ifStmt's condition was
 // false: either after an ifStmt whose body returns, or inside an else/elseif body of ifStmt.
 func runsWhenIfConditionFalse(ifStmt, assignment *sitter.Node) bool {
@@ -221,61 +160,6 @@ func runsWhenIfConditionFalse(ifStmt, assignment *sitter.Node) bool {
 		}
 	}
 	return false
-}
-
-// isNegatedPopulateCacheGuard matches `if (!isset($this->p[$k])) { $this->p[$k] = ...; } return $this->p[$k];`
-// when assignment sits inside the negated if body and the property is returned afterwards without
-// further mutation (distinguishing memoization from counter/list initialization followed by updates).
-func (v *PHPVisitor) isNegatedPopulateCacheGuard(method *sitter.Node, stmts []*sitter.Node, idx int, assignment *sitter.Node, target cacheTarget) bool {
-	ifStmt := stmts[idx]
-	cond := ifStmt.ChildByFieldName("condition")
-	guardRef, negated, ok := v.keyExistsCondition(cond)
-	if !ok || !negated || !guardRef.covers(target) || hasElseIfClause(ifStmt) {
-		return false
-	}
-	thenBody := ifStmt.ChildByFieldName("body")
-	if !containsNode(thenBody, assignment) {
-		return false
-	}
-	if elseClause := findElseClause(ifStmt); elseClause != nil {
-		if !v.singleReturnOfCacheTarget(elseClause.ChildByFieldName("body"), guardRef) || !v.endsWithCacheReturn(thenBody, guardRef) {
-			return false
-		}
-		return !v.writesKeyLocalsBetween(method, guardRef.keyNodes, cond.EndByte(), ifStmt.EndByte())
-	}
-	for j := idx + 1; j < len(stmts); j++ {
-		after := stmts[j]
-		if v.mutatesProperty(after, target.prop, target.static) {
-			return false
-		}
-		if v.returnsCacheTarget(after, guardRef) {
-			return !v.writesKeyLocalsBetween(method, guardRef.keyNodes, cond.EndByte(), after.EndByte())
-		}
-		if hasExit(after) {
-			return false
-		}
-	}
-	return false
-}
-
-// isTernaryCacheGuard matches `isset($this->p[$k]) ? $this->p[$k] : ($this->p[$k] = ...)` and its
-// negated form.
-func (v *PHPVisitor) isTernaryCacheGuard(method, condExpr, assignment *sitter.Node, target cacheTarget) bool {
-	cond := condExpr.ChildByFieldName("condition")
-	body := condExpr.ChildByFieldName("body")
-	alt := condExpr.ChildByFieldName("alternative")
-	guardRef, negated, ok := v.keyExistsCondition(cond)
-	if !ok || !guardRef.covers(target) || body == nil || alt == nil {
-		return false
-	}
-	hitBranch, missBranch := body, alt
-	if negated {
-		hitBranch, missBranch = alt, body
-	}
-	if !v.isSameCacheTarget(hitBranch, guardRef) || !containsNode(missBranch, assignment) {
-		return false
-	}
-	return !v.writesKeyLocalsBetween(method, guardRef.keyNodes, cond.EndByte(), assignment.StartByte())
 }
 
 // keyExistsCondition parses a memoization guard condition built from isset() or array_key_exists()
@@ -400,7 +284,7 @@ func (v *PHPVisitor) arrayKeyExistsArgs(call *sitter.Node) (*sitter.Node, *sitte
 	return keyArg, arrayArg, keyArg != nil && arrayArg != nil
 }
 
-// binaryKeyExistsCondition handles boolean literal comparisons (`=== true`, `=== false`, ...) and
+// binaryKeyExistsCondition handles `($this->p[$k] ?? null) !== null`, boolean literal comparisons (`=== true`, `=== false`, ...) and
 // multi-dimensional prefix chains (`isset($this->p[$k1]) && array_key_exists($k2, $this->p[$k1])`).
 func (v *PHPVisitor) binaryKeyExistsCondition(n *sitter.Node) (cacheTarget, bool, bool) {
 	opNode := n.ChildByFieldName("operator")
@@ -412,6 +296,9 @@ func (v *PHPVisitor) binaryKeyExistsCondition(n *sitter.Node) (cacheTarget, bool
 	op := strings.ToLower(v.getContent(opNode))
 	switch op {
 	case "===", "!==", "==", "!=", "<>":
+		if target, ok := v.nullCoalescedEntry(nullComparand(left, right)); ok {
+			return target, op == "===" || op == "==", true
+		}
 		if b, ok := v.boolLiteral(right); ok {
 			return v.compareKeyExists(left, op, b)
 		}
@@ -419,19 +306,25 @@ func (v *PHPVisitor) binaryKeyExistsCondition(n *sitter.Node) (cacheTarget, bool
 			return v.compareKeyExists(right, op, b)
 		}
 	case "&&", "and":
-		lt, lneg, lok := v.keyExistsCondition(left)
-		rt, rneg, rok := v.keyExistsCondition(right)
-		if lok && rok && !lneg && !rneg && lt.covers(rt) {
-			return rt, false, true
-		}
+		return v.chainedKeyExists(left, right, false)
 	case "||", "or":
-		lt, lneg, lok := v.keyExistsCondition(left)
-		rt, rneg, rok := v.keyExistsCondition(right)
-		if lok && rok && lneg && rneg && lt.covers(rt) {
-			return rt, true, true
-		}
+		return v.chainedKeyExists(left, right, true)
 	}
 	return cacheTarget{}, false, false
+}
+
+// chainedKeyExists reads the checks of each dimension: all of them for a hit, any of them, negated,
+// for a miss.
+func (v *PHPVisitor) chainedKeyExists(left, right *sitter.Node, negated bool) (cacheTarget, bool, bool) {
+	outer, outerNegated, ok := v.keyExistsCondition(left)
+	if !ok || outerNegated != negated {
+		return cacheTarget{}, false, false
+	}
+	inner, innerNegated, ok := v.keyExistsCondition(right)
+	if !ok || innerNegated != negated || !outer.covers(inner) {
+		return cacheTarget{}, false, false
+	}
+	return inner, negated, true
 }
 
 func (v *PHPVisitor) compareKeyExists(expr *sitter.Node, op string, val bool) (cacheTarget, bool, bool) {
@@ -460,39 +353,6 @@ func (v *PHPVisitor) boolLiteral(n *sitter.Node) (bool, bool) {
 	return false, false
 }
 
-// singleReturnOfCacheTarget reports whether body is a single `return $this->prop[$k];` matching ref.
-func (v *PHPVisitor) singleReturnOfCacheTarget(body *sitter.Node, ref cacheTarget) bool {
-	if body == nil {
-		return false
-	}
-	if body.Kind() == "compound_statement" || body.Kind() == "colon_block" {
-		stmts := nonCommentStatements(body)
-		return len(stmts) == 1 && v.returnsCacheTarget(stmts[0], ref)
-	}
-	return v.returnsCacheTarget(body, ref)
-}
-
-// endsWithCacheReturn reports whether body ends with `return $this->prop[$k];` matching ref.
-func (v *PHPVisitor) endsWithCacheReturn(body *sitter.Node, ref cacheTarget) bool {
-	if body == nil {
-		return false
-	}
-	if body.Kind() == "compound_statement" || body.Kind() == "colon_block" {
-		stmts := nonCommentStatements(body)
-		return len(stmts) > 0 && v.returnsCacheTarget(stmts[len(stmts)-1], ref)
-	}
-	return v.returnsCacheTarget(body, ref)
-}
-
-// returnsCacheTarget reports whether stmt is `return $this->prop[$k];` matching ref.
-func (v *PHPVisitor) returnsCacheTarget(stmt *sitter.Node, ref cacheTarget) bool {
-	if stmt == nil || stmt.Kind() != "return_statement" {
-		return false
-	}
-	children := nonCommentStatements(stmt)
-	return len(children) == 1 && v.isSameCacheTarget(children[0], ref)
-}
-
 // isSameCacheTarget reports whether expr reads the exact same property and subscript keys as ref.
 func (v *PHPVisitor) isSameCacheTarget(expr *sitter.Node, ref cacheTarget) bool {
 	got, ok := v.keyedCacheTarget(expr)
@@ -500,125 +360,6 @@ func (v *PHPVisitor) isSameCacheTarget(expr *sitter.Node, ref cacheTarget) bool 
 		return false
 	}
 	return slices.Equal(got.keys, ref.keys)
-}
-
-// mutatesProperty reports whether n writes or mutates prop (in the same scope, excluding closures).
-func (v *PHPVisitor) mutatesProperty(n *sitter.Node, prop string, static bool) bool {
-	mutated := false
-	walkSameScope(n, func(c *sitter.Node) {
-		if mutated {
-			return
-		}
-		switch c.Kind() {
-		case "assignment_expression", "augmented_assignment_expression", "reference_assignment_expression":
-			mutated = v.targetsProperty(c.ChildByFieldName("left"), prop, static)
-		case "update_expression", "unset_statement":
-			for i := uint(0); i < c.NamedChildCount(); i++ {
-				if v.targetsProperty(c.NamedChild(i), prop, static) {
-					mutated = true
-					return
-				}
-			}
-		case "foreach_statement":
-			for _, t := range foreachTargets(c) {
-				if v.targetsProperty(t, prop, static) {
-					mutated = true
-					return
-				}
-			}
-			if foreachByRef(c, v.getContent) && c.NamedChildCount() > 0 && v.targetsProperty(c.NamedChild(0), prop, static) {
-				mutated = true
-			}
-		case "function_call_expression":
-			for _, written := range v.byRefStateArguments(c) {
-				if v.targetsProperty(written, prop, static) {
-					mutated = true
-					return
-				}
-			}
-		}
-	})
-	return mutated
-}
-
-func (v *PHPVisitor) targetsProperty(target *sitter.Node, prop string, static bool) bool {
-	target = unwrapParens(target)
-	if target == nil {
-		return false
-	}
-	if target.Kind() == "by_ref" {
-		return v.targetsProperty(lastNamedChild(target), prop, static)
-	}
-	if target.Kind() == "list_literal" {
-		for _, t := range destructuringTargets(target) {
-			if v.targetsProperty(t, prop, static) {
-				return true
-			}
-		}
-		return false
-	}
-	for target != nil && target.Kind() == "subscript_expression" {
-		target = target.NamedChild(0)
-	}
-	p, st, ok := v.cachePropertyRoot(target)
-	return ok && p == prop && st == static
-}
-
-// writesKeyLocalsBetween reports whether any local variable read by keyNodes is written in scope
-// between byte offsets [from, to).
-func (v *PHPVisitor) writesKeyLocalsBetween(scope *sitter.Node, keyNodes []*sitter.Node, from, to uint) bool {
-	locals := v.collectKeyLocals(keyNodes)
-	if len(locals) == 0 {
-		return false
-	}
-	written := false
-	checkTarget := func(t *sitter.Node) {
-		t = unwrapParens(t)
-		if t == nil {
-			return
-		}
-		if t.Kind() == "by_ref" {
-			t = lastNamedChild(t)
-		}
-		if t != nil && t.Kind() == "variable_name" && locals[v.getContent(t)] {
-			written = true
-		}
-	}
-	walkSameScope(scope, func(c *sitter.Node) {
-		if written || c.EndByte() <= from || c.StartByte() >= to {
-			return
-		}
-		switch c.Kind() {
-		case "assignment_expression", "augmented_assignment_expression", "reference_assignment_expression":
-			left := c.ChildByFieldName("left")
-			if left != nil && left.Kind() == "list_literal" {
-				for _, t := range destructuringTargets(left) {
-					checkTarget(t)
-				}
-				return
-			}
-			checkTarget(left)
-		case "update_expression":
-			checkTarget(c.NamedChild(0))
-		case "foreach_statement":
-			for _, t := range foreachTargets(c) {
-				checkTarget(t)
-			}
-		}
-	})
-	return written
-}
-
-func (v *PHPVisitor) collectKeyLocals(keyNodes []*sitter.Node) map[string]bool {
-	locals := make(map[string]bool)
-	for _, kn := range keyNodes {
-		walkSameScope(kn, func(c *sitter.Node) {
-			if c.Kind() == "variable_name" && v.getContent(c) != "$this" {
-				locals[v.getContent(c)] = true
-			}
-		})
-	}
-	return locals
 }
 
 // normalizedKey renders an expression token-by-token without inter-token whitespace or outer
@@ -646,44 +387,8 @@ func (v *PHPVisitor) writeNormalizedTokens(n *sitter.Node, b *strings.Builder) {
 	}
 }
 
-func nonCommentStatements(n *sitter.Node) []*sitter.Node {
-	var out []*sitter.Node
-	if n == nil {
-		return out
-	}
-	for i := uint(0); i < n.NamedChildCount(); i++ {
-		if c := n.NamedChild(i); c.Kind() != "comment" {
-			out = append(out, c)
-		}
-	}
-	return out
-}
-
-func unwrapParens(n *sitter.Node) *sitter.Node {
-	for n != nil && n.Kind() == "parenthesized_expression" {
-		children := nonCommentStatements(n)
-		if len(children) != 1 {
-			break
-		}
-		n = children[0]
-	}
-	return n
-}
-
 func containsNode(outer, inner *sitter.Node) bool {
 	return outer != nil && inner != nil && inner.StartByte() >= outer.StartByte() && inner.EndByte() <= outer.EndByte()
-}
-
-func enclosingMethod(n *sitter.Node) *sitter.Node {
-	for p := n.Parent(); p != nil; p = p.Parent() {
-		switch p.Kind() {
-		case "method_declaration":
-			return p
-		case "anonymous_function", "arrow_function", "function_definition", "class_declaration", "anonymous_class":
-			return nil
-		}
-	}
-	return nil
 }
 
 func hasElseIfClause(ifStmt *sitter.Node) bool {

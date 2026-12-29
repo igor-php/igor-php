@@ -378,3 +378,37 @@ class MetricsAndAccumulators
 `
 	assertAnnotatedKeyedCache(t, code)
 }
+
+// The guards of a method are indexed once: with a scan of the method per
+// write, this one would take minutes.
+func TestKeyedCache_ManyGuards(t *testing.T) {
+	const guards = 1500
+	var code strings.Builder
+	code.WriteString("<?php\nclass Generated {\n    private array $items = [];\n    public function run(string $k): mixed {\n")
+	for i := 0; i < guards; i++ {
+		fmt.Fprintf(&code, "if (isset($this->items[%d][$k])) { return $this->items[%d][$k]; }\n$this->items[%d][$k] = f($k);\n", i, i, i)
+		fmt.Fprintf(&code, "if (!isset($this->lazy[%d][$k])) { $this->lazy[%d][$k] = f($k); }\n", i, i)
+	}
+	code.WriteString("return null;\n}\n}\n")
+
+	content := []byte(code.String())
+	p := sitter.NewParser()
+	defer p.Close()
+	if err := p.SetLanguage(sitter.NewLanguage(php.LanguagePHP())); err != nil {
+		t.Fatal(err)
+	}
+	tree := p.Parse(content, nil)
+	defer tree.Close()
+	v := NewVisitor(content, &mockEngine{})
+	v.Walk(tree.RootNode())
+
+	cached := 0
+	for _, f := range v.Findings() {
+		if f.Category == symbol.CategoryCache {
+			cached++
+		}
+	}
+	if cached != guards {
+		t.Errorf("%d cache writes, want %d", cached, guards)
+	}
+}
