@@ -34,6 +34,8 @@ type saveRestore struct {
 	assigns map[string][]uint
 	// calls are the dependency calls ($this->app->setCatchExceptions) made outside the finally blocks
 	calls map[string]bool
+	// exemptCalls are the process-state function or static calls balanced by a finally block
+	exemptCalls map[uint]bool
 	// filterToggles are paired disable()/enable() calls on a Doctrine FilterCollection undone in finally
 	filterToggles []filterToggleRestore
 }
@@ -73,7 +75,7 @@ type depRestore struct {
 func (v *PHPVisitor) scanSaveRestore(method *sitter.Node) saveRestore {
 	sr := saveRestore{method: method, saved: make(map[string]bool), restoredGlobals: make(map[string]bool),
 		restoringWrites: make(map[uint]bool), sources: make(map[string]map[string]bool), readFrom: make(map[string][]depRead), calls: make(map[string]bool),
-		assigns: make(map[string][]uint)}
+		assigns: make(map[string][]uint), exemptCalls: make(map[uint]bool)}
 	body := method.ChildByFieldName("body")
 	if body == nil {
 		return sr
@@ -81,6 +83,7 @@ func (v *PHPVisitor) scanSaveRestore(method *sitter.Node) saveRestore {
 
 	v.recordAssigns(body, sr.assigns)
 	v.scanFilterToggleRestores(method, body, &sr)
+	v.scanProcessStateRestores(body, &sr)
 
 	// 1. The locals assigned a previous value
 	candidates := make(map[string]bool)
@@ -188,20 +191,47 @@ func (v *PHPVisitor) scanDependencyRestore(w, fin *sitter.Node, candidates map[s
 	}
 }
 
-// recordAssigns records where each write to a local ends: $x = ..., $x .= ..., $x++.
+// recordAssigns records where each write to a local ends: $x = ..., $x .= ..., $x++, [$x] = ...,
+// foreach (... as $x).
 func (v *PHPVisitor) recordAssigns(body *sitter.Node, assigns map[string][]uint) {
 	walkSameScope(body, func(n *sitter.Node) {
-		var target *sitter.Node
+		var targets []*sitter.Node
+		end := n.EndByte()
 		switch n.Kind() {
 		case "assignment_expression", "augmented_assignment_expression", "reference_assignment_expression":
-			target = n.ChildByFieldName("left")
+			targets = localTargets(n.ChildByFieldName("left"))
 		case "update_expression":
-			target = n.NamedChild(0)
+			targets = localTargets(n.NamedChild(0))
+		case "foreach_statement":
+			for _, target := range foreachTargets(n) {
+				targets = append(targets, localTargets(target)...)
+				end = target.EndByte() // written before the body runs
+			}
 		}
-		if target != nil && target.Kind() == "variable_name" {
-			assigns[v.getContent(target)] = append(assigns[v.getContent(target)], n.EndByte())
+		for _, target := range targets {
+			assigns[v.getContent(target)] = append(assigns[v.getContent(target)], end)
 		}
 	})
+}
+
+// localTargets returns the locals an assignment target writes, through the destructurings it nests.
+func localTargets(target *sitter.Node) []*sitter.Node {
+	if target == nil {
+		return nil
+	}
+	switch target.Kind() {
+	case "variable_name":
+		return []*sitter.Node{target}
+	case "by_ref":
+		return localTargets(lastNamedChild(target))
+	case "list_literal":
+		var out []*sitter.Node
+		for _, t := range destructuringTargets(target) {
+			out = append(out, localTargets(t)...)
+		}
+		return out
+	}
+	return nil
 }
 
 // lastWriteBefore returns where the last of the writes that end before at ends, 0 if none.
@@ -362,11 +392,14 @@ func (v *PHPVisitor) isSuperglobalAccess(n *sitter.Node) bool {
 // previous value into a saved local, or writes a saved value back in a finally block.
 func (v *PHPVisitor) savesOrRestores(n *sitter.Node) bool {
 	sr := v.saveRestore
-	if sr.method == nil || len(sr.saved) == 0 {
+	if sr.method == nil {
 		return false
 	}
-	if n.Kind() == "function_call_expression" {
-		return v.restoresEnv(n)
+	if n.Kind() == "function_call_expression" || n.Kind() == "scoped_call_expression" {
+		return sr.exemptCalls[n.StartByte()] || (n.Kind() == "function_call_expression" && len(sr.saved) > 0 && v.restoresEnv(n))
+	}
+	if len(sr.saved) == 0 {
+		return false
 	}
 	for p := n.Parent(); p != nil && !sameNode(p, sr.method); p = p.Parent() {
 		switch p.Kind() {
@@ -650,4 +683,513 @@ func walkSameScope(n *sitter.Node, fn func(*sitter.Node)) {
 		}
 		walkSameScope(c, fn)
 	}
+}
+
+var obCloseFunctions = map[string]bool{
+	"ob_end_clean": true,
+	"ob_get_clean": true,
+	"ob_end_flush": true,
+	"ob_get_flush": true,
+}
+
+type localCallSave struct {
+	local  string
+	target string
+	assign *sitter.Node
+	call   *sitter.Node
+	end    uint
+}
+
+// scanProcessStateRestores finds balanced finally cleanups for libxml_use_internal_errors,
+// Carbon::setTestNow / CarbonImmutable::setTestNow, and ob_start.
+func (v *PHPVisitor) scanProcessStateRestores(body *sitter.Node, sr *saveRestore) {
+	v.scanLibxmlRestores(body, sr)
+	v.scanTestNowRestores(body, sr)
+	v.scanOutputBufferCleanups(body, sr)
+}
+
+// walkFinallyRestores calls fn on the nodes of the finally clauses that may restore a state, up to
+// maxProcessStateCalls of them in a method: each one is compared with every change of the method.
+func walkFinallyRestores(body *sitter.Node, restores func(*sitter.Node) bool, fn func(w, fin, tryStmt *sitter.Node)) {
+	clauses, read := 0, 0
+	walkSameScope(body, func(fin *sitter.Node) {
+		if clauses == maxProcessStateCalls || fin.Kind() != "finally_clause" || fin.Parent() == nil || fin.Parent().Kind() != "try_statement" {
+			return
+		}
+		clauses++
+		walkSameScope(fin, func(w *sitter.Node) {
+			if read < maxProcessStateCalls && restores(w) {
+				read++
+				fn(w, fin, fin.Parent())
+			}
+		})
+	})
+}
+
+func (v *PHPVisitor) scanLibxmlRestores(body *sitter.Node, sr *saveRestore) {
+	var saves []localCallSave
+	var calls []*sitter.Node
+	walkSameScope(body, func(n *sitter.Node) {
+		switch n.Kind() {
+		case "assignment_expression":
+			left, right := n.ChildByFieldName("left"), unwrapExpr(n.ChildByFieldName("right"))
+			if left != nil && left.Kind() == "variable_name" && v.isLibxmlCall(right) && countArguments(right) <= 1 {
+				saves = append(saves, localCallSave{local: v.getContent(left), assign: n, call: right, end: n.EndByte()})
+			}
+		case "function_call_expression":
+			if v.isLibxmlCall(n) && countArguments(n) > 0 {
+				calls = append(calls, n)
+			}
+		}
+	})
+	if len(saves) == 0 || len(calls) > maxProcessStateCalls || len(saves) > maxProcessStateCalls {
+		return
+	}
+	for _, save := range saves {
+		v.exemptLibxmlNextTo(save, calls, sr)
+	}
+	walkFinallyRestores(body, v.isLibxmlCall, func(w, fin, tryStmt *sitter.Node) {
+		v.checkLibxmlRestore(w, fin, tryStmt, saves, calls, sr)
+	})
+}
+
+// exemptLibxmlNextTo exempts $prev = libxml_use_internal_errors(true); $xml = simplexml_load_string($text);
+// libxml_use_internal_errors($prev);: nothing in between can skip the restore.
+func (v *PHPVisitor) exemptLibxmlNextTo(save localCallSave, calls []*sitter.Node, sr *saveRestore) {
+	var restore *sitter.Node
+	if !v.closedNextTo(sr.method, save.call, func(c *sitter.Node) bool {
+		if !v.isLibxmlCall(c) {
+			return false
+		}
+		arg := singleCallArg(c)
+		if arg == nil || arg.Kind() != "variable_name" || v.getContent(arg) != save.local {
+			return false
+		}
+		restore = c
+		return lastWriteBefore(sr.assigns[save.local], c.StartByte()) == save.end
+	}) {
+		return
+	}
+	for _, c := range calls {
+		if c.StartByte() >= save.call.StartByte() && c.EndByte() <= restore.EndByte() {
+			sr.exemptCalls[c.StartByte()] = true
+		}
+	}
+}
+
+func (v *PHPVisitor) checkLibxmlRestore(w, fin, tryStmt *sitter.Node, saves []localCallSave, calls []*sitter.Node, sr *saveRestore) {
+	if !v.isLibxmlCall(w) || !v.restoreIsReached(sr.method, w, fin) {
+		return
+	}
+	arg := singleCallArg(w)
+	if arg == nil || arg.Kind() != "variable_name" {
+		return
+	}
+	save, ok := lastCallSaveBefore(saves, v.getContent(arg), "", w.StartByte())
+	if !ok || lastWriteBefore(sr.assigns[save.local], w.StartByte()) != save.end || !v.savedForTry(sr.method, save, tryStmt) {
+		return
+	}
+	sr.exemptCalls[w.StartByte()] = true
+	for _, c := range calls {
+		if c.StartByte() >= save.call.StartByte() && c.EndByte() <= fin.StartByte() && enclosingFinally(c, sr.method) == nil &&
+			(sameNode(c, save.call) || inTryBeforeFinally(c, tryStmt, fin) || v.changedBeforeTry(sr.method, c, tryStmt)) {
+			sr.exemptCalls[c.StartByte()] = true
+		}
+	}
+}
+
+func (v *PHPVisitor) scanTestNowRestores(body *sitter.Node, sr *saveRestore) {
+	var saves []localCallSave
+	var calls []*sitter.Node
+	walkSameScope(body, func(n *sitter.Node) {
+		switch n.Kind() {
+		case "assignment_expression":
+			left, right := n.ChildByFieldName("left"), unwrapExpr(n.ChildByFieldName("right"))
+			if left != nil && left.Kind() == "variable_name" && right != nil && right.Kind() == "scoped_call_expression" {
+				if target := v.testNowGetterTarget(right); target != "" {
+					saves = append(saves, localCallSave{local: v.getContent(left), target: target, assign: n, call: right, end: n.EndByte()})
+				}
+			}
+		case "scoped_call_expression":
+			if v.testNowTarget(n) != "" {
+				calls = append(calls, n)
+			}
+		}
+	})
+	if len(calls) == 0 || len(calls) > maxProcessStateCalls || len(saves) > maxProcessStateCalls {
+		return
+	}
+	isRestore := func(w *sitter.Node) bool { return v.testNowTarget(w) != "" }
+	walkFinallyRestores(body, isRestore, func(w, fin, tryStmt *sitter.Node) {
+		v.checkTestNowRestore(w, fin, tryStmt, saves, calls, sr)
+	})
+}
+
+func (v *PHPVisitor) checkTestNowRestore(w, fin, tryStmt *sitter.Node, saves []localCallSave, calls []*sitter.Node, sr *saveRestore) {
+	target := v.testNowTarget(w)
+	if target == "" || !v.restoreIsReached(sr.method, w, fin) {
+		return
+	}
+	if v.isTestNowResetCall(w) {
+		v.exemptAnchoredTestNowCalls(calls, target, tryStmt, fin, w, sr)
+		return
+	}
+	arg := singleCallArg(w)
+	if arg == nil || arg.Kind() != "variable_name" {
+		return
+	}
+	save, ok := lastCallSaveBefore(saves, v.getContent(arg), target, w.StartByte())
+	if !ok || lastWriteBefore(sr.assigns[save.local], w.StartByte()) != save.end || !v.savedForTry(sr.method, save, tryStmt) {
+		return
+	}
+	sr.exemptCalls[w.StartByte()] = true
+	for _, c := range calls {
+		if v.testNowTarget(c) == target && c.StartByte() >= save.end && c.EndByte() <= fin.StartByte() && enclosingFinally(c, sr.method) == nil &&
+			(inTryBeforeFinally(c, tryStmt, fin) || v.changedBeforeTry(sr.method, c, tryStmt)) {
+			sr.exemptCalls[c.StartByte()] = true
+		}
+	}
+}
+
+func (v *PHPVisitor) exemptAnchoredTestNowCalls(calls []*sitter.Node, target string, tryStmt, fin, w *sitter.Node, sr *saveRestore) {
+	anchored := false
+	for _, c := range calls {
+		if v.testNowTarget(c) == target && enclosingFinally(c, sr.method) == nil && v.anchoredToTry(sr.method, c, tryStmt) {
+			anchored = true
+			break
+		}
+	}
+	if !anchored {
+		return
+	}
+	sr.exemptCalls[w.StartByte()] = true
+	for _, c := range calls {
+		if v.testNowTarget(c) == target && enclosingFinally(c, sr.method) == nil &&
+			(v.anchoredToTry(sr.method, c, tryStmt) || inTryBeforeFinally(c, tryStmt, fin)) {
+			sr.exemptCalls[c.StartByte()] = true
+		}
+	}
+}
+
+func (v *PHPVisitor) scanOutputBufferCleanups(body *sitter.Node, sr *saveRestore) {
+	var starts []*sitter.Node
+	var levelSaves []localCallSave
+	walkSameScope(body, func(n *sitter.Node) {
+		switch n.Kind() {
+		case "assignment_expression":
+			left, right := n.ChildByFieldName("left"), unwrapExpr(n.ChildByFieldName("right"))
+			if left != nil && left.Kind() == "variable_name" && v.isObGetLevelCall(right) {
+				levelSaves = append(levelSaves, localCallSave{local: v.getContent(left), assign: n, call: right, end: n.EndByte()})
+			}
+		case "function_call_expression":
+			if v.builtinName(n) == "ob_start" && !hasVariadicPlaceholder(n) && enclosingFinally(n, sr.method) == nil && !v.setsBufferFlags(n) {
+				starts = append(starts, n)
+			}
+		}
+	})
+	if len(starts) == 0 || len(starts) > maxProcessStateCalls || len(levelSaves) > maxProcessStateCalls {
+		return
+	}
+	balancing := map[uint]bool{} // the closing calls that end a buffer the method opened
+	paired := make([]bool, len(starts))
+	for i, start := range starts {
+		var closing *sitter.Node
+		closed := v.closedNextTo(sr.method, start, func(c *sitter.Node) bool {
+			if !v.isObCloseCall(c) {
+				return false
+			}
+			closing = c
+			return true
+		})
+		if closed {
+			balancing[closing.StartByte()] = true
+			paired[i] = true
+		}
+		if closed || v.reopensBuffer(start, balancing) {
+			sr.exemptCalls[start.StartByte()] = true
+		}
+	}
+	isRestore := func(w *sitter.Node) bool { return w.Kind() == "while_statement" || v.isObCloseCall(w) }
+	walkFinallyRestores(body, isRestore, func(w, fin, tryStmt *sitter.Node) {
+		v.checkObCleanupNode(w, fin, tryStmt, starts, paired, levelSaves, sr)
+	})
+}
+
+// setsBufferFlags reports an ob_start() that passes flags, its third argument: they may forbid closing
+// the buffer.
+func (v *PHPVisitor) setsBufferFlags(start *sitter.Node) bool {
+	args := start.ChildByFieldName("arguments")
+	if args == nil || countArguments(start) >= 3 {
+		return true
+	}
+	for i := uint(0); i < args.NamedChildCount(); i++ {
+		arg := args.NamedChild(i)
+		if name := arg.ChildByFieldName("name"); name != nil && v.getContent(name) == "flags" {
+			return true
+		}
+		if hasChildKind(arg, "variadic_unpacking") {
+			return true
+		}
+	}
+	return false
+}
+
+// reopensBuffer matches ob_end_clean(); ob_start();: as many buffers are open after as before, unless
+// the closing call ends a buffer the method opened itself.
+func (v *PHPVisitor) reopensBuffer(start *sitter.Node, balancing map[uint]bool) bool {
+	stmt := start.Parent()
+	if stmt == nil || stmt.Kind() != "expression_statement" {
+		return false
+	}
+	previous := stmt.PrevNamedSibling()
+	if previous == nil || previous.Kind() != "expression_statement" {
+		return false
+	}
+	closing := unwrapExpr(previous.NamedChild(0))
+	return v.isObCloseCall(closing) && !balancing[closing.StartByte()]
+}
+
+func (v *PHPVisitor) checkObCleanupNode(w, fin, tryStmt *sitter.Node, starts []*sitter.Node, paired []bool, levelSaves []localCallSave, sr *saveRestore) {
+	switch w.Kind() {
+	case "function_call_expression":
+		if !v.isObCloseCall(w) || !v.restoreIsReached(sr.method, w, fin) {
+			return
+		}
+		for i := len(starts) - 1; i >= 0; i-- {
+			if !paired[i] && starts[i].EndByte() <= fin.StartByte() && v.anchoredToTry(sr.method, starts[i], tryStmt) {
+				paired[i] = true
+				sr.exemptCalls[starts[i].StartByte()] = true
+				return
+			}
+		}
+	case "while_statement":
+		save, ok := v.obLevelCleanupSave(w, fin, tryStmt, levelSaves, sr.assigns, sr.method)
+		if !ok {
+			return
+		}
+		for i, start := range starts {
+			if start.StartByte() >= save.end && start.EndByte() <= fin.StartByte() &&
+				(v.changedBeforeTry(sr.method, start, tryStmt) || inTryBeforeFinally(start, tryStmt, fin)) {
+				paired[i] = true
+				sr.exemptCalls[start.StartByte()] = true
+			}
+		}
+	}
+}
+
+func (v *PHPVisitor) obLevelCleanupSave(ws, fin, tryStmt *sitter.Node, saves []localCallSave, assigns map[string][]uint, method *sitter.Node) (localCallSave, bool) {
+	local := v.obLevelConditionLocal(method, ws, fin)
+	if local == "" || !v.loopBodyClosesBuffer(method, ws.ChildByFieldName("body")) {
+		return localCallSave{}, false
+	}
+	save, ok := lastCallSaveBefore(saves, local, "", ws.StartByte())
+	if !ok || lastWriteBefore(assigns[local], ws.StartByte()) != save.end || !v.beforeTryOnSamePath(method, save.assign, tryStmt) {
+		return localCallSave{}, false
+	}
+	return save, true
+}
+
+func (v *PHPVisitor) obLevelConditionLocal(method, ws, fin *sitter.Node) string {
+	if !v.restoreIsReached(method, ws, fin) {
+		return ""
+	}
+	cond := unwrapExpr(ws.ChildByFieldName("condition"))
+	if cond == nil || cond.Kind() != "binary_expression" {
+		return ""
+	}
+	left, op, right := unwrapExpr(cond.ChildByFieldName("left")), cond.ChildByFieldName("operator"), unwrapExpr(cond.ChildByFieldName("right"))
+	if left == nil || op == nil || right == nil {
+		return ""
+	}
+	if v.getContent(op) == ">" && v.isObGetLevelCall(left) && right.Kind() == "variable_name" {
+		return v.getContent(right)
+	}
+	if v.getContent(op) == "<" && left.Kind() == "variable_name" && v.isObGetLevelCall(right) {
+		return v.getContent(left)
+	}
+	return ""
+}
+
+// maxLoopCloses is how many calls that close a buffer are read in a cleanup loop: each one looks at
+// the statements before it, and real loops hold one or two.
+const maxLoopCloses = 32
+
+func (v *PHPVisitor) loopBodyClosesBuffer(method, loopBody *sitter.Node) bool {
+	if loopBody == nil || exitsBetween(loopBody, loopBody.StartByte(), loopBody.EndByte()) {
+		return false
+	}
+	closes, read := false, 0
+	walkSameScope(loopBody, func(c *sitter.Node) {
+		if closes || read == maxLoopCloses || !v.isObCloseCall(c) {
+			return
+		}
+		read++
+		closes = v.restoreIsReached(method, c, loopBody)
+	})
+	return closes
+}
+
+func (v *PHPVisitor) isObCloseCall(n *sitter.Node) bool {
+	return n != nil && n.Kind() == "function_call_expression" && obCloseFunctions[v.builtinName(n)] && !hasVariadicPlaceholder(n)
+}
+
+func (v *PHPVisitor) anchoredToTry(method, n, tryStmt *sitter.Node) bool {
+	return v.changedBeforeTry(method, n, tryStmt) || isFirstStatementOfTry(n, tryStmt)
+}
+
+// changedBeforeTry reports a change made on the way to the try, with nothing in between that could
+// throw and skip its finally.
+func (v *PHPVisitor) changedBeforeTry(method, n, tryStmt *sitter.Node) bool {
+	return v.beforeTryOnSamePath(method, n, tryStmt) && v.isQuiet(method, n.EndByte(), tryStmt.StartByte())
+}
+
+// savedForTry reports a save that the finally of the try can rely on. A getter changes nothing, so
+// what runs between it and the try may throw.
+func (v *PHPVisitor) savedForTry(method *sitter.Node, save localCallSave, tryStmt *sitter.Node) bool {
+	if countArguments(save.call) == 0 {
+		return v.beforeTryOnSamePath(method, save.assign, tryStmt) || isFirstStatementOfTry(save.assign, tryStmt)
+	}
+	return v.anchoredToTry(method, save.assign, tryStmt)
+}
+
+func (v *PHPVisitor) isLibxmlCall(n *sitter.Node) bool {
+	return n != nil && n.Kind() == "function_call_expression" && v.builtinName(n) == "libxml_use_internal_errors" && !hasVariadicPlaceholder(n)
+}
+
+func (v *PHPVisitor) isObGetLevelCall(n *sitter.Node) bool {
+	return n != nil && n.Kind() == "function_call_expression" && v.builtinName(n) == "ob_get_level" && !hasVariadicPlaceholder(n) && countArguments(n) == 0
+}
+
+func (v *PHPVisitor) testNowTarget(n *sitter.Node) string {
+	if n == nil || n.Kind() != "scoped_call_expression" {
+		return ""
+	}
+	key, _, ok := v.processStateStaticRule(n)
+	if !ok {
+		return ""
+	}
+	switch key {
+	case "carbon\\carbon::settestnow", "illuminate\\support\\carbon::settestnow", "illuminate\\support\\facades\\date::settestnow":
+		return "carbon"
+	case "carbon\\carbonimmutable::settestnow":
+		return "carbonimmutable"
+	}
+	return ""
+}
+
+func (v *PHPVisitor) testNowGetterTarget(n *sitter.Node) string {
+	scope, nameNode := n.ChildByFieldName("scope"), n.ChildByFieldName("name")
+	if scope == nil || nameNode == nil || (scope.Kind() != "name" && scope.Kind() != "qualified_name") ||
+		hasVariadicPlaceholder(n) || countArguments(n) != 0 || strings.ToLower(v.getContent(nameNode)) != "gettestnow" {
+		return ""
+	}
+	switch strings.TrimPrefix(strings.ToLower(v.resolveFQCN(v.getContent(scope))), "\\") {
+	case "carbon\\carbon", "illuminate\\support\\carbon", "illuminate\\support\\facades\\date":
+		return "carbon"
+	case "carbon\\carbonimmutable":
+		return "carbonimmutable"
+	}
+	return ""
+}
+
+func (v *PHPVisitor) isTestNowResetCall(call *sitter.Node) bool {
+	if countArguments(call) == 0 {
+		return true
+	}
+	arg := singleCallArg(call)
+	return arg != nil && strings.EqualFold(strings.TrimPrefix(strings.TrimSpace(v.getContent(arg)), `\`), "null")
+}
+
+func lastCallSaveBefore(saves []localCallSave, local, target string, at uint) (localCallSave, bool) {
+	for i := len(saves) - 1; i >= 0; i-- {
+		if saves[i].local == local && (target == "" || saves[i].target == target) && saves[i].end <= at {
+			return saves[i], true
+		}
+	}
+	return localCallSave{}, false
+}
+
+func unwrapExpr(n *sitter.Node) *sitter.Node {
+	for n != nil && (n.Kind() == "parenthesized_expression" || n.Kind() == "error_suppression_expression") && n.NamedChildCount() == 1 {
+		n = n.NamedChild(0)
+	}
+	return n
+}
+
+func singleCallArg(call *sitter.Node) *sitter.Node {
+	args := call.ChildByFieldName("arguments")
+	if args == nil || countArguments(call) != 1 {
+		return nil
+	}
+	for i := uint(0); i < args.NamedChildCount(); i++ {
+		arg := args.NamedChild(i)
+		if arg.Kind() != "argument" {
+			continue
+		}
+		val := lastNamedChild(arg)
+		if val == nil || val.Kind() == "variadic_unpacking" {
+			return nil
+		}
+		return unwrapExpr(val)
+	}
+	return nil
+}
+
+func (v *PHPVisitor) beforeTryOnSamePath(method, n, tryStmt *sitter.Node) bool {
+	if n.EndByte() > tryStmt.StartByte() || enclosingFinally(n, method) != nil {
+		return false
+	}
+	if anyBetween(v.stopsOf(method).exits, n.EndByte(), tryStmt.StartByte()) || !sameEnclosingTries(n, tryStmt, method) {
+		return false
+	}
+	nGuards, ok := guardsOf(n, method)
+	if !ok {
+		return false
+	}
+	tryGuards, ok := guardsOf(tryStmt, method)
+	return ok && v.sameCounterPath(method, nGuards, tryGuards, n.EndByte(), tryStmt.StartByte())
+}
+
+func sameEnclosingTries(a, tryStmt, boundary *sitter.Node) bool {
+	enclosingTries := func(start *sitter.Node) []*sitter.Node {
+		var tries []*sitter.Node
+		for p := start; p != nil && !sameNode(p, boundary); p = p.Parent() {
+			if p.Kind() == "try_statement" {
+				tries = append(tries, p)
+			}
+		}
+		return tries
+	}
+	aTries := enclosingTries(a.Parent())
+	bTries := enclosingTries(tryStmt.Parent())
+	if len(aTries) != len(bTries) {
+		return false
+	}
+	for i := range aTries {
+		if !sameNode(aTries[i], bTries[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func isFirstStatementOfTry(node, tryStmt *sitter.Node) bool {
+	body := tryStmt.ChildByFieldName("body")
+	if body == nil {
+		return false
+	}
+	var first *sitter.Node
+	for i := uint(0); i < body.NamedChildCount() && first == nil; i++ {
+		if stmt := body.NamedChild(i); stmt.Kind() != "comment" {
+			first = stmt
+		}
+	}
+	if first == nil || first.Kind() != "expression_statement" || first.NamedChildCount() == 0 {
+		return false
+	}
+	return sameNode(unwrapExpr(first.NamedChild(0)), node)
+}
+
+func inTryBeforeFinally(n, tryStmt, fin *sitter.Node) bool {
+	return n.StartByte() >= tryStmt.StartByte() && n.EndByte() <= fin.StartByte()
 }

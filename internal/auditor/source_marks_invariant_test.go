@@ -42,6 +42,10 @@ var unmarkedChanges = map[string][]string{
 		`destructuring_by_reference.php App\Seating\SeatingPlan::setSecondAisle`,
 		`destructuring_by_reference.php App\Seating\SeatingPlan::setAisleSide`,
 	},
+	"an object kept in a property, changed through the local that holds it": {
+		`keyed_cache.php App\Service\Caches::objectCounter`,
+		`keyed_cache.php App\Service\Caches::growingObject`,
+	},
 	"a first-class callable of a function that changes the process: nothing is called": {
 		`global_state.php App\Service\CallableEdgeCases::callables`,
 	},

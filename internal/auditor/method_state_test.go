@@ -1,6 +1,7 @@
 package auditor
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -130,6 +131,7 @@ func TestResolveDependencyMutations(t *testing.T) {
 		{"advanceFluentCursor", callDropped, "Cursor::advance", "setFluent() calls advance() on the moving cursor before reassigning the local"},
 		{"matchSlug", callDropped, "SlugMatcher::setLastMatch", "setLastMatch() has preg_match() fill its own property"},
 		{"countReplacements", callDropped, "SlugMatcher::setReplacedCount", "setReplacedCount() has str_replace() count into its own property"},
+		{"flash", callDropped, "CollectsMessages::addMessage", "addMessage() writes in the audited trait CollectsMessages, where it is reported"},
 
 		// An interface, an abstract class, a class with subclasses: every class the object may be is read
 		{"rateThroughInterface", callDropped, "", "RatingService, the only class implementing the interface, only writes to the database"},
@@ -137,12 +139,11 @@ func TestResolveDependencyMutations(t *testing.T) {
 		{"openAtNine", callDropped, "", "setOpeningTime() calls setTime() on a DateTimeImmutable property"},
 		{"notifyAbstract", callDropped, "BaseNotifier::setRecipient", "MailNotifier, the only subclass, calls the parent method that is reported for its write"},
 		{"setOverriddenValue", callDropped, "StoredValue::setValue", "the subclass overriding the empty setValue() is reported for its write"},
+		{"labelBadge", callDropped, "", "FlashBadge's audited trait CollectsMessages does not declare setLabel()"},
 
 		// The called method could not be read: its name is all igor has
 		{"sendThroughInterface", callWarning, "", "no class igor audits implements the interface"},
 		{"exportAbstract", callWarning, "", "no class igor audits extends the abstract class"},
-		{"labelBadge", callWarning, "", "a subclass uses a trait, which may declare setLabel()"},
-		{"flash", callWarning, "", "addMessage() comes from a trait"},
 		{"callUnknown", callWarning, "", "a class igor does not audit"},
 
 		// A change igor read, that nothing reports where it happens
@@ -197,5 +198,94 @@ func TestResolveDependencyMutations_ReadCallKeepsItsAdvice(t *testing.T) {
 	after := callFindings(results[0].Findings, "StatelessCallsController")["renameSharedIndex"]
 	if after.Remediation != before.Remediation || after.Severity != "ERROR" {
 		t.Errorf("got %s %q, want ERROR %q", after.Severity, after.Remediation, before.Remediation)
+	}
+}
+
+// A mutator-named method on an injected dependency that only calls a stateless local-static lazy
+// initializer (such as rize/uri-template's createNodeParser()) settles cleanly once read.
+func TestResolveDependencyMutations_StatelessLocalStaticLazyInitSettlesCaller(t *testing.T) {
+	dir := t.TempDir()
+	src := `<?php
+namespace App\Uri;
+
+final class Parser {
+    public function parse(string $uri): array {
+        return [$uri];
+    }
+}
+
+final class Bag {
+    private array $items = [];
+    public function add(string $item): void {
+        $this->items[] = $item;
+    }
+}
+
+class UriTemplate {
+    public function setDefaultTemplate(string $uri): array {
+        return $this->createNodeParser()->parse($uri);
+    }
+
+    protected function createNodeParser(): Parser {
+        static $parser;
+        if ($parser) {
+            return $parser;
+        }
+
+        return $parser = new Parser();
+    }
+}
+
+class LeakingTemplate {
+    public function addTemplate(string $uri): void {
+        static $bag = null;
+        $bag ??= new Bag();
+        $bag->add($uri);
+    }
+}
+
+final class UriController {
+    public function __construct(
+        private UriTemplate $uriTemplate,
+        private LeakingTemplate $leakingTemplate,
+    ) {}
+
+    public function expandSafe(): array {
+        return $this->uriTemplate->setDefaultTemplate('{id}');
+    }
+
+    public function expandLeaking(): void {
+        $this->leakingTemplate->addTemplate('{id}');
+    }
+}
+`
+	file := filepath.Join(dir, "UriController.php")
+	if err := os.WriteFile(file, []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	aud := NewAuditor(config.Config{})
+	findings, err := aud.Audit(file, nil)
+	if err != nil {
+		t.Fatalf("audit failed: %v", err)
+	}
+	results := []symbol.AuditStatus{{FilePath: file, Findings: findings}}
+
+	if before := callFindings(results[0].Findings, "UriController"); before["expandSafe"].Severity != "ERROR" {
+		t.Fatalf("expected name-based ERROR on expandSafe before resolution, got %+v", before["expandSafe"])
+	}
+
+	if !aud.ResolveDependencyMutations(results) {
+		t.Fatal("expected ResolveDependencyMutations to drop settled findings")
+	}
+
+	assertDependencyCalls(t, results[0].Findings, "UriController", []dependencyCallCase{
+		{"expandSafe", callDropped, "", "createNodeParser() only lazy-initializes a stateless Parser"},
+		{"expandLeaking", callDropped, "LeakingTemplate::addTemplate", "addTemplate() reports LocalStaticVariable where $bag is mutated"},
+	})
+	for _, f := range results[0].Findings {
+		if strings.HasSuffix(f.ContextClass, `\UriTemplate`) {
+			t.Errorf("unexpected finding on stateless UriTemplate: %+v", f)
+		}
 	}
 }
