@@ -1553,7 +1553,7 @@ func (v *PHPVisitor) logMutation(n *sitter.Node, prop string, static bool) {
 
 	// Skip if property is readonly, WorkerSafe, or cleaned up in a finally block
 	skipped := v.skipsWrite(n, prop, static)
-	v.noteEntityWrite(key, skipped && !v.readonlyProps[prop], !skipped)
+	v.noteEntityWrite(key, prop, skipped)
 	if skipped {
 		return
 	}

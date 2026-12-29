@@ -236,6 +236,22 @@ namespace App\Service {
         }
     }
 
+    // Reported: nothing calls this reset(), the class neither implements ResetInterface nor is tagged
+    class UncalledResetOrganizationContext
+    {
+        private ?Organization $current;
+
+        public function __construct(Organization $organization)
+        {
+            $this->current = $organization;
+        }
+
+        public function reset(): void
+        {
+            $this->current = null;
+        }
+    }
+
     // Not reported: implements ResetInterface and resets $this->defaultOrg = null
     class ResettableOrganizationContext implements ResetInterface
     {

@@ -317,10 +317,17 @@ func (v *PHPVisitor) entityPropOf(key string) *entityProp {
 }
 
 // noteEntityWrite records a write to an entity property, or one that the method takes back.
-func (v *PHPVisitor) noteEntityWrite(key string, borrowed, written bool) {
-	if held := v.entityPropOf(key); held != nil {
-		held.borrowed = held.borrowed || borrowed
-		held.written = held.written || written
+func (v *PHPVisitor) noteEntityWrite(key, prop string, skipped bool) {
+	held := v.entityPropOf(key)
+	switch {
+	case held == nil:
+	case v.curMethod == "reset":
+		// Nothing calls the reset() of a service that is not resettable, and its write reports nothing
+		held.borrowed = true
+	case !skipped:
+		held.written = true
+	case !v.readonlyProps[prop]:
+		held.borrowed = true
 	}
 }
 
