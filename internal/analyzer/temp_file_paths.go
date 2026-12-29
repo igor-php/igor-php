@@ -383,7 +383,7 @@ func (r *tempFileRun) finallyDeletes(finally *sitter.Node, st tempFileState) boo
 	if finally == nil {
 		return false
 	}
-	st.reachable, st.alive, st.risky, st.lists = true, true, false, r.lists
+	st.reachable, st.alive, st.created, st.risky, st.lists = true, true, true, false, r.lists
 	after := r.block(finally, st)
 	return after.reachable && !after.alive
 }
@@ -480,7 +480,7 @@ func (r *tempFileRun) deletesEachPath(loop, body *sitter.Node, st tempFileState)
 	name := r.v.getContent(path)
 	inner := &tempFileRun{v: r.v}
 	inner.jumps = []*tempFileState{{}}
-	after := inner.block(body, tempFileState{reachable: true, alive: true, target: tempFileCandidate{key: name, varName: name}})
+	after := inner.block(body, tempFileState{reachable: true, alive: true, created: true, target: tempFileCandidate{key: name, varName: name}})
 	return !inner.leaked && !after.alive && !inner.jumps[0].alive && (!inner.unlinkedLate || inner.guaranteed)
 }
 
@@ -692,7 +692,7 @@ func (r *tempFileRun) streamsAndDeletes(n *sitter.Node, st tempFileState) bool {
 			continue
 		}
 		inner := &tempFileRun{v: r.v}
-		inner.exit(inner.block(callback.ChildByFieldName("body"), tempFileState{reachable: true, alive: true, target: st.target}))
+		inner.exit(inner.block(callback.ChildByFieldName("body"), tempFileState{reachable: true, alive: true, created: true, target: st.target}))
 		return !inner.leaked && (!inner.unlinkedLate || inner.guaranteed)
 	}
 	return false

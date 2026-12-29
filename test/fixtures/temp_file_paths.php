@@ -228,6 +228,27 @@ class TempFilePaths
         return $path !== false ? $path : null;
     }
 
+    public function leaksTheFileRewrittenInTheCallback(): Response
+    {
+        $path = tempnam(sys_get_temp_dir(), 'a');
+
+        return new StreamedResponse(function () use ($path) {
+            unlink($path);
+            file_put_contents($path, 'data');
+        });
+    }
+
+    public function leaksTheFileRewrittenInTheFinally(): void
+    {
+        try {
+            $path = tempnam(sys_get_temp_dir(), 'a');
+            readfile($path);
+        } finally {
+            unlink($path);
+            touch($path);
+        }
+    }
+
     public function leaksAnEmptyFile(): void
     {
         $path = sys_get_temp_dir() . '/' . uniqid();
