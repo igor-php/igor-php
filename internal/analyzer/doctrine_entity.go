@@ -233,6 +233,10 @@ func (v *PHPVisitor) checkDoctrineEntityPropertyDecl(member *sitter.Node, resolv
 	docblocks := leadingDocblocks(member, v.content)
 	docIgnored := containsIgorIgnore(docblocks)
 	several := declaresSeveralProperties(member)
+	if several {
+		// A line comment above the declaration covers its properties, whatever their line
+		docIgnored = docIgnored || v.isIgnoredLine(member)
+	}
 	var nativeType string
 	if typeNode := member.ChildByFieldName("type"); typeNode != nil {
 		nativeType = v.getContent(typeNode)

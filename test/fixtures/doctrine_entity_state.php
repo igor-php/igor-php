@@ -297,5 +297,10 @@ namespace App\Service {
 
         // @igor-ignore
         private ?Organization $ignoredOrg = null;
+
+        // @igor-ignore
+        private ?Organization $ignoredFirst = null,
+            $ignoredSecond = null,
+            $ignoredThird = null;
     }
 }
