@@ -1043,3 +1043,156 @@ namespace {
 		t.Errorf("unexpected warnings: %v", built.Warnings)
 	}
 }
+
+// igor:dump exports the service behind each facade (its class, its global alias), and the default
+// driver a manager forwards to, without changing what the map says persists.
+func TestServiceMapBuilder_Facades(t *testing.T) {
+	requirePHP(t)
+
+	dir := t.TempDir()
+	facade := `<?php
+namespace App\Facades;
+
+class Billing extends \Illuminate\Support\Facades\Facade
+{
+    protected static function getFacadeAccessor() { return 'billing'; }
+}
+`
+	if err := os.MkdirAll(filepath.Join(dir, "Facades"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "Facades", "Billing.php"), []byte(facade), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	phpScript := `
+namespace Illuminate\Contracts\Foundation {
+    interface Application {}
+}
+namespace Illuminate\Support\Facades {
+    abstract class Facade {
+        protected static function getFacadeAccessor() { throw new \RuntimeException('Facade does not implement getFacadeAccessor method.'); }
+    }
+    class Cache extends Facade { protected static function getFacadeAccessor() { return 'cache'; } }
+}
+namespace Illuminate\Foundation {
+    class AliasLoader {
+        public static function getInstance() { return new self(); }
+        public function getAliases() {
+            return [
+                'Cache' => 'Illuminate\\Support\\Facades\\Cache',
+                'Str' => 'App\\Service\\Billing',
+                'Gone' => 'Missing\\Facade',
+                'Inline' => 'App\\Service\\InlineFacade',
+                'Broken' => 'App\\Service\\BrokenFacade',
+                'Base' => 'App\\Service\\BaseFacade',
+                'Contract' => 'App\\Service\\ContractFacade',
+                'Upper' => 'App\\Service\\UpperFacade',
+            ];
+        }
+    }
+}
+namespace App\Service {
+    use Illuminate\Support\Facades\Facade;
+    class CacheManager {}
+    class CacheStore {}
+    class Billing {}
+    class Inline {}
+    interface Contract {}
+    class Bound implements Contract {}
+    class InlineFacade extends Facade { protected static function getFacadeAccessor() { return new Inline(); } }
+    class BrokenFacade extends Facade { protected static function getFacadeAccessor() { return 'broken'; } }
+    class BaseFacade extends Facade {}
+    class ContractFacade extends Facade { protected static function getFacadeAccessor() { return 'contract.alias'; } }
+    // An id that names a PHP class in another case, as 'redis' does with phpredis
+    class UpperFacade extends Facade { protected static function getFacadeAccessor() { return 'arrayobject'; } }
+}
+namespace {
+    eval('namespace Laravel\Octane; class Octane {}');
+    spl_autoload_register(function (string $class) use ($argv) {
+        $file = $argv[1] . '/' . str_replace('\\', '/', substr($class, strlen('App\\'))) . '.php';
+        if (str_starts_with($class, 'App\\') && is_file($file)) {
+            require $file;
+        }
+    });
+    require 'src/laravel/ServiceMapBuilder.php';
+
+    $app = new class($argv[1]) implements \Illuminate\Contracts\Foundation\Application, \ArrayAccess {
+        protected array $instances = [];
+        protected array $scopedInstances = [];
+        protected array $aliases = ['contract.alias' => 'App\\Service\\Contract'];
+
+        public function __construct(private string $path) { $this->instances['cache'] = new \App\Service\CacheManager(); }
+        public function path() { return $this->path; }
+        public function getBindings(): array {
+            return [
+                'billing' => ['concrete' => fn () => new \App\Service\Billing(), 'shared' => true],
+                'broken' => ['concrete' => fn () => throw new \RuntimeException('no server'), 'shared' => true],
+                'cache.store' => ['concrete' => fn () => new \App\Service\CacheStore(), 'shared' => true],
+                'App\\Service\\Contract' => ['concrete' => 'App\\Service\\Bound', 'shared' => false],
+                'arrayobject' => ['concrete' => fn () => new \App\Service\Bound(), 'shared' => true],
+            ];
+        }
+        public function bound($abstract): bool { return isset($this->instances[$abstract]) || isset($this->getBindings()[$abstract]); }
+        public function getAlias($abstract) { return $this->aliases[$abstract] ?? $abstract; }
+        public function make($abstract) { return $this->instances[$abstract] ?? $this->getBindings()[$abstract]['concrete'](); }
+        public function offsetExists($k): bool { return $k === 'config'; }
+        public function offsetGet($k): mixed {
+            return new class { public function get($key, $default) { return $default; } };
+        }
+        public function offsetSet($k, $v): void {}
+        public function offsetUnset($k): void {}
+    };
+
+    $map = (new \IgorPhp\Laravel\ServiceMapBuilder($app))->build();
+    // Naming the service behind a facade must not add a definition: it would change the findings
+    $definitions = array_keys($map['definitions']);
+    sort($definitions);
+    echo json_encode(['definitions' => $definitions, 'facades' => $map['facades'], 'forwards' => $map['forwards'], 'services' => $map['services'], 'warnings' => $map['warnings']]), "\n";
+}
+`
+
+	cmd := exec.Command("php", "-r", phpScript, "--", dir)
+	cmd.Dir = filepath.Join("..", "..")
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("ServiceMapBuilder facades failed: %v\nOutput: %s", err, string(output))
+	}
+	type facadeMap struct {
+		Definitions []string          `json:"definitions"`
+		Facades     map[string]string `json:"facades"`
+		Forwards    map[string]string `json:"forwards"`
+		Services    map[string]string `json:"services"`
+		Warnings    []string          `json:"warnings"`
+	}
+	var got facadeMap
+	if err := json.Unmarshal(output, &got); err != nil {
+		t.Fatalf("no JSON: %v\nOutput: %s", err, string(output))
+	}
+
+	want := facadeMap{
+		Definitions: []string{`App\Service\Contract`, "cache"},
+		Facades: map[string]string{
+			"Cache":                            "cache",
+			`Illuminate\Support\Facades\Cache`: "cache",
+			`App\Facades\Billing`:              "billing",
+			"Inline":                           `facade.App\Service\InlineFacade`,
+			`App\Service\InlineFacade`:         `facade.App\Service\InlineFacade`,
+			"Contract":                         `App\Service\Contract`,
+			`App\Service\ContractFacade`:       `App\Service\Contract`,
+			"Upper":                            "arrayobject",
+			`App\Service\UpperFacade`:          "arrayobject",
+		},
+		Forwards: map[string]string{"cache": "cache.store"},
+		Services: map[string]string{
+			"cache.store":                     `App\Service\CacheStore`,
+			"billing":                         `App\Service\Billing`,
+			`facade.App\Service\InlineFacade`: `App\Service\Inline`,
+			"arrayobject":                     `App\Service\Bound`,
+		},
+		Warnings: []string{"Could not resolve broken to audit it: no server"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("facades:\n got %+v\nwant %+v", got, want)
+	}
+}

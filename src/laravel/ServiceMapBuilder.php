@@ -31,6 +31,24 @@ final class ServiceMapBuilder
     /** Laravel's queued job interface: such a job runs in a queue worker (queue:work), another long-running process. */
     private const SHOULD_QUEUE = 'Illuminate\\Contracts\\Queue\\ShouldQueue';
 
+    /** Base class of the facades. */
+    private const FACADE = 'Illuminate\\Support\\Facades\\Facade';
+
+    /**
+     * The managers whose __call() forwards to their default driver, with the id of that driver:
+     * Cache::put() is called on cache.store. redis.connection is left out, since building it
+     * connects to the server.
+     */
+    private const FORWARDS = [
+        'auth' => 'auth.driver',
+        'cache' => 'cache.store',
+        'db' => 'db.connection',
+        'filesystem' => 'filesystem.disk',
+        'mail.manager' => 'mailer',
+        'queue' => 'queue.connection',
+        'session' => 'session.store',
+    ];
+
     private const MAX_DEPTH = 10;
 
     /** Framework classes whose dependencies are left to Octane, which resets the framework state itself. */
@@ -54,6 +72,20 @@ final class ServiceMapBuilder
     /** @var array<string, string> Id of the definition of each entry point class */
     private array $entrypointIds = [];
 
+    /** @var array<string, string> Id of the service of each facade class and global alias */
+    private array $facades = [];
+
+    /**
+     * Class of the services the definitions do not hold, because only building them tells it. They
+     * stay apart: a definition says how long a service lives, and would change what igor reports.
+     *
+     * @var array<string, string>
+     */
+    private array $services = [];
+
+    /** @var list<string>|null Classes declared in app/ */
+    private ?array $appClasses = null;
+
     /** @var array<string, string>|null Source code of the Octane listeners, by class */
     private ?array $listenerSources = null;
 
@@ -76,6 +108,9 @@ final class ServiceMapBuilder
         $this->definitions = [];
         $this->entrypointFiles = [];
         $this->entrypointIds = [];
+        $this->facades = [];
+        $this->services = [];
+        $this->appClasses = null;
         $this->warm();
 
         [$instances, $scoped, $aliases] = (function () {
@@ -113,6 +148,11 @@ final class ServiceMapBuilder
             }
         }
 
+        // 5. The services behind the facades, once what persists is known: building one here says
+        // nothing about its lifetime
+        $this->addFacades();
+        $forwards = $this->addForwards();
+
         return [
             // Each request gets its own clone of the container and the config: a persistent
             // service that keeps them keeps a stale copy
@@ -120,6 +160,10 @@ final class ServiceMapBuilder
             'definitions' => $this->definitions,
             'aliases' => $aliases,
             'entrypoint_files' => array_keys($this->entrypointFiles),
+            // How the code reaches a service without injecting it, for the reachability walk
+            'facades' => (object) $this->facades,
+            'forwards' => (object) $forwards,
+            'services' => (object) $this->services,
             'warnings' => $this->warnings,
         ];
     }
@@ -185,7 +229,13 @@ final class ServiceMapBuilder
             return $type->getName();
         }
 
-        return class_exists($abstract) && !(new \ReflectionClass($abstract))->isAbstract() ? $abstract : null;
+        if (!class_exists($abstract)) {
+            return null;
+        }
+        // Class names ignore case: 'redis' is the id of Laravel's manager, not the Redis class of phpredis
+        $class = new \ReflectionClass($abstract);
+
+        return $class->isAbstract() || $class->getName() !== ltrim($abstract, '\\') ? null : $abstract;
     }
 
     /** Builds a binding whose class only its factory knows, like the service that retained it did. */
@@ -371,21 +421,12 @@ final class ServiceMapBuilder
      */
     private function addJobs(): void
     {
-        if (!interface_exists(self::SHOULD_QUEUE) || !method_exists($this->app, 'path')) {
-            return;
-        }
-        $path = $this->app->path();
-        if (!is_string($path) || !is_dir($path)) {
+        if (!interface_exists(self::SHOULD_QUEUE)) {
             return;
         }
 
-        $files = new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($path, \FilesystemIterator::SKIP_DOTS));
-        foreach ($files as $file) {
-            if (!$file->isFile() || $file->getExtension() !== 'php') {
-                continue;
-            }
-            $class = $this->declaredClass($file->getPathname());
-            if ($class === null || isset($this->entrypointIds[$class])) {
+        foreach ($this->appClasses() as $class) {
+            if (isset($this->entrypointIds[$class])) {
                 continue;
             }
             try {
@@ -405,6 +446,144 @@ final class ServiceMapBuilder
                 $this->addEntryPoint('job', $class, ['kind' => 'job', 'method' => $method]);
             }
         }
+    }
+
+    /**
+     * Maps the facades to the service they stand for: those registered as global aliases (Laravel's
+     * and the packages'), the ones of Illuminate\Support\Facades, and those of app/. A service
+     * whose class no binding told yet is added to $services.
+     */
+    private function addFacades(): void
+    {
+        if (!class_exists(self::FACADE)) {
+            return;
+        }
+
+        $names = [];
+        $loader = 'Illuminate\\Foundation\\AliasLoader';
+        if (class_exists($loader)) {
+            $names = $loader::getInstance()->getAliases();
+        }
+        $file = (new \ReflectionClass(self::FACADE))->getFileName();
+        foreach ($file === false ? [] : (glob(dirname($file) . '/*.php') ?: []) as $path) {
+            $names[] = 'Illuminate\\Support\\Facades\\' . basename($path, '.php');
+        }
+
+        foreach (array_merge($names, $this->appClasses()) as $alias => $class) {
+            try {
+                if (!is_string($class) || !class_exists($class) || !is_subclass_of($class, self::FACADE)) {
+                    continue;
+                }
+                $class = (new \ReflectionClass($class))->getName();
+                $id = $this->facades[$class] ?? $this->facadeService($class);
+            } catch (\Throwable) {
+                // An abstract facade, or one whose accessor needs a request
+                continue;
+            }
+            if ($id === null) {
+                continue;
+            }
+            $this->facades[$class] = $id;
+            if (is_string($alias)) {
+                $this->facades[$alias] = $id;
+            }
+        }
+    }
+
+    /** Returns the id of the service behind a facade, or null when nothing tells its class. */
+    private function facadeService(string $facade): ?string
+    {
+        $accessor = (fn () => $facade::getFacadeAccessor())->bindTo(null, $facade)();
+        if (is_object($accessor)) {
+            $id = 'facade.' . $facade;
+            $this->services[$id] = get_class($accessor);
+        } else {
+            $id = $this->app->getAlias($accessor);
+            $this->addService($id, true);
+        }
+
+        return $this->knowsService($id) ? $id : null;
+    }
+
+    private function knowsService(string $id): bool
+    {
+        return isset($this->definitions[$id]) || isset($this->services[$id]);
+    }
+
+    /**
+     * Adds the default driver of the managers.
+     *
+     * @return array<string, string> Id of the driver each manager forwards to
+     */
+    private function addForwards(): array
+    {
+        $forwards = [];
+        foreach (self::FORWARDS as $manager => $driver) {
+            if (!$this->knowsService($manager)) {
+                continue;
+            }
+            // Without a warning: the application may not configure every driver
+            $this->addService($driver, false);
+            if ($this->knowsService($driver)) {
+                $forwards[$manager] = $driver;
+            }
+        }
+
+        return $forwards;
+    }
+
+    /** Finds the class of a service the definitions do not hold. */
+    private function addService(string $id, bool $warn): void
+    {
+        if ($this->knowsService($id)) {
+            return;
+        }
+        if (!$this->app->bound($id)) {
+            if (class_exists($id)) {
+                $this->services[$id] = $id;
+            }
+
+            return;
+        }
+
+        $warnings = $this->warnings;
+        $class = $this->concreteClass($id, $this->app->getBindings()[$id]['concrete'] ?? null) ?? $this->resolvedClass($id);
+        if (!$warn) {
+            $this->warnings = $warnings;
+        }
+        if ($class !== null && !str_contains($class, '@anonymous')) {
+            $this->services[$id] = $class;
+        }
+    }
+
+    /**
+     * Returns the first class of each file of app/, without loading it.
+     *
+     * @return list<string>
+     */
+    private function appClasses(): array
+    {
+        if ($this->appClasses !== null) {
+            return $this->appClasses;
+        }
+
+        $this->appClasses = [];
+        $path = method_exists($this->app, 'path') ? $this->app->path() : null;
+        if (!is_string($path) || !is_dir($path)) {
+            return $this->appClasses;
+        }
+        $files = new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($path, \FilesystemIterator::SKIP_DOTS));
+        foreach ($files as $file) {
+            if (!$file->isFile() || $file->getExtension() !== 'php') {
+                continue;
+            }
+            $class = $this->declaredClass($file->getPathname());
+            if ($class !== null) {
+                $this->appClasses[] = $class;
+            }
+        }
+
+        return $this->appClasses;
     }
 
     /** Returns the first class a PHP file declares, read from its tokens without loading it. */

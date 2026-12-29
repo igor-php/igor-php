@@ -266,13 +266,13 @@ func (a *Auditor) MarkReachability(results []symbol.AuditStatus) {
 	// the entry point it was first reached from.
 	sort.SliceStable(roots, func(i, j int) bool { return contextRank(roots[i].context) < contextRank(roots[j].context) })
 	reached := make(map[string]reach)
-	decorated := a.decoratedClasses()
+	decorated, forwards := a.decoratedClasses(), a.forwardedClasses()
 	for start := 0; start < len(roots); {
 		end := start
 		for end < len(roots) && roots[end].context == roots[start].context {
 			end++
 		}
-		a.walk(graph, roots[start:end], reached, decorated)
+		a.walk(graph, roots[start:end], reached, decorated, forwards)
 		start = end
 	}
 
@@ -280,8 +280,9 @@ func (a *Auditor) MarkReachability(results []symbol.AuditStatus) {
 }
 
 // walk records in reached every node the roots reach that no earlier walk reached.
-// A decorator also reaches the method of the service it decorates, which its $this->inner calls.
-func (a *Auditor) walk(graph map[string]map[string]bool, roots []rootNode, reached map[string]reach, decorated map[string][]string) {
+// A decorator also reaches the method of the service it decorates, which its $this->inner calls, and
+// a Laravel manager the method of its default driver, which its __call() calls.
+func (a *Auditor) walk(graph map[string]map[string]bool, roots []rootNode, reached map[string]reach, decorated map[string][]string, forwards map[string]string) {
 	var queue []string
 	enqueue := func(node string, r reach) {
 		if _, seen := reached[node]; !seen {
@@ -324,8 +325,8 @@ func (a *Auditor) walk(graph map[string]map[string]bool, roots []rootNode, reach
 			}
 			enqueue(concrete+"::"+method, r)
 		}
-		if ancestor := a.resolveDeclaringAncestor(class, method); ancestor != "" && ancestor != class {
-			enqueue(ancestor+"::"+method, r)
+		for _, target := range a.callTargets(class, method, forwards) {
+			enqueue(target, r)
 		}
 		if len(decorated[class]) > 0 && a.forwardsCall(graph, class, method) {
 			for _, inner := range decorated[class] {
@@ -333,6 +334,25 @@ func (a *Auditor) walk(graph map[string]map[string]bool, roots []rootNode, reach
 			}
 		}
 	}
+}
+
+// callTargets returns the other methods a call to class::method runs: the one it inherits and, on
+// Laravel, those the container leads to.
+func (a *Auditor) callTargets(class, method string, forwards map[string]string) []string {
+	ancestor := a.resolveDeclaringAncestor(class, method)
+	var targets []string
+	if ancestor != "" && ancestor != class {
+		targets = append(targets, ancestor+"::"+method)
+	}
+	// bind(Contract::class, Service::class) makes a definition of the map, not an alias
+	if concrete := a.ServiceClass(class); concrete != "" && concrete != class {
+		targets = append(targets, concrete+"::"+method)
+	}
+	// A manager's __call() forwards what it does not declare to its default driver
+	if driver := forwards[class]; driver != "" && ancestor == "" {
+		targets = append(targets, class+"::__call", driver+"::"+method)
+	}
+	return targets
 }
 
 // forwardsCall tells whether a decorator's method calls the same method on another type: its

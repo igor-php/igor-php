@@ -14,6 +14,7 @@ use App\Services\StaleContainerService;
 use App\Services\StaleRequestService;
 use App\Services\StatefulService;
 use App\Services\StaticLeakService;
+use App\Services\ThemeRegistry;
 use Illuminate\Support\ServiceProvider;
 
 class AppServiceProvider extends ServiceProvider
@@ -36,6 +37,7 @@ class AppServiceProvider extends ServiceProvider
         $this->app->singleton(StaleRequestService::class);
         $this->app->singleton(StaleContainerService::class);
         $this->app->singleton(StaleConfigService::class);
+        $this->app->singleton(ThemeRegistry::class);
 
         // Singleton NOT warmed: Octane resolves it in the request sandbox and forgets it afterwards
         $this->app->singleton(LazySingletonService::class);

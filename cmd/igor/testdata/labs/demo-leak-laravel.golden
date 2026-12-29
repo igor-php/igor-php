@@ -27,3 +27,4 @@ app/Services/StaleContainerService.php | App\Services\StaleContainerService::__c
 app/Services/StaleRequestService.php | App\Services\StaleRequestService::__construct | ERROR | Property 'request' of StaleRequestService keeps the HTTP request (Illuminate\Http\Request) across requests.
 app/Services/StatefulService.php | App\Services\StatefulService::addData | ERROR | Mutation of state 'cache' in StatefulService::addData() | cache key: [$k]
 app/Services/StaticLeakService.php | App\Services\StaticLeakService::touch | ERROR | Mutation of state 'static::$hist' in StaticLeakService::touch()
+app/Services/ThemeRegistry.php | App\Services\ThemeRegistry::share | ERROR | Mutation of state 'variables' in ThemeRegistry::share()
