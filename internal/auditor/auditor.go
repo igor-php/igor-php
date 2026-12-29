@@ -2,6 +2,7 @@
 package auditor
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -1144,20 +1145,36 @@ func (a *Auditor) parseClassDecl(className, filePath string) (classDecl, error) 
 }
 
 // readClassMembers reads the methods, properties and used traits of a class-like declaration.
-// ownMember matches $this->name with the character that follows, which is "(" for a method call, and
-// ownAlias a copy of $this, whose writes are not followed.
-var (
-	ownMember = regexp.MustCompile(`\$this\s*\??->\s*(\w*)\s*(.)`)
-	ownAlias  = regexp.MustCompile(`=\s*&?\s*\$this\s*[;,)\]]`)
-)
+// ownMethodCall matches $this->name(, the only use of $this most classes without property have.
+var ownMethodCall = regexp.MustCompile(`\$this\s*\??->\s*\w+\s*\(`)
 
-// usesOwnProperty reports the code of a class that reads or writes a property of $this.
-func usesOwnProperty(code []byte) bool {
-	if ownAlias.Match(code) {
+// usesOwnProperty reports a class body that does more with $this than calling its methods or returning
+// it: it may write a property, directly, through a copy or through the function it is passed to.
+func usesOwnProperty(body *sitter.Node, content []byte) bool {
+	code := content[body.StartByte():body.EndByte()]
+	if bytes.Count(code, []byte("$this")) == len(ownMethodCall.FindAllIndex(code, -1)) {
+		return false
+	}
+	return escapesThis(body, content)
+}
+
+func escapesThis(n *sitter.Node, content []byte) bool {
+	if n.Kind() == "variable_name" {
+		if string(content[n.StartByte():n.EndByte()]) != "$this" {
+			return false
+		}
+		parent := n.Parent()
+		switch parent.Kind() {
+		case "return_statement":
+			return false
+		case "member_call_expression", "nullsafe_member_call_expression":
+			object := parent.ChildByFieldName("object")
+			return object == nil || object.StartByte() != n.StartByte()
+		}
 		return true
 	}
-	for _, member := range ownMember.FindAllSubmatch(code, -1) {
-		if len(member[1]) == 0 || member[2][0] != '(' {
+	for i := uint(0); i < n.NamedChildCount(); i++ {
+		if escapesThis(n.NamedChild(i), content) {
 			return true
 		}
 	}
@@ -1171,7 +1188,7 @@ func readClassMembers(n *sitter.Node, content []byte, lines []string, namespace,
 		return
 	}
 	defer func() {
-		decl.undeclaredProps = len(decl.props) == 0 && usesOwnProperty(content[body.StartByte():body.EndByte()])
+		decl.undeclaredProps = len(decl.props) == 0 && usesOwnProperty(body, content)
 	}()
 	for i := uint(0); i < body.NamedChildCount(); i++ {
 		member := body.NamedChild(i)
