@@ -20,6 +20,9 @@ type Engine interface {
 	IsExplicitlyNonShared(className string) bool
 	IsSafeNamespace(className string) bool
 	IsResettable(className string) bool
+	// ResetMethods returns, for each resettable service of a class, the methods the container calls
+	// to reset it (none when it does not name them).
+	ResetMethods(className string) [][]string
 	HasServiceDefinition(className string) bool
 	MissingResetTag(className string) bool
 	GetMethodReturnType(className, methodName string) string
@@ -51,6 +54,7 @@ type PHPVisitor struct {
 	namespace          string
 	curMethod          string
 	isReset            bool
+	resetMethods       [][]string // the methods that reset each service of the current class (see resetMethodsOf)
 	isReadonlyClass    bool
 	isWorkerSafeClass  bool
 	isWorkerSafeMethod bool
@@ -98,9 +102,11 @@ type PHPVisitor struct {
 	filesystemVars map[string]bool
 	// settledProps are the properties, as Class::prop, whose writes the class answers for in
 	// every method; unsets are the unset() of whole properties, which no rule reports
-	settledProps      map[string]bool
-	unsets            []unsetNote
-	resetted          map[string]bool
+	settledProps map[string]bool
+	unsets       []unsetNote
+	resetted     map[string]bool
+	// resetBy lists the reset methods that write each property
+	resetBy           map[string][]string
 	engine            Engine
 	dependencies      []string
 	nonSharedServices NonSharedServiceMap
@@ -131,6 +137,7 @@ func NewVisitor(content []byte, engine Engine) *PHPVisitor {
 		lines:            strings.Split(string(content), "\n"),
 		mutated:          make(map[string]mutationInfo),
 		resetted:         make(map[string]bool),
+		resetBy:          make(map[string][]string),
 		readonlyProps:    make(map[string]bool),
 		workerSafeProps:  make(map[string]bool),
 		propertyTypes:    make(map[string]string),
@@ -178,6 +185,7 @@ func (v *PHPVisitor) walk(n *sitter.Node) {
 	oldClass, oldMethod, oldIsRes, oldIsReadonly, oldReadonlyProps, oldDeclaredProps, oldIsWorkerSafeClass, oldIsWorkerSafeMethod, oldFinallyCleaned := v.curClass, v.curMethod, v.isReset, v.isReadonlyClass, v.readonlyProps, v.declaredProps, v.isWorkerSafeClass, v.isWorkerSafeMethod, v.finallyCleaned
 	oldSaveRestore, oldEndOfRequest, oldCleared, oldLocalVarTypes := v.saveRestore, v.inEndOfRequestListener, v.endOfRequestCleared, v.localVarTypes
 	oldDoctrineEntityProps, oldDoctrineEntityOrder := v.doctrineEntityProps, v.doctrineEntityOrder
+	oldResetMethods := v.resetMethods
 	v.leaveListenerForCallback(nodeType)
 	leaveGlobalScope := v.enterGlobalScope(n)
 
@@ -228,6 +236,7 @@ func (v *PHPVisitor) walk(n *sitter.Node) {
 			v.performResetCheck()
 		}
 		v.curClass, v.isReset, v.isReadonlyClass, v.readonlyProps, v.declaredProps, v.isWorkerSafeClass = oldClass, oldIsRes, oldIsReadonly, oldReadonlyProps, oldDeclaredProps, oldIsWorkerSafeClass
+		v.resetMethods = oldResetMethods
 		v.endOfRequestCleared, v.doctrineEntityProps, v.doctrineEntityOrder = oldCleared, oldDoctrineEntityProps, oldDoctrineEntityOrder
 	case "method_declaration", "function_definition":
 		v.curMethod, v.isWorkerSafeMethod, v.finallyCleaned = oldMethod, oldIsWorkerSafeMethod, oldFinallyCleaned
@@ -475,10 +484,11 @@ func (v *PHPVisitor) handleClass(n *sitter.Node) {
 			v.isReset = v.engine.IsResettable(fullName)
 		}
 	}
+	v.resetMethods = v.resetMethodsOf(n, fullName)
 	v.isReadonlyClass = strings.Contains(classHeader, "readonly")
 
 	v.mutated = make(map[string]mutationInfo)
-	v.resetted = make(map[string]bool)
+	v.resetted, v.resetBy = make(map[string]bool), make(map[string][]string)
 	v.readonlyProps = make(map[string]bool)
 	v.workerSafeProps = make(map[string]bool)
 	v.propertyTypes = make(map[string]string)
@@ -645,7 +655,7 @@ func (v *PHPVisitor) handleUnset(n *sitter.Node) {
 			v.handlePropertyWrite(target, n)
 		}
 	}
-	if v.curMethod != "reset" {
+	if !v.inResetMethod() {
 		v.noteUnset(n)
 		return
 	}
@@ -658,7 +668,7 @@ func (v *PHPVisitor) handleUnset(n *sitter.Node) {
 				nameNode := child.ChildByFieldName("name")
 				if nameNode != nil {
 					prop := v.getContent(nameNode)
-					v.resetted[prop] = true
+					v.noteReset(prop)
 				}
 			}
 		}
@@ -1217,7 +1227,7 @@ func (v *PHPVisitor) handlePropertyWrite(target, statement *sitter.Node) {
 		return
 	}
 	switch {
-	case v.curMethod == "reset":
+	case v.inResetMethod():
 		// Sorting a property or dropping one entry empties nothing: reset() still owes it a reset
 		v.markSource(target, SourceExempt)
 	case v.isIgnoredLine(statement):
@@ -1290,7 +1300,7 @@ func (v *PHPVisitor) recordGlobalDeclaration(n *sitter.Node) {
 func (v *PHPVisitor) handleGlobalVariableWrite(n *sitter.Node) {
 	name := v.getContent(n)
 	// reset() is the cleanup
-	if v.curMethod == "reset" || v.runsAtBoot(n) {
+	if v.inResetMethod() || v.runsAtBoot(n) {
 		return
 	}
 	target := name
@@ -1642,10 +1652,10 @@ func (v *PHPVisitor) handleScopedAccess(n *sitter.Node) {
 // the class's own statics, it counts as a reset inside reset() and must be reset in resettable classes.
 func (v *PHPVisitor) logForeignStaticMutation(n *sitter.Node, target, prop string, dynamic bool) {
 	key := "static::" + target + "::" + prop
-	if v.curMethod == "reset" {
+	if v.inResetMethod() {
 		// A cleanup counts even on an excluded line; $class::$x may target another class
 		if !dynamic {
-			v.resetted[key] = true
+			v.noteReset(key)
 		}
 		v.markSource(n, SourceExempt)
 		return
@@ -1688,8 +1698,8 @@ func (v *PHPVisitor) logMutation(n *sitter.Node, prop string, static bool) {
 	}
 
 	switch {
-	case v.curMethod == "reset":
-		v.resetted[key] = true
+	case v.inResetMethod():
+		v.noteReset(key)
 		v.markSource(n, SourceExempt)
 		if v.isReset {
 			v.settleProperty(n, prop, static)
@@ -1783,19 +1793,20 @@ func (v *PHPVisitor) performResetCheck() {
 		if !v.resetted[prop] {
 			v.findings = append(v.findings, symbol.Finding{
 				Rule:          symbol.RuleIncompleteReset,
-				Message:       fmt.Sprintf("Property '%s' of %s is mutated but not reset in reset().", prop, v.curClass),
+				Message:       fmt.Sprintf("Property '%s' of %s is mutated but not reset in %s().", prop, v.curClass, v.resetMethodFor(prop)),
 				Severity:      "WARNING",
 				Line:          info.line,
 				Code:          info.code,
 				Snippet:       info.snippet,
 				ASTDetails:    info.astDetails,
 				Dependencies:  v.dependencies,
-				Remediation:   fmt.Sprintf("Add '$this->%s = ...' in the reset() method.", prop),
+				Remediation:   fmt.Sprintf("Add '$this->%s = ...' in the %s() method.", prop, v.resetMethodFor(prop)),
 				ContextClass:  fullName,
 				ContextMethod: info.method,
 				AlsoMethods:   otherMethods(info.methods, info.method),
 				Category:      symbol.CategoryNotReset,
 				Property:      prop,
+				ResetMethod:   v.resetMethodFor(prop),
 			})
 		}
 	}

@@ -42,6 +42,8 @@ type Finding struct {
 	Category string `json:"category,omitempty"`
 	// Property is the property a cache or not-reset finding is about.
 	Property string `json:"property,omitempty"`
+	// ResetMethod is the method that should reset the property of a not-reset finding.
+	ResetMethod string `json:"-"`
 	// CacheKey is the key expression of a keyed cache write, e.g. [$format][$type].
 	CacheKey string `json:"cache_key,omitempty"`
 	// Callee is the method called on an injected dependency for a dependency mutation finding.
@@ -228,6 +230,18 @@ func (s *SymfonyService) IsResettable() bool {
 		return true
 	}
 	return s.HasTag("kernel.reset")
+}
+
+// ResetMethods returns the methods its kernel.reset tags name, or nil for a service without the tag
+// or a map that predates their export.
+func (s *SymfonyService) ResetMethods() []string {
+	var methods []string
+	for _, params := range s.TagParameters("kernel.reset") {
+		if method, ok := params["method"].(string); ok && method != "" {
+			methods = append(methods, method)
+		}
+	}
+	return methods
 }
 
 // IsExcluded checks if this service has been explicitly excluded by Symfony (container.excluded tag).

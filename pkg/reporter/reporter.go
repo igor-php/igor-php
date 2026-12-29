@@ -130,8 +130,9 @@ func (r *CLIReporter) PrintFindings(res symbol.AuditStatus, projectRoot string, 
 
 	// Keyed caches and the properties reset() forgets are listed together after the other findings
 	var caches []symbol.Finding
-	notReset := make(map[string][]symbol.Finding)
-	var notResetClasses []string
+	type resetGroup struct{ class, method string }
+	notReset := make(map[resetGroup][]symbol.Finding)
+	var notResetGroups []resetGroup
 	for _, f := range findings {
 		switch {
 		case f.Ignored:
@@ -140,17 +141,19 @@ func (r *CLIReporter) PrintFindings(res symbol.AuditStatus, projectRoot string, 
 		case f.Category == symbol.CategoryCache:
 			caches = append(caches, f)
 		case f.Category == symbol.CategoryNotReset:
-			if _, seen := notReset[f.ContextClass]; !seen {
-				notResetClasses = append(notResetClasses, f.ContextClass)
+			// Two services of a class may not be reset by the same method
+			group := resetGroup{f.ContextClass, f.ResetMethod}
+			if _, seen := notReset[group]; !seen {
+				notResetGroups = append(notResetGroups, group)
 			}
-			notReset[f.ContextClass] = append(notReset[f.ContextClass], f)
+			notReset[group] = append(notReset[group], f)
 		default:
 			r.printFinding(f, sourceIndicator)
 		}
 		r.annotate(f, relPath, isVendor)
 	}
-	for _, class := range notResetClasses {
-		printNotResetGroup(class, notReset[class], sourceIndicator)
+	for _, group := range notResetGroups {
+		printNotResetGroup(group.class, group.method, notReset[group], sourceIndicator)
 	}
 	if len(caches) > 0 {
 		printCaches(caches, sourceIndicator)
@@ -177,11 +180,15 @@ func (r *CLIReporter) printFinding(f symbol.Finding, sourceIndicator string) {
 	}
 }
 
-// printNotResetGroup prints in one block the properties of a resettable class that reset() forgets.
-func printNotResetGroup(class string, findings []symbol.Finding, sourceIndicator string) {
+// printNotResetGroup prints in one block the properties of a resettable class that its reset method
+// forgets.
+func printNotResetGroup(class, resetMethod string, findings []symbol.Finding, sourceIndicator string) {
 	noun := "properties"
 	if len(findings) == 1 {
 		noun = "property"
+	}
+	if resetMethod == "" {
+		resetMethod = "reset"
 	}
 	// The class carries the tags its properties share; when they differ, each property shows its own
 	shared := findingTags(findings[0])
@@ -191,8 +198,8 @@ func printNotResetGroup(class string, findings []symbol.Finding, sourceIndicator
 			break
 		}
 	}
-	fmt.Printf("  %s%s \033[33m⚠️  %s (resettable) — %d %s mutated but not reset in reset():\033[0m\n",
-		sourceIndicator, shared, class, len(findings), noun)
+	fmt.Printf("  %s%s \033[33m⚠️  %s (resettable) — %d %s mutated but not reset in %s():\033[0m\n",
+		sourceIndicator, shared, class, len(findings), noun, resetMethod)
 	items := make([]string, 0, len(findings))
 	for _, f := range findings {
 		item := fmt.Sprintf("%s (line %d)", f.Property, f.Line)
@@ -215,7 +222,7 @@ func printNotResetGroup(class string, findings []symbol.Finding, sourceIndicator
 			printReachedFrom(f.ReachedFrom, f.Property+" ")
 		}
 	}
-	fmt.Printf("  \033[36m💡 Hint: Clear these properties in the reset() method.\033[0m\n")
+	fmt.Printf("  \033[36m💡 Hint: Clear these properties in the %s() method.\033[0m\n", resetMethod)
 }
 
 // printCaches prints the keyed cache writes with their key, so the reviewer can tell whether one derives from the request.

@@ -24,6 +24,7 @@ type mockEngine struct {
 	definedServices   map[string]bool
 	unresetServices   map[string]bool
 	doctrineEntities  map[string]bool
+	resetMethods      map[string][][]string
 }
 
 func (m *mockEngine) RecordMethodCall(callerClass, callerMethod, calleeClass, calleeMethod string) {
@@ -103,7 +104,11 @@ func (m *mockEngine) IsResettable(className string) bool {
 		strings.Contains(lower, "doctrine\\odm\\mongodb\\documentmanager") {
 		return true
 	}
-	return className == "Xynnn\\GoogleTagManagerBundle\\Service\\GoogleTagManagerInterface" || className == "App\\Service\\ResettableService"
+	return className == "Xynnn\\GoogleTagManagerBundle\\Service\\GoogleTagManagerInterface" || className == "App\\Service\\ResettableService" || m.resetMethods[className] != nil
+}
+
+func (m *mockEngine) ResetMethods(className string) [][]string {
+	return m.resetMethods[className]
 }
 
 func TestPHPVisitor_Mutation(t *testing.T) {

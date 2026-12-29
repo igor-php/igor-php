@@ -136,7 +136,7 @@ class IgorDiscoveryPass implements CompilerPassInterface
      * run during a request (console.command, data_collector...) by tag. The tags of the request
      * entry points also carry the parameters igor needs to start the reachability walk from them:
      * the event and method of an event listener, the events of a subscriber, the method of a
-     * Messenger handler.
+     * Messenger handler. Those of kernel.reset carry the method services_resetter calls.
      */
     private function exportTags(Definition $definition, string $class): array
     {
@@ -144,7 +144,7 @@ class IgorDiscoveryPass implements CompilerPassInterface
         foreach ($definition->getTags() as $name => $instances) {
             $parameters = match ($name) {
                 'kernel.event_listener' => array_map(static fn (array $attributes): array => self::scalars($attributes, ['event', 'method']), $instances),
-                'messenger.message_handler' => array_map(static fn (array $attributes): array => self::scalars($attributes, ['method']), $instances),
+                'messenger.message_handler', 'kernel.reset' => array_map(static fn (array $attributes): array => self::scalars($attributes, ['method']), $instances),
                 'kernel.event_subscriber' => [['events' => $this->subscribedEvents($class)]],
                 default => [],
             };
