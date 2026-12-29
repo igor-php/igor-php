@@ -61,6 +61,8 @@ type PHPVisitor struct {
 	finallyCleaned     map[string]bool
 	// saveRestore is what the current method saves and puts back in a finally block
 	saveRestore saveRestore
+	// methodGuards indexes the cache guards of the method last looked at
+	methodGuards *methodGuards
 	// inEndOfRequestListener is set in a kernel.response, kernel.finish_request or kernel.terminate listener
 	inEndOfRequestListener bool
 	// endOfRequestCleared maps the properties an end-of-request listener of the class empties to that listener

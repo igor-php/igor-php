@@ -108,7 +108,7 @@ The CLI output lists two kinds of findings apart from the others. Nothing is rem
 ```
 
 - **Incomplete reset**: the "mutated but not reset in reset()" findings of a resettable class are grouped in one block per class, with the method that mutates each property.
-- **Keyed cache**: a write to `$this->prop[$key]` or `self::$prop[$key]` whose property is named after a cache (`cache`, `memo`), or that memoizes a computed value with `??=`, is shown with its key. Such caches are usually bounded (keyed by class, format or route), but a key derived from the request (URI, user, query) makes them grow with every request: the key is there to tell them apart.
+- **Keyed cache**: a write to `$this->prop[$key]` or `self::$prop[$key]` (including nested array population `$this->prop[$key][] = ...`) whose property is named after a cache (`cache`, `memo`), that memoizes a computed value with `??=`, or that the method only does when the entry is missing (an `isset()`, `array_key_exists()` or `($this->prop[$key] ?? null) !== null` check that returns the entry), is shown with its key. Such caches are usually bounded (keyed by class, format or route), but a key derived from the request (URI, user, query) makes them grow with every request: the key is there to tell them apart.
 - The JSON and LLM exports carry the same information in `category` (`cache`, `not-reset`), `property` and `cache_key`.
 
 ### 📥 Folded findings: code that never runs during a request

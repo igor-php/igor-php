@@ -8,7 +8,7 @@ the finding is a false positive. Framework details: `symfony.md`, `laravel-octan
 
 **Messages**: `Mutation of state '<prop>' in <Class>::<method>()`,
 `Mutation of static state '<Class>::$<prop>' in ...`, `Mutation of global variable '<var>' in ...`,
-with `category: cache` when the write is keyed (`$this->cache[$key] = ...`, see `cache_key`).
+with `category: cache` when the write is a keyed memoization (`$this->cache[$key] = ...`, `??=`, or guarded by `isset()`, `array_key_exists()` or `?? null` compared with `null`, including nested `$this->prop[$key][] = ...`; see `cache_key`).
 
 **Why**: a shared service writes one of its properties (or a static) while serving a request. The
 value stays for the next requests. A write through a destructuring (`[$this->a, $this->b] = $row`,
