@@ -2,9 +2,11 @@
 package auditor
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -978,6 +980,35 @@ func (a *Auditor) classDeclaration(class string) (classDecl, bool) {
 	return decl, decl.methods != nil
 }
 
+// IsStatelessClass reports whether an object of className has nowhere to keep state: the class, its
+// traits and its parents are readable and declare no property. An abstract class or an interface
+// says nothing of the object.
+func (a *Auditor) IsStatelessClass(className string) bool {
+	class := normalizeClassName(className)
+	if decl, ok := a.classDeclaration(class); !ok || decl.abstract {
+		return false
+	}
+	visited := map[string]bool{}
+	pending := []string{class}
+	for len(pending) > 0 {
+		c := normalizeClassName(pending[len(pending)-1])
+		pending = pending[:len(pending)-1]
+		if visited[c] {
+			continue
+		}
+		visited[c] = true
+		decl, ok := a.classDeclaration(c)
+		if !ok || len(decl.props) > 0 || decl.undeclaredProps {
+			return false
+		}
+		pending = append(pending, decl.traits...)
+		if decl.parent != "" {
+			pending = append(pending, decl.parent)
+		}
+	}
+	return true
+}
+
 func isBuiltinType(t string) bool {
 	switch strings.ToLower(t) {
 	case "void", "int", "string", "bool", "float", "array", "callable", "object", "mixed", "never", "false", "null", "true", "iterable":
@@ -1035,8 +1066,13 @@ type classDecl struct {
 	props map[string]string
 	// privateProps are its private properties, which its subclasses do not inherit.
 	privateProps map[string]bool
+	// undeclaredProps is set when the code of a class that declares no property still uses one: PHP
+	// creates it on the first write.
+	undeclaredProps bool
 	// abstract is true for an interface or an abstract class: no object has exactly this type.
 	abstract bool
+	// doctrineEntity is true when the class carries a Doctrine ORM #[ORM\Entity] or @ORM\Entity marker.
+	doctrineEntity bool
 	// supertypes are the interfaces it implements, and the interfaces an interface extends.
 	supertypes []string
 	// nonPublic are its private and protected methods, which a template cannot call.
@@ -1050,6 +1086,12 @@ type classDecl struct {
 // traitMethod is a method of a trait, or of any trait the class uses when trait is "".
 type traitMethod struct {
 	trait, method string
+}
+
+// IsDoctrineEntity reports whether className is declared as a Doctrine ORM entity.
+func (a *Auditor) IsDoctrineEntity(className string) bool {
+	decl, ok := a.classDeclaration(normalizeClassName(className))
+	return ok && decl.doctrineEntity
 }
 
 func (a *Auditor) parseClassDecl(className, filePath string) (classDecl, error) {
@@ -1094,12 +1136,13 @@ func (a *Auditor) parseClassDecl(className, filePath string) (classDecl, error) 
 				fqcn = namespace + "\\" + declName
 			}
 
-			if normalizeClassName(fqcn) == normalizeClassName(className) {
+			if strings.EqualFold(normalizeClassName(fqcn), normalizeClassName(className)) {
 				matched = true
 				// Only the imports of the namespace declaring the class apply to it, and they come
 				// before it: "use SomeTrait;" in its body is not an import
 				lines := importLines(n, content)
 				decl.parent = resolveParentClassFromNode(n, content, lines, namespace)
+				decl.doctrineEntity = analyzer.IsDoctrineEntityClass(n, content, namespace)
 				readSupertypes(n, content, lines, namespace, &decl)
 				readClassMembers(n, content, lines, namespace, className, &decl)
 				return
@@ -1116,12 +1159,51 @@ func (a *Auditor) parseClassDecl(className, filePath string) (classDecl, error) 
 }
 
 // readClassMembers reads the methods, properties and used traits of a class-like declaration.
+// ownMethodCall matches $this->name(, the only use of $this most classes without property have.
+var ownMethodCall = regexp.MustCompile(`\$this\s*\??->\s*\w+\s*\(`)
+
+// usesOwnProperty reports a class body that does more with $this than calling its methods or returning
+// it: it may write a property, directly, through a copy or through the function it is passed to.
+func usesOwnProperty(body *sitter.Node, content []byte) bool {
+	code := content[body.StartByte():body.EndByte()]
+	if bytes.Count(code, []byte("$this")) == len(ownMethodCall.FindAllIndex(code, -1)) {
+		return false
+	}
+	return escapesThis(body, content)
+}
+
+func escapesThis(n *sitter.Node, content []byte) bool {
+	if n.Kind() == "variable_name" {
+		if string(content[n.StartByte():n.EndByte()]) != "$this" {
+			return false
+		}
+		parent := n.Parent()
+		switch parent.Kind() {
+		case "return_statement":
+			return false
+		case "member_call_expression", "nullsafe_member_call_expression":
+			object := parent.ChildByFieldName("object")
+			return object == nil || object.StartByte() != n.StartByte()
+		}
+		return true
+	}
+	for i := uint(0); i < n.NamedChildCount(); i++ {
+		if escapesThis(n.NamedChild(i), content) {
+			return true
+		}
+	}
+	return false
+}
+
 func readClassMembers(n *sitter.Node, content []byte, lines []string, namespace, className string, decl *classDecl) {
 	text := func(x *sitter.Node) string { return string(content[x.StartByte():x.EndByte()]) }
 	body := n.ChildByFieldName("body")
 	if body == nil {
 		return
 	}
+	defer func() {
+		decl.undeclaredProps = len(decl.props) == 0 && usesOwnProperty(body, content)
+	}()
 	for i := uint(0); i < body.NamedChildCount(); i++ {
 		member := body.NamedChild(i)
 		switch member.Kind() {

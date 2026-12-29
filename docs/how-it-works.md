@@ -108,7 +108,7 @@ The CLI output lists two kinds of findings apart from the others. Nothing is rem
 ```
 
 - **Incomplete reset**: the "mutated but not reset in reset()" findings of a resettable class are grouped in one block per class, with the method that mutates each property.
-- **Keyed cache**: a write to `$this->prop[$key]` or `self::$prop[$key]` whose property is named after a cache (`cache`, `memo`), or that memoizes a computed value with `??=`, is shown with its key. Such caches are usually bounded (keyed by class, format or route), but a key derived from the request (URI, user, query) makes them grow with every request: the key is there to tell them apart.
+- **Keyed cache**: a write to `$this->prop[$key]` or `self::$prop[$key]` (including nested array population `$this->prop[$key][] = ...`) whose property is named after a cache (`cache`, `memo`), that memoizes a computed value with `??=`, or that the method only does when the entry is missing (an `isset()`, `array_key_exists()` or `($this->prop[$key] ?? null) !== null` check that returns the entry), is shown with its key. Such caches are usually bounded (keyed by class, format or route), but a key derived from the request (URI, user, query) makes them grow with every request: the key is there to tell them apart.
 - The JSON and LLM exports carry the same information in `category` (`cache`, `not-reset`), `property` and `cache_key`.
 
 ### 📥 Folded findings: code that never runs during a request
@@ -130,5 +130,5 @@ Some services are audited but never run while the worker serves a request. In th
 
 - Services are classified by their container tags (exported by `IgorPhpBundle`), not by path. A class that also backs a service running during a request is never folded.
 - Folded findings do not count in the summary or the exit code. **`--show-all`** lists them, marked `[OUT OF REQUEST: <reason>]`, and counts them again.
-- The JSON and LLM exports always contain every finding, with an `out_of_request` field naming the reason. Baselines are generated from every finding too.
+- The JSON and LLM exports always contain every finding, with an `out_of_request` field naming the reason. `--generate-baseline` omits folded out-of-request findings by default unless `--show-all` is passed.
 - Dev-mode workers still run the profiler and the debug decorators: use `--show-all` when you audit a worker that serves the dev environment.

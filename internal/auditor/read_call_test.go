@@ -305,8 +305,8 @@ func TestReadCall(t *testing.T) {
 			symbol.CallRef{Class: `App\Dep`, Method: "setX"}, callUnread,
 		},
 		{
-			"a method that may come from a trait",
-			map[string]auditedClass{`App\Dep`: {shape: analyzer.ClassShape{UsesTraits: true}}},
+			"a method that may come from a trait igor does not audit",
+			map[string]auditedClass{`App\Dep`: {shape: analyzer.ClassShape{Traits: []string{`Vendor\Trait`}}}},
 			symbol.CallRef{Class: `App\Dep`, Method: "setX"}, callUnread,
 		},
 		{
@@ -323,7 +323,7 @@ func TestReadCall(t *testing.T) {
 			"an interface one of its implementations cannot be read for",
 			map[string]auditedClass{
 				`App\Dep`:   {shape: implementing(`App\Contract`), methods: map[string]analyzer.MethodState{"setx": quiet()}},
-				`App\Other`: {shape: analyzer.ClassShape{UsesTraits: true, Interfaces: []string{`App\Contract`}}},
+				`App\Other`: {shape: analyzer.ClassShape{Traits: []string{`Vendor\Trait`}, Interfaces: []string{`App\Contract`}}},
 			},
 			symbol.CallRef{Class: `App\Contract`, Method: "setX"}, callUnread,
 		},
@@ -331,9 +331,113 @@ func TestReadCall(t *testing.T) {
 			"a method a subclass igor cannot read may override",
 			map[string]auditedClass{
 				`App\Dep`:   {methods: map[string]analyzer.MethodState{"setx": quiet()}},
-				`App\Child`: {parent: `App\Dep`, shape: analyzer.ClassShape{UsesTraits: true}},
+				`App\Child`: {parent: `App\Dep`, shape: analyzer.ClassShape{Traits: []string{`Vendor\Trait`}}},
 			},
 			symbol.CallRef{Class: `App\Dep`, Method: "setX"}, callOverridden,
+		},
+
+		// Audited traits: class own method > trait method > parent method
+		{
+			"a stateless method declared in an audited trait",
+			map[string]auditedClass{
+				`App\QuietTrait`: {shape: analyzer.ClassShape{Trait: true}, methods: map[string]analyzer.MethodState{"setx": quiet()}},
+				`App\Dep`:        {shape: analyzer.ClassShape{Traits: []string{`App\QuietTrait`}}},
+			},
+			symbol.CallRef{Class: `App\Dep`, Method: "setX"}, callSettled,
+		},
+		{
+			"a write in an audited trait, reported there",
+			map[string]auditedClass{
+				`App\StatefulTrait`: {
+					shape:   analyzer.ClassShape{Trait: true},
+					methods: map[string]analyzer.MethodState{"setx": writing(10)},
+					writes:  map[int]analyzer.SourceMark{10: analyzer.SourceReported},
+				},
+				`App\Dep`: {shape: analyzer.ClassShape{Traits: []string{`App\StatefulTrait`}}},
+			},
+			symbol.CallRef{Class: `App\Dep`, Method: "setX"}, callSettled,
+		},
+		{
+			"a write in an audited trait that nothing reports",
+			map[string]auditedClass{
+				`App\StatefulTrait`: {
+					shape:   analyzer.ClassShape{Trait: true},
+					methods: map[string]analyzer.MethodState{"setx": writing(10)},
+				},
+				`App\Dep`: {shape: analyzer.ClassShape{Traits: []string{`App\StatefulTrait`}}},
+			},
+			symbol.CallRef{Class: `App\Dep`, Method: "setX"}, callChanges,
+		},
+		{
+			"a stateless parent method on a class using a harmless audited trait",
+			map[string]auditedClass{
+				`App\Base`:        {methods: map[string]analyzer.MethodState{"setx": quiet()}},
+				`App\HelperTrait`: {shape: analyzer.ClassShape{Trait: true}, methods: map[string]analyzer.MethodState{"format": quiet()}},
+				`App\Dep`:         {parent: `App\Base`, shape: analyzer.ClassShape{Traits: []string{`App\HelperTrait`}}},
+			},
+			symbol.CallRef{Class: `App\Dep`, Method: "setX"}, callSettled,
+		},
+		{
+			"a class method overrides a stateful trait method",
+			map[string]auditedClass{
+				`App\StatefulTrait`: {shape: analyzer.ClassShape{Trait: true}, methods: map[string]analyzer.MethodState{"setx": writing(10)}},
+				`App\Dep`:           {shape: analyzer.ClassShape{Traits: []string{`App\StatefulTrait`}}, methods: map[string]analyzer.MethodState{"setx": quiet()}},
+			},
+			symbol.CallRef{Class: `App\Dep`, Method: "setX"}, callSettled,
+		},
+		{
+			"a trait method overrides a stateless parent method",
+			map[string]auditedClass{
+				`App\Base`:          {methods: map[string]analyzer.MethodState{"setx": quiet()}},
+				`App\StatefulTrait`: {shape: analyzer.ClassShape{Trait: true}, methods: map[string]analyzer.MethodState{"setx": writing(10)}},
+				`App\Dep`:           {parent: `App\Base`, shape: analyzer.ClassShape{Traits: []string{`App\StatefulTrait`}}},
+			},
+			symbol.CallRef{Class: `App\Dep`, Method: "setX"}, callChanges,
+		},
+		{
+			"insteadof picks the stateless trait over the stateful one",
+			map[string]auditedClass{
+				`App\QuietTrait`:    {shape: analyzer.ClassShape{Trait: true}, methods: map[string]analyzer.MethodState{"setx": quiet()}},
+				`App\StatefulTrait`: {shape: analyzer.ClassShape{Trait: true}, methods: map[string]analyzer.MethodState{"setx": writing(10)}},
+				`App\Dep`: {shape: analyzer.ClassShape{
+					Traits:    []string{`App\QuietTrait`, `App\StatefulTrait`},
+					Insteadof: map[string]string{"setx": `App\QuietTrait`},
+				}},
+			},
+			symbol.CallRef{Class: `App\Dep`, Method: "setX"}, callSettled,
+		},
+		{
+			"as alias exposes the stateful trait method under a new name",
+			map[string]auditedClass{
+				`App\QuietTrait`:    {shape: analyzer.ClassShape{Trait: true}, methods: map[string]analyzer.MethodState{"setx": quiet()}},
+				`App\StatefulTrait`: {shape: analyzer.ClassShape{Trait: true}, methods: map[string]analyzer.MethodState{"setx": writing(10)}},
+				`App\Dep`: {shape: analyzer.ClassShape{
+					Traits:    []string{`App\QuietTrait`, `App\StatefulTrait`},
+					Insteadof: map[string]string{"setx": `App\QuietTrait`},
+					Aliases:   map[string]analyzer.TraitMethod{"setbuffered": {Trait: `App\StatefulTrait`, Method: "setx"}},
+				}},
+			},
+			symbol.CallRef{Class: `App\Dep`, Method: "setBuffered"}, callChanges,
+		},
+		{
+			"a subclass using a harmless audited trait does not hide the parent method",
+			map[string]auditedClass{
+				`App\HelperTrait`: {shape: analyzer.ClassShape{Trait: true}, methods: map[string]analyzer.MethodState{"format": quiet()}},
+				`App\Dep`:         {methods: map[string]analyzer.MethodState{"setx": quiet()}},
+				`App\Child`:       {parent: `App\Dep`, shape: analyzer.ClassShape{Traits: []string{`App\HelperTrait`}}},
+			},
+			symbol.CallRef{Class: `App\Dep`, Method: "setX"}, callSettled,
+		},
+		{
+			"a subclass trait overriding a helper called by the parent method",
+			map[string]auditedClass{
+				`App\NoisyTrait`: {shape: analyzer.ClassShape{Trait: true}, methods: map[string]analyzer.MethodState{"touch": writing(10)}},
+				`App\Dep`: {methods: map[string]analyzer.MethodState{
+					"setx": {VariadicFrom: -1, SelfCalls: []analyzer.MethodCallRef{{Method: "touch"}}}, "touch": quiet(),
+				}},
+				`App\Child`: {parent: `App\Dep`, shape: analyzer.ClassShape{Traits: []string{`App\NoisyTrait`}}},
+			},
+			symbol.CallRef{Class: `App\Dep`, Method: "setX"}, callChanges,
 		},
 
 		// The object may be any audited class of the declared type: each one is read
@@ -446,9 +550,9 @@ func TestReadCall(t *testing.T) {
 
 		// Further down, a method igor cannot read is a finding of its own, not a name it goes by
 		{
-			"a helper that may come from a trait, called by the method",
+			"a helper that may come from a trait igor does not audit, called by the method",
 			map[string]auditedClass{`App\Dep`: {
-				shape: analyzer.ClassShape{UsesTraits: true},
+				shape: analyzer.ClassShape{Traits: []string{`Vendor\Trait`}},
 				methods: map[string]analyzer.MethodState{"setx": {
 					VariadicFrom: -1, SelfCalls: []analyzer.MethodCallRef{{Method: "touch"}},
 				}},
@@ -548,7 +652,7 @@ func TestResolveDependencyMutations_UnreadChainIsAWarning(t *testing.T) {
 func TestResolveDependencyMutations_OverriddenCallExplainsItself(t *testing.T) {
 	aud := auditorOf(map[string]auditedClass{
 		`App\Dep`:   {methods: map[string]analyzer.MethodState{"setx": quiet()}},
-		`App\Child`: {parent: `App\Dep`, shape: analyzer.ClassShape{UsesTraits: true}},
+		`App\Child`: {parent: `App\Dep`, shape: analyzer.ClassShape{Traits: []string{`Vendor\Trait`}}},
 	})
 	results := []symbol.AuditStatus{{Findings: []symbol.Finding{{
 		Rule: symbol.RuleSingletonMutation, Severity: "ERROR", Remediation: "Avoid modifying injected dependencies at runtime.",
