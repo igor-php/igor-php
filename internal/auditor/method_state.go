@@ -501,7 +501,7 @@ func (a *Auditor) pushCalls(node stateNode, declaring string, state analyzer.Met
 	}
 	for _, dep := range state.DepCalls {
 		c := normalizeClassName(dep.Class)
-		if c != "" && a.IsSafeNamespace(c) {
+		if c != "" && a.IsSafeNamespace(c) && !analyzer.IsPersistentFrameworkDepCall(c, dep.Method) {
 			// $this->connection->insert(): the injected dependency rule does not report a call on
 			// a class of a safe namespace, so it does not count one level down either
 			continue

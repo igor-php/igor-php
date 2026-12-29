@@ -55,7 +55,7 @@ The advice of the warning names the method to check. If it keeps nothing in the 
 
 Calls with no method to name stay errors: an untyped property, a receiver returned by a getter (`$this->registry->current()->setName()`), a local reference.
 
-Calls on objects of a safe namespace never count, in the called method as at the first level. That covers a property (`$this->connection->insert()`), a getter (`$this->getEntityManager()->persist()`), a property of such an object whose declared type is in a safe namespace too (`$this->requestStack->getCurrentRequest()->attributes->set()`) and a local variable that only ever holds one (`$session = $this->requestStack->getSession(); $session->set()`).
+Calls on objects of a safe namespace never count when they only touch per-request, query or UnitOfWork state, in the called method as at the first level. That covers a property (`$this->connection->insert()`), a getter (`$this->getEntityManager()->persist()`), a property of such an object whose declared type is in a safe namespace too (`$this->requestStack->getCurrentRequest()->attributes->set()`) and a local variable that only ever holds one (`$session = $this->requestStack->getSession(); $session->set()`). Persistent runtime mutations on shared framework singletons — Doctrine's `FilterCollection`, `EventManager` and `Configuration`, `Twig\Environment`, Symfony's `EventDispatcher` (`addListener`, `addSubscriber`, `removeListener`, `removeSubscriber`) and `RequestContext` — are still reported as errors unless undone in `finally` (`try { $filters->disable('x'); ... } finally { $filters->enable('x'); }`).
 
 In the called method, calls on a `DateTimeImmutable` never count either: `add()` or `setTime()` return another object.
 
