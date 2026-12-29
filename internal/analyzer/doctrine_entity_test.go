@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"sort"
+	"strings"
 	"testing"
 
 	"github.com/igor-php/igor-php/pkg/symbol"
@@ -95,6 +96,19 @@ final readonly class TenantResolver
 			if f.Rule != symbol.RuleDoctrineEntityState || f.Severity != "ERROR" {
 				t.Errorf("unexpected finding: %+v", f)
 			}
+		}
+	})
+
+	t.Run("an oversized type expression is not read", func(t *testing.T) {
+		nested := func(depth int) []byte {
+			typeExpr := strings.Repeat("array<", depth) + `\App\Entity\Organization` + strings.Repeat(">", depth)
+			return []byte("<?php\nnamespace App\\Service;\nclass Tree\n{\n    /** @var " + typeExpr + " */\n    private array $nodes = [];\n}")
+		}
+		if findings := parseAndVisitWithEngine(t, nested(3), engine, nil); len(findings) != 1 {
+			t.Errorf("expected 1 finding on a nested type, got %+v", findings)
+		}
+		if findings := parseAndVisitWithEngine(t, nested(maxEntityTypeLength), engine, nil); len(findings) != 0 {
+			t.Errorf("expected no finding on an oversized type, got %+v", findings)
 		}
 	})
 

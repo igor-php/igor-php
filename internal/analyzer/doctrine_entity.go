@@ -12,7 +12,9 @@ import (
 const (
 	doctrineMappingNS  = `Doctrine\ORM\Mapping`
 	doctrineEntityFQCN = `Doctrine\ORM\Mapping\Entity`
-	doctrineEntityHint = "Store the entity identifier (ID) and re-fetch or call EntityManager::getReference() per request, or implement ResetInterface (tagged kernel.reset) to clear the property between requests."
+	// maxEntityTypeLength bounds the type expressions read: each nested level reads the rest again
+	maxEntityTypeLength = 2048
+	doctrineEntityHint  = "Store the entity identifier (ID) and re-fetch or call EntityManager::getReference() per request, or implement ResetInterface (tagged kernel.reset) to clear the property between requests."
 )
 
 // IsDoctrineEntityClass reports whether classNode is a class_declaration marked as a Doctrine ORM
@@ -185,9 +187,14 @@ func (v *PHPVisitor) keptOnReturn(prop string) bool {
 // markConstructedEntities marks the entity properties the constructor fills, promoted or assigned,
 // and does not clear before it returns.
 func (v *PHPVisitor) markConstructedEntities(constructor *sitter.Node) {
+	// filled are the properties written since the last return: the earlier ones are marked already
+	var filled []*entityProp
 	fill := func(prop string, holds bool) {
 		if held := v.doctrineEntityProps[prop]; held != nil {
 			held.constructed = holds
+			if holds {
+				filled = append(filled, held)
+			}
 		}
 	}
 	if params := constructor.ChildByFieldName("parameters"); params != nil {
@@ -199,9 +206,10 @@ func (v *PHPVisitor) markConstructedEntities(constructor *sitter.Node) {
 	}
 	walkSameScope(constructor.ChildByFieldName("body"), func(n *sitter.Node) {
 		if n.Kind() == "return_statement" {
-			for _, held := range v.doctrineEntityProps {
+			for _, held := range filled {
 				held.kept = held.kept || held.constructed
 			}
+			filled = nil
 		}
 		if n.Kind() != "assignment_expression" && n.Kind() != "augmented_assignment_expression" {
 			return
@@ -385,7 +393,7 @@ func (v *PHPVisitor) propertyDoctrineEntityType(prop, nativeType string, propDoc
 // entity class held directly or inside an in-memory array/collection container.
 func findDoctrineEntityInType(raw string, resolveType func(string) string, lookupEntity func(string) (string, bool)) (string, bool) {
 	t := strings.TrimSpace(raw)
-	if t == "" {
+	if t == "" || len(t) > maxEntityTypeLength {
 		return "", false
 	}
 	if strings.HasPrefix(t, "?") {
