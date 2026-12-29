@@ -53,7 +53,7 @@ func TestCollectFiles_SymfonyActive_SkipsLocalFiles(t *testing.T) {
 	bridge.ClassToFile = map[string]string{
 		"App\\Service\\MyService": servicePath,
 	}
-	aud.Symfony = bridge
+	aud.Bridge = bridge
 
 	auditList := collectFiles(tmpDir, cfg, aud)
 
@@ -142,7 +142,7 @@ func TestCollectFiles_SkipsSafeNamespacesInherited(t *testing.T) {
 		"App\\Service\\MyService":           servicePath,
 		"App\\Safe\\MyInheritedSafeService": inheritedPath,
 	}
-	aud.Symfony = bridge
+	aud.Bridge = bridge
 
 	auditList := collectFiles(tmpDir, cfg, aud)
 
@@ -215,7 +215,7 @@ func TestCollectFiles_SkipsExcludedServices(t *testing.T) {
 		"App\\Service\\MyService":    servicePath,
 		"App\\Service\\LeakyService": excludedPath,
 	}
-	aud.Symfony = bridge
+	aud.Bridge = bridge
 
 	auditList := collectFiles(tmpDir, cfg, aud)
 
@@ -283,7 +283,7 @@ func TestCollectFiles_SameFile_ExcludedAndActive(t *testing.T) {
 		bridge.ClassToFile = map[string]string{
 			"App\\Service\\MultiService": servicePath,
 		}
-		aud.Symfony = bridge
+		aud.Bridge = bridge
 
 		auditList := collectFiles(tmpDir, cfg, aud)
 
@@ -453,7 +453,7 @@ func TestCollectFiles_SingleFile_SymfonyMultiDefAndUnregistered(t *testing.T) {
 			},
 		},
 	}
-	aud.Symfony = bridge
+	aud.Bridge = bridge
 
 	// 1. Dual service should deterministically pick the shared definition
 	cfgDual := config.Config{TargetFile: serviceFile}
@@ -581,7 +581,7 @@ func TestCollectFiles_SingleFile_SymfonyInheritedMatchesDeclaredClass(t *testing
 			"App\\Service\\FooService":  serviceFile,
 			"App\\Service\\BaseService": baseFile,
 		}
-		aud.Symfony = bridge
+		aud.Bridge = bridge
 		return aud
 	}
 
@@ -619,7 +619,7 @@ func TestCollectFiles_SingleFile_SymfonyServiceAmongSeveralClasses(t *testing.T)
 					"app.report": {Class: "App\\Service\\ReportService", Shared: true},
 				},
 			}
-			aud.Symfony = bridge
+			aud.Bridge = bridge
 
 			list := collectFiles(tmpDir, config.Config{TargetFile: serviceFile}, aud)
 			if len(list) != 1 || list[0].ServiceID != "app.report" {
@@ -645,7 +645,7 @@ func TestCollectFiles_EntrypointFiles(t *testing.T) {
 	aud := auditor.NewAuditor(cfg)
 	bridge := auditor.NewSymfonyBridge(tmpDir, "artisan", cfg)
 	bridge.Container = &symbol.SymfonyContainer{EntrypointFiles: []string{routes}}
-	aud.Symfony = bridge
+	aud.Bridge = bridge
 
 	auditList := collectFiles(tmpDir, cfg, aud)
 	if len(auditList) != 1 || auditList[0].FilePath != routes {

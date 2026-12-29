@@ -187,7 +187,7 @@ func TestAuditor_IsResettable_And_IsExplicitlyNonShared(t *testing.T) {
 		},
 	}
 
-	a.Symfony = &SymfonyBridge{
+	a.Bridge = &bridgeBase{
 		Container: container,
 	}
 
@@ -276,7 +276,7 @@ func TestAuditor_IsResettable_DoctrineManager(t *testing.T) {
 	// Case 1: doctrine is resettable
 	{
 		a := NewAuditor(config.Config{})
-		a.Symfony = &SymfonyBridge{
+		a.Bridge = &bridgeBase{
 			Container: &symbol.SymfonyContainer{
 				Definitions: map[string]symbol.SymfonyService{
 					"doctrine": {
@@ -295,7 +295,7 @@ func TestAuditor_IsResettable_DoctrineManager(t *testing.T) {
 	// Case 2: doctrine is NOT resettable
 	{
 		a := NewAuditor(config.Config{})
-		a.Symfony = &SymfonyBridge{
+		a.Bridge = &bridgeBase{
 			Container: &symbol.SymfonyContainer{
 				Definitions: map[string]symbol.SymfonyService{
 					"doctrine": {
@@ -314,7 +314,7 @@ func TestAuditor_IsResettable_DoctrineManager(t *testing.T) {
 	// Case 3: doctrine_mongodb is resettable
 	{
 		a := NewAuditor(config.Config{})
-		a.Symfony = &SymfonyBridge{
+		a.Bridge = &bridgeBase{
 			Container: &symbol.SymfonyContainer{
 				Definitions: map[string]symbol.SymfonyService{
 					"doctrine_mongodb": {
@@ -333,7 +333,7 @@ func TestAuditor_IsResettable_DoctrineManager(t *testing.T) {
 	// Case 4: No doctrine registry service defined
 	{
 		a := NewAuditor(config.Config{})
-		a.Symfony = &SymfonyBridge{
+		a.Bridge = &bridgeBase{
 			Container: &symbol.SymfonyContainer{
 				Definitions: map[string]symbol.SymfonyService{},
 			},
@@ -347,7 +347,7 @@ func TestAuditor_IsResettable_DoctrineManager(t *testing.T) {
 
 func TestAuditor_ResolveAliasToConcrete(t *testing.T) {
 	a := NewAuditor(config.Config{})
-	a.Symfony = &SymfonyBridge{
+	a.Bridge = &bridgeBase{
 		Container: &symbol.SymfonyContainer{
 			Definitions: map[string]symbol.SymfonyService{
 				"app.factory": {
@@ -407,7 +407,7 @@ interface TracerInterface {
 	}
 
 	a := NewAuditor(config.Config{})
-	a.Symfony = &SymfonyBridge{
+	a.Bridge = &bridgeBase{
 		ClassToFile: map[string]string{
 			"App\\Tracing\\TracerInterface": filePath,
 		},
@@ -552,7 +552,7 @@ func TestAuditor_TypeTrackingIntegrationFixture(t *testing.T) {
 	a := NewAuditor(config.Config{})
 	filePath := filepath.Join("..", "..", "test", "fixtures", "type_tracking_test.php")
 
-	a.Symfony = &SymfonyBridge{
+	a.Bridge = &bridgeBase{
 		ClassToFile: map[string]string{
 			"App\\Service\\TraceTest\\TracerInterface":   filePath,
 			"App\\Service\\TraceTest\\Span":              filePath,
@@ -610,7 +610,7 @@ func TestAuditor_InheritedMethodReturnType(t *testing.T) {
 	a := NewAuditor(config.Config{})
 	filePath := filepath.Join("..", "..", "test", "fixtures", "doctrine_repository_test.php")
 
-	a.Symfony = &SymfonyBridge{
+	a.Bridge = &bridgeBase{
 		ClassToFile: map[string]string{
 			"App\\Repository\\ServiceEntityRepository": filePath,
 			"App\\Repository\\ProductRepository":       filePath,
@@ -653,13 +653,13 @@ func TestAuditor_UnitEdgeCases(t *testing.T) {
 	// Test IsSharedService edge cases
 	{
 		a := NewAuditor(config.Config{})
-		// a.Symfony is nil
+		// a.Bridge is nil
 		if !a.IsSharedService("AnyClass") {
 			t.Error("Expected IsSharedService to return true when Symfony is nil")
 		}
 
-		a.Symfony = &SymfonyBridge{}
-		// a.Symfony.Container is nil
+		a.Bridge = &bridgeBase{}
+		// a.Bridge.Container is nil
 		if !a.IsSharedService("AnyClass") {
 			t.Error("Expected IsSharedService to return true when Symfony Container is nil")
 		}
@@ -668,13 +668,13 @@ func TestAuditor_UnitEdgeCases(t *testing.T) {
 	// Test GetMethodReturnType edge cases
 	{
 		a := NewAuditor(config.Config{})
-		// a.Symfony is nil
+		// a.Bridge is nil
 		if a.GetMethodReturnType("App\\Service", "make") != "" {
 			t.Error("Expected GetMethodReturnType to return empty when Symfony is nil")
 		}
 
-		a.Symfony = &SymfonyBridge{}
-		// a.Symfony.ClassToFile is nil
+		a.Bridge = &bridgeBase{}
+		// a.Bridge.ClassToFile is nil
 		if a.GetMethodReturnType("App\\Service", "make") != "" {
 			t.Error("Expected GetMethodReturnType to return empty when ClassToFile is nil")
 		}
@@ -686,7 +686,7 @@ func TestAuditor_UnitEdgeCases(t *testing.T) {
 		}
 		defer os.RemoveAll(tmpDir)
 
-		a.Symfony = &SymfonyBridge{
+		a.Bridge = &bridgeBase{
 			ClassToFile: map[string]string{
 				"App\\Service\\ErrorClass": tmpDir, // Directory path will fail ReadFile
 			},
@@ -795,7 +795,7 @@ func TestAuditor_ResettableInterfaceAliasFromServiceMap(t *testing.T) {
 			delete(container.Aliases, "App\\Service\\CacheInterface")
 		}
 		a := NewAuditor(config.Config{})
-		a.Symfony = &SymfonyBridge{Container: &container}
+		a.Bridge = &bridgeBase{Container: &container}
 		findings, err := a.Audit(fixture, nil)
 		if err != nil {
 			t.Fatalf("audit failed: %v", err)

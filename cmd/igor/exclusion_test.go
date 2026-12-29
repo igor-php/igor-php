@@ -84,7 +84,7 @@ if ($argv[1] === 'debug:container') {
 	bridge.ClassToFile = map[string]string{
 		"SomePkg\\VendorService": servicePath,
 	}
-	aud.Symfony = bridge
+	aud.Bridge = bridge
 
 	// Now run collectFiles
 	auditList := collectFiles(tmpDir, cfg, aud)
@@ -176,7 +176,7 @@ class VendorService {
 	bridge.ClassToFile = map[string]string{
 		"SomePkg\\VendorService": servicePath,
 	}
-	aud.Symfony = bridge
+	aud.Bridge = bridge
 
 	// Now run collectFiles
 	auditList := collectFiles(tmpDir, cfg, aud)

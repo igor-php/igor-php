@@ -121,7 +121,7 @@ final class PriceClient
 			}
 			path := filepath.Join(root, "src", "PriceClient.php")
 			aud := NewAuditor(config.Config{})
-			aud.Symfony = &SymfonyBridge{Root: root,
+			aud.Bridge = &bridgeBase{Root: root,
 				Container: &symbol.SymfonyContainer{Definitions: map[string]symbol.SymfonyService{
 					`Demo\PriceClient`: {Class: `Demo\PriceClient`, Shared: true},
 					`Demo\Mapper`:      {Class: `Demo\Mapper`, Shared: true},
@@ -180,7 +180,7 @@ final class Registry
 	}
 	path := filepath.Join(root, "src", "Registry.php")
 	aud := NewAuditor(config.Config{})
-	aud.Symfony = &SymfonyBridge{Root: root,
+	aud.Bridge = &bridgeBase{Root: root,
 		Container:   &symbol.SymfonyContainer{Definitions: map[string]symbol.SymfonyService{`Demo\Registry`: {Class: `Demo\Registry`, Shared: true}}},
 		ClassToFile: map[string]string{`Demo\Registry`: path},
 	}
@@ -236,7 +236,7 @@ final class Walker
 	}
 	path := filepath.Join(root, "src", "Walker.php")
 	aud := NewAuditor(config.Config{})
-	aud.Symfony = &SymfonyBridge{Root: root,
+	aud.Bridge = &bridgeBase{Root: root,
 		Container:   &symbol.SymfonyContainer{Definitions: map[string]symbol.SymfonyService{`Demo\Walker`: {Class: `Demo\Walker`, Shared: true}}},
 		ClassToFile: map[string]string{`Demo\Walker`: path},
 	}

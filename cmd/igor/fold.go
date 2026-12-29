@@ -46,7 +46,7 @@ var outOfRequestCategory = auditor.OutOfRequestCategory
 // can come from request code.
 func outOfRequestFiles(aud *auditor.Auditor) map[string]string {
 	return outOfRequestBy(aud, func(def symbol.SymfonyService) (string, bool) {
-		path, found := aud.Symfony.ClassToFile[def.Class]
+		path, found := aud.Bridge.ClassFiles()[def.Class]
 		return filepath.Clean(path), found
 	})
 }
@@ -57,7 +57,7 @@ func outOfRequestFiles(aud *auditor.Auditor) map[string]string {
 func outOfRequestBy(aud *auditor.Auditor, key func(symbol.SymfonyService) (string, bool)) map[string]string {
 	categories := make(map[string]string)
 	inRequest := make(map[string]bool)
-	for id, def := range aud.Symfony.Container.Definitions {
+	for id, def := range aud.Container().Definitions {
 		if skip, _ := shouldSkipServiceMeta(id, def, aud); skip {
 			continue
 		}

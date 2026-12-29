@@ -231,7 +231,7 @@ class ThemeController {
 	for _, class := range []string{`Symfony\Component\HttpFoundation\RequestStack`, `App\Theme\PaletteRegistry`, `App\Theme\ThemeContext`, `App\Controller\ThemeController`} {
 		shared[class] = symbol.SymfonyService{Class: class, Shared: true}
 	}
-	aud.Symfony = &SymfonyBridge{Container: &symbol.SymfonyContainer{Definitions: shared}, ClassToFile: map[string]string{
+	aud.Bridge = &bridgeBase{Container: &symbol.SymfonyContainer{Definitions: shared}, ClassToFile: map[string]string{
 		`Symfony\Component\HttpFoundation\RequestStack`:             paths["RequestStack.php"],
 		`Symfony\Component\HttpFoundation\Request`:                  paths["Request.php"],
 		`Symfony\Component\HttpFoundation\ParameterBag`:             paths["ParameterBag.php"],

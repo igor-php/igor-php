@@ -167,7 +167,7 @@ final class ItemController
 	}
 
 	aud := NewAuditor(config.Config{SafeNamespaces: []string{`Doctrine\`, `Psr\`}})
-	aud.Symfony = &SymfonyBridge{
+	aud.Bridge = &bridgeBase{
 		Container: &symbol.SymfonyContainer{Definitions: map[string]symbol.SymfonyService{
 			`App\Repository\ItemRepository`: {Class: `App\Repository\ItemRepository`, Shared: true},
 			`App\Service\ItemCacheService`:  {Class: `App\Service\ItemCacheService`, Shared: true},
@@ -349,7 +349,7 @@ class Unrelated {}
 		t.Fatal(err)
 	}
 	aud := NewAuditor(config.Config{})
-	aud.Symfony = &SymfonyBridge{ClassToFile: map[string]string{`App\Holder`: path, `App\Child`: path}}
+	aud.Bridge = &bridgeBase{ClassToFile: map[string]string{`App\Holder`: path, `App\Child`: path}}
 	if got := aud.GetMethodReturnType(`App\Child`, "nullable"); got != "" {
 		t.Errorf("an override without a type returns %q, the type its parent's PHPDoc gives", got)
 	}
@@ -420,7 +420,7 @@ if (property_exists(Mutual::class, 'x')) { class Mutual extends First {} } else 
 	for _, class := range []string{"Lib", "First", "Second", "PropertyThere", "PropertyGone", "Negated", "Unknown", "Members", "Mutual", "ElseIf", "FirstOfThree", "Dynamic", "Constant", "A", "B", "TraitChoice", "Concat", "C", "AliasChoice"} {
 		files[`App\`+class] = path
 	}
-	aud.Symfony = &SymfonyBridge{ClassToFile: files}
+	aud.Bridge = &bridgeBase{ClassToFile: files}
 	for _, c := range []struct{ class, method, want string }{
 		{"PropertyThere", "current", "int"},
 		{"PropertyGone", "current", `App\Mutable`},
@@ -456,7 +456,7 @@ func TestConditionalClassDeclarationsAreBounded(t *testing.T) {
 		t.Fatal(err)
 	}
 	aud := NewAuditor(config.Config{})
-	aud.Symfony = &SymfonyBridge{ClassToFile: map[string]string{`App\Generated`: path, `App\Big`: path}}
+	aud.Bridge = &bridgeBase{ClassToFile: map[string]string{`App\Generated`: path, `App\Big`: path}}
 	start := time.Now()
 	if got := aud.GetMethodReturnType(`App\Generated`, "m"); got != "" {
 		t.Errorf("m() returns %q, want an unknown type", got)

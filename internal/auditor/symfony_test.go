@@ -29,7 +29,7 @@ func TestNewSymfonyBridge(t *testing.T) {
 
 func TestSymfonyBridge_IsSharedService(t *testing.T) {
 	// Case 1: Container is nil
-	sb := &SymfonyBridge{Container: nil}
+	sb := &bridgeBase{Container: nil}
 	if !sb.IsSharedService("AnyClass") {
 		t.Error("Expected IsSharedService to return true when Container is nil")
 	}
@@ -100,7 +100,7 @@ func TestSymfonyBridge_IsSharedService(t *testing.T) {
 
 func TestSymfonyBridge_IsExcludedService(t *testing.T) {
 	// Case 1: Container is nil
-	sb := &SymfonyBridge{Container: nil}
+	sb := &bridgeBase{Container: nil}
 	if sb.IsExcludedService("AnyClass") {
 		t.Error("Expected IsExcludedService to return false when Container is nil")
 	}
@@ -350,7 +350,7 @@ if (in_array('debug:container', $argv)) {
 	if sb == nil {
 		t.Fatal("expected SymfonyBridge, got nil")
 	}
-	if sb.Container == nil {
+	if sb.ServiceContainer() == nil {
 		t.Error("expected Container to be populated")
 	}
 }
@@ -439,7 +439,7 @@ func TestAuditor_MissingResetTag(t *testing.T) {
 	resetTag := []any{map[string]any{"name": "kernel.reset"}}
 	newAuditor := func(framework string, defs map[string]symbol.SymfonyService) *Auditor {
 		a := NewAuditor(config.Config{})
-		a.Symfony = &SymfonyBridge{Framework: framework, Container: &symbol.SymfonyContainer{Definitions: defs}}
+		a.Bridge = &bridgeBase{Framework: framework, Container: &symbol.SymfonyContainer{Definitions: defs}}
 		return a
 	}
 	defs := map[string]symbol.SymfonyService{
@@ -586,7 +586,7 @@ func TestAuditor_ResetMethods(t *testing.T) {
 	if got := a.ResetMethods(`App\Tagged`); got != nil {
 		t.Errorf("ResetMethods without a container = %v, want nil", got)
 	}
-	a.Symfony = &SymfonyBridge{Framework: FrameworkSymfony, Container: &symbol.SymfonyContainer{Definitions: map[string]symbol.SymfonyService{
+	a.Bridge = &bridgeBase{Framework: FrameworkSymfony, Container: &symbol.SymfonyContainer{Definitions: map[string]symbol.SymfonyService{
 		"app.tagged":  {Class: `App\Tagged`, Shared: true, Resettable: true, Tags: tag("onClear")},
 		"app.twice.a": {Class: `App\Twice`, Shared: true, Resettable: true, Tags: tag("reset", "clear")},
 		"app.twice.b": {Class: `App\Twice`, Shared: true, Resettable: true, Tags: tag("clear")},

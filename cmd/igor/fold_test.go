@@ -77,7 +77,7 @@ func TestOutOfRequestFiles_KeepsFilesThatAlsoRunDuringARequest(t *testing.T) {
 		`App\Warmer`:        "/app/src/Cache.php",
 		`App\Clearer`:       "/app/src/Cache.php",
 	}
-	aud.Symfony = bridge
+	aud.Bridge = bridge
 
 	got := outOfRequestFiles(aud)
 	// The paths are cleaned, which uses the OS separator
@@ -103,7 +103,7 @@ func TestCollectFiles_MarksOutOfRequestServices(t *testing.T) {
 		`App\ReportCommand`: root + "/src/ReportCommand.php",
 		`App\Service`:       root + "/src/Service.php",
 	}
-	aud.Symfony = bridge
+	aud.Bridge = bridge
 
 	got := make(map[string]string)
 	for _, item := range collectFiles(root, cfg, aud) {

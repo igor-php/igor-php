@@ -8,7 +8,7 @@ const realTimeFacadePrefix = `Facades\`
 
 // laravelContainer tells whether the service map is the one of a Laravel application.
 func (a *Auditor) laravelContainer() bool {
-	return a.Symfony != nil && a.Symfony.Container != nil && a.Symfony.Framework == FrameworkLaravel
+	return a.Container() != nil && a.Bridge.FrameworkName() == FrameworkLaravel
 }
 
 // FacadeService returns the id of the service behind a facade, as igor:dump read it from its
@@ -18,7 +18,7 @@ func (a *Auditor) FacadeService(className string) string {
 		return ""
 	}
 	class := normalizeClassName(className)
-	if service, ok := a.Symfony.Container.Facades[class]; ok {
+	if service, ok := a.Container().Facades[class]; ok {
 		return service
 	}
 	if service, ok := strings.CutPrefix(class, realTimeFacadePrefix); ok {
@@ -33,7 +33,7 @@ func (a *Auditor) ServiceClass(id string) string {
 	if !a.laravelContainer() {
 		return ""
 	}
-	c := a.Symfony.Container
+	c := a.Container()
 	for seen := map[string]bool{}; !seen[id]; {
 		seen[id] = true
 		// An id may be bound with its leading backslash
@@ -60,7 +60,7 @@ func (a *Auditor) forwardedClasses() map[string]string {
 	if !a.laravelContainer() {
 		return forwards
 	}
-	for manager, driver := range a.Symfony.Container.Forwards {
+	for manager, driver := range a.Container().Forwards {
 		class, target := a.ServiceClass(manager), a.ServiceClass(driver)
 		if class != "" && target != "" && class != target {
 			forwards[class] = target

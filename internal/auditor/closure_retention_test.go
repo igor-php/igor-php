@@ -189,7 +189,7 @@ class Consumer {
 }`)
 
 	aud := NewAuditor(config.Config{SafeNamespaces: []string{"Symfony\\", "Doctrine\\"}})
-	aud.Symfony = &SymfonyBridge{
+	aud.Bridge = &bridgeBase{
 		Container: &symbol.SymfonyContainer{
 			Definitions: map[string]symbol.SymfonyService{
 				"event_dispatcher":                    {Class: `Symfony\Component\EventDispatcher\Debug\TraceableEventDispatcher`, Shared: true, Decorates: "debug.event_dispatcher.inner"},
@@ -284,7 +284,7 @@ class `+class+` {
 
 	service := func(id string) map[string]any { return map[string]any{"type": "service", "id": id} }
 	aud := NewAuditor(config.Config{})
-	aud.Symfony = &SymfonyBridge{
+	aud.Bridge = &bridgeBase{
 		Container: &symbol.SymfonyContainer{
 			Definitions: map[string]symbol.SymfonyService{
 				"bus.sync":      {Class: `Lib\Bus\SyncBus`, Shared: true},
@@ -355,7 +355,7 @@ func TestComposerClassFile(t *testing.T) {
 	}
 
 	aud := NewAuditor(config.Config{})
-	aud.Symfony = &SymfonyBridge{Root: root, ClassToFile: map[string]string{}}
+	aud.Bridge = &bridgeBase{Root: root, ClassToFile: map[string]string{}}
 	for class, want := range map[string]string{
 		`Acme\Lib\Util\Runner`:  filepath.Join(lib, "Runner.php"),
 		`App\Service\Mailer`:    filepath.Join(app, "Mailer.php"),
@@ -408,7 +408,7 @@ function array_map(callable $callback, array $items): array { $GLOBALS['kept'][]
 			}
 		}
 		aud := NewAuditor(config.Config{})
-		aud.Symfony = &SymfonyBridge{Root: root, ClassToFile: map[string]string{
+		aud.Bridge = &bridgeBase{Root: root, ClassToFile: map[string]string{
 			`App\Mapper`: filepath.Join(root, "Mapper.php"), `App\Consumer`: filepath.Join(root, "Consumer.php"),
 		}}
 		path := filepath.Join(root, "Consumer.php")

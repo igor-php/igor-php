@@ -45,7 +45,7 @@ final class Prototype {}`,
 	}
 
 	aud := NewAuditor(config.Config{})
-	aud.Symfony = &SymfonyBridge{
+	aud.Bridge = &bridgeBase{
 		Container: &symbol.SymfonyContainer{
 			Definitions: map[string]symbol.SymfonyService{
 				`App\Factory\PostFactory`: {Class: `App\Factory\PostFactory`, Shared: true},

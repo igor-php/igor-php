@@ -91,7 +91,7 @@ final class Counter extends BaseService
 	}
 
 	aud := NewAuditor(config.Config{SafeNamespaces: []string{`Symfony\`}})
-	aud.Symfony = &SymfonyBridge{
+	aud.Bridge = &bridgeBase{
 		Container: &symbol.SymfonyContainer{Definitions: map[string]symbol.SymfonyService{
 			`App\Validator\ParentValidator`:  {Class: `App\Validator\ParentValidator`, Shared: true},
 			`App\Validator\TreeDenormalizer`: {Class: `App\Validator\TreeDenormalizer`, Shared: true},
@@ -199,7 +199,7 @@ final class LocalValidator extends \Symfony\Component\Validator\ConstraintValida
 	}
 
 	aud := NewAuditor(config.Config{SafeNamespaces: []string{`Symfony\`}})
-	aud.Symfony = &SymfonyBridge{
+	aud.Bridge = &bridgeBase{
 		Container: &symbol.SymfonyContainer{Definitions: map[string]symbol.SymfonyService{
 			`App\Validator\LocalValidator`: {Class: `App\Validator\LocalValidator`, Shared: true},
 		}},
@@ -284,7 +284,7 @@ class Holder { use CurrentTrait; }`,
 		paths[name] = path
 	}
 	aud := NewAuditor(config.Config{})
-	aud.Symfony = &SymfonyBridge{
+	aud.Bridge = &bridgeBase{
 		Container: &symbol.SymfonyContainer{Definitions: map[string]symbol.SymfonyService{}},
 		ClassToFile: map[string]string{
 			`App\Support\Base`:         paths["Base.php"],

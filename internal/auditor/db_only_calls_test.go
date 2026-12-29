@@ -58,7 +58,7 @@ class Repository
 }`,
 	})
 	aud := NewAuditor(config.Config{})
-	aud.Symfony = &SymfonyBridge{ClassToFile: map[string]string{`Vendor\Bundle\Repository\Repository`: paths["Repository.php"]}}
+	aud.Bridge = &bridgeBase{ClassToFile: map[string]string{`Vendor\Bundle\Repository\Repository`: paths["Repository.php"]}}
 
 	for method, want := range map[string]string{
 		"em":        `Doctrine\ORM\EntityManagerInterface`,
@@ -186,7 +186,7 @@ class ChatCompletion {
 }`,
 	})
 	aud := NewAuditor(config.Config{SafeNamespaces: []string{`Doctrine\`}})
-	aud.Symfony = &SymfonyBridge{ClassToFile: map[string]string{
+	aud.Bridge = &bridgeBase{ClassToFile: map[string]string{
 		`Doctrine\ORM\EntityRepository`:               paths["EntityRepository.php"],
 		`Doctrine\ORM\EntityManagerInterface`:         paths["EntityManagerInterface.php"],
 		`Doctrine\DBAL\Connection`:                    paths["Connection.php"],

@@ -51,7 +51,7 @@ trait CacheTrait {
 	}
 
 	aud := NewAuditor(config.Config{})
-	aud.Symfony = &SymfonyBridge{
+	aud.Bridge = &bridgeBase{
 		Container: &symbol.SymfonyContainer{Definitions: map[string]symbol.SymfonyService{
 			`controller.App\Livewire\UserSearch`: {Class: `App\Livewire\UserSearch`, Shared: false, Tags: map[string]any{symbol.EntrypointTag: []any{}}},
 			`App\Services\Catalog`:               {Class: `App\Services\Catalog`, Shared: true},
@@ -72,7 +72,7 @@ trait CacheTrait {
 		`App\Services\Catalog`:     false, // a definition, not located through another one
 		`App\Unknown\Helper`:       false, // not located at all: nothing is known about it
 	} {
-		if got := aud.Symfony.OnlyInNonSharedHierarchy(class); got != want {
+		if got := aud.Bridge.OnlyInNonSharedHierarchy(class); got != want {
 			t.Errorf("OnlyInNonSharedHierarchy(%s) = %v, want %v", class, got, want)
 		}
 	}
@@ -145,7 +145,7 @@ class LocatedController { use LocatedTrait; }
 		t.Fatal(err)
 	}
 
-	b := &SymfonyBridge{Root: root}
+	b := &bridgeBase{Root: root}
 	err := b.locateFilesViaReflection(`{"definitions": {
 		"controller.App\\SearchController": {"class": "App\\SearchController", "shared": false},
 		"App\\Catalog": {"class": "App\\Catalog", "shared": true},

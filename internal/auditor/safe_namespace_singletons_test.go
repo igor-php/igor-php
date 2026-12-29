@@ -249,7 +249,7 @@ class TenantController {
 	})
 
 	aud := NewAuditor(config.DefaultConfig())
-	aud.Symfony = &SymfonyBridge{
+	aud.Bridge = &bridgeBase{
 		Framework: FrameworkSymfony,
 		Container: &symbol.SymfonyContainer{
 			Definitions: map[string]symbol.SymfonyService{

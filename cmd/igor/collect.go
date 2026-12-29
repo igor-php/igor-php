@@ -22,18 +22,18 @@ func collectFiles(rootPath string, cfg config.Config, aud *auditor.Auditor) []sy
 	// --- STEP 1: Add shared services from Symfony (to get IDs and Dependencies) ---
 	// Guard the Container too: a non-nil bridge can still carry a nil Container if
 	// LoadContainer failed, and collectSymfonyServices iterates Container.Definitions.
-	if aud.Symfony != nil && aud.Symfony.Container != nil {
-		fmt.Fprintf(os.Stderr, "🎯 %s detected: Mapping services and dependencies...\n", aud.Symfony.Framework)
+	if aud.Container() != nil {
+		fmt.Fprintf(os.Stderr, "🎯 %s detected: Mapping services and dependencies...\n", aud.Bridge.FrameworkName())
 		auditList = append(auditList, collectSymfonyServices(rootPath, cfg, aud, processedFiles)...)
 		// Also collect parent classes and traits resolved by reflection that are not yet processed
-		for class, path := range aud.Symfony.ClassToFile {
+		for class, path := range aud.Bridge.ClassFiles() {
 			if processedFiles[path] {
 				continue
 			}
 			if aud.IsSafeNamespace(class) {
 				continue
 			}
-			if aud.Symfony.IsExcludedService(class) {
+			if aud.Bridge.IsExcludedService(class) {
 				continue
 			}
 			if skip, _ := shouldSkipServicePath("", path, cfg, aud, rootPath); skip {
@@ -44,7 +44,7 @@ func collectFiles(rootPath string, cfg config.Config, aud *auditor.Auditor) []sy
 				FilePath:  path,
 				Status:    "⏳ PENDING",
 				// Still audited when only non-shared services use it: its static state persists
-				IsShared: !aud.Symfony.OnlyInNonSharedHierarchy(class),
+				IsShared: !aud.Bridge.OnlyInNonSharedHierarchy(class),
 			})
 			processedFiles[path] = true
 		}
@@ -54,7 +54,7 @@ func collectFiles(rootPath string, cfg config.Config, aud *auditor.Auditor) []sy
 	// --- STEP 2: Scan remaining local project files ---
 	// If Symfony is detected, we skip scanning the entire directory as we only audit
 	// registered services and their dependencies to avoid transient file false-positives.
-	if aud.Symfony == nil || aud.Symfony.Container == nil {
+	if aud.Container() == nil {
 		auditList = append(auditList, collectLocalFiles(rootPath, cfg, aud, processedFiles)...)
 	}
 
@@ -70,7 +70,7 @@ func collectFiles(rootPath string, cfg config.Config, aud *auditor.Auditor) []sy
 // to map them (Laravel closure routes): no object state persists there, but the other rules apply.
 func collectEntrypointFiles(rootPath string, cfg config.Config, aud *auditor.Auditor, processed map[string]bool) []symbol.AuditStatus {
 	var list []symbol.AuditStatus
-	for _, path := range aud.Symfony.Container.EntrypointFiles {
+	for _, path := range aud.Container().EntrypointFiles {
 		if processed[path] {
 			continue
 		}
@@ -152,7 +152,7 @@ func shouldSkipServicePath(_ string, path string, cfg config.Config, aud *audito
 func collectSymfonyServices(rootPath string, cfg config.Config, aud *auditor.Auditor, processed map[string]bool) []symbol.AuditStatus {
 	var list []symbol.AuditStatus
 	outOfRequest := outOfRequestFiles(aud)
-	for id, def := range aud.Symfony.Container.Definitions {
+	for id, def := range aud.Container().Definitions {
 		if skip, reason := shouldSkipServiceMeta(id, def, aud); skip {
 			if cfg.Verbose {
 				fmt.Fprintf(os.Stderr, "  ⏭️  Skipped service '%s': %s\n", id, reason)
@@ -160,7 +160,7 @@ func collectSymfonyServices(rootPath string, cfg config.Config, aud *auditor.Aud
 			continue
 		}
 
-		if path, found := aud.Symfony.ClassToFile[def.Class]; found {
+		if path, found := aud.Bridge.ClassFiles()[def.Class]; found {
 			if skip, reason := shouldSkipServicePath(id, path, cfg, aud, rootPath); skip {
 				if cfg.Verbose {
 					fmt.Fprintf(os.Stderr, "  ⏭️  Skipped service '%s': %s\n", id, reason)
@@ -245,7 +245,7 @@ func collectSingleFile(rootPath string, targetFile string, cfg config.Config, au
 	}
 
 	// If Symfony is detected, only audit the file if it backs a shared service
-	if aud.Symfony != nil && aud.Symfony.Container != nil {
+	if aud.Container() != nil {
 		return collectSingleSymfonyFile(cleanTarget, fqcns, cfg, aud)
 	}
 
@@ -290,23 +290,23 @@ func collectSingleSymfonyFile(cleanTarget string, fqcns []string, cfg config.Con
 		if hasDefinition[fqcn] {
 			continue
 		}
-		path, found := aud.Symfony.ClassToFile[fqcn]
+		path, found := aud.Bridge.ClassFiles()[fqcn]
 		if !found || filepath.Clean(path) != cleanTarget {
 			continue
 		}
-		if aud.IsSafeNamespace(fqcn) || aud.Symfony.IsExcludedService(fqcn) {
+		if aud.IsSafeNamespace(fqcn) || aud.Bridge.IsExcludedService(fqcn) {
 			continue
 		}
 		return []symbol.AuditStatus{{
 			ServiceID: "Inherited/" + fqcn,
 			FilePath:  cleanTarget,
 			Status:    "⏳ PENDING",
-			IsShared:  !aud.Symfony.OnlyInNonSharedHierarchy(fqcn),
+			IsShared:  !aud.Bridge.OnlyInNonSharedHierarchy(fqcn),
 		}}
 	}
 
 	if cfg.Verbose {
-		fmt.Fprintf(os.Stderr, "  ⏭️  Skipped file '%s': not a registered %s shared service\n", cleanTarget, aud.Symfony.Framework)
+		fmt.Fprintf(os.Stderr, "  ⏭️  Skipped file '%s': not a registered %s shared service\n", cleanTarget, aud.Bridge.FrameworkName())
 	}
 	return nil
 }
@@ -316,7 +316,7 @@ func collectSingleSymfonyFile(cleanTarget string, fqcns []string, cfg config.Con
 func findTargetDefinition(fqcn string, aud *auditor.Auditor) (string, *symbol.SymfonyService) {
 	var matchedDef *symbol.SymfonyService
 	var serviceID string
-	for id, def := range aud.Symfony.Container.Definitions {
+	for id, def := range aud.Container().Definitions {
 		if def.Class != fqcn && id != fqcn {
 			continue
 		}

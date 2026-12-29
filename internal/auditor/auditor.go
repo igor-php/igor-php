@@ -21,8 +21,9 @@ import (
 
 // Auditor orchestrates the analysis of PHP files.
 type Auditor struct {
-	Config               config.Config
-	Symfony              *SymfonyBridge
+	Config config.Config
+	// Bridge is the framework of the project, nil without one (plain directory scan).
+	Bridge               FrameworkBridge
 	NonSharedServices    analyzer.NonSharedServiceMap
 	InterfaceAliases     analyzer.AliasesMap
 	AuditedClasses       map[string]bool
@@ -101,27 +102,36 @@ func (a *Auditor) LoadInterfaceAliases(raw analyzer.AliasesMap) {
 }
 
 // UseFramework plugs the detected framework bridge into the auditor.
-func (a *Auditor) UseFramework(b *SymfonyBridge) {
-	a.Symfony = b
+func (a *Auditor) UseFramework(b FrameworkBridge) {
+	a.Bridge = b
 	if b == nil {
 		return
 	}
 	// safe_namespaces in igor.json replaces the defaults, the Laravel ones included: the framework itself can be audited
-	if b.Framework == FrameworkLaravel && !a.Config.UserSafeNamespaces {
+	if b.FrameworkName() == FrameworkLaravel && !a.Config.UserSafeNamespaces {
 		a.Config.SafeNamespaces = append(a.Config.SafeNamespaces, LaravelSafeNamespaces...)
 	}
 	a.LoadSymfonyAliases()
 }
 
-// LoadSymfonyAliases converts the Symfony container alias map into the unified
+// Container returns the service container of the project, or nil without a framework or when its
+// services are not loaded.
+func (a *Auditor) Container() *symbol.SymfonyContainer {
+	if a.Bridge == nil {
+		return nil
+	}
+	return a.Bridge.ServiceContainer()
+}
+
+// LoadSymfonyAliases converts the service container alias map into the unified
 // interface alias map used by reachability ranking.
 func (a *Auditor) LoadSymfonyAliases() {
-	if a.Symfony == nil || a.Symfony.Container == nil {
+	if a.Container() == nil {
 		return
 	}
 
 	raw := make(analyzer.AliasesMap)
-	for aliasKey, val := range a.Symfony.Container.Aliases {
+	for aliasKey, val := range a.Container().Aliases {
 		if target := resolveAliasTarget(val); target != "" {
 			raw[aliasKey] = target
 		}
@@ -141,13 +151,13 @@ func (a *Auditor) resolveInterfaceClass(className string) string {
 // resolveAliasToConcrete follows Symfony aliases and definitions until it
 // reaches a concrete class. For non-Symfony projects it returns the target as-is.
 func (a *Auditor) resolveAliasToConcrete(target string) string {
-	if a.Symfony == nil || a.Symfony.Container == nil {
+	if a.Container() == nil {
 		return target
 	}
 
 	possibleIDs := a.resolveAliases(target)
 	for _, id := range possibleIDs {
-		for defID, def := range a.Symfony.Container.Definitions {
+		for defID, def := range a.Container().Definitions {
 			normDefID := normalizeClassName(defID)
 			normDefClass := normalizeClassName(def.Class)
 			if id == normDefID || id == normDefClass {
@@ -461,8 +471,8 @@ func (a *Auditor) Audit(path string, dependencies []string) ([]symbol.Finding, e
 	})
 	v.SetDependencies(dependencies)
 	v.SetNonSharedServices(a.NonSharedServices)
-	if a.Symfony != nil {
-		v.SetFramework(a.Symfony.Framework)
+	if a.Bridge != nil {
+		v.SetFramework(a.Bridge.FrameworkName())
 	}
 	v.Walk(tree.RootNode())
 
@@ -577,7 +587,7 @@ func resolveAliasTarget(val interface{}) string {
 }
 
 func (a *Auditor) resolveAliases(className string) []string {
-	if a.Symfony == nil || a.Symfony.Container == nil {
+	if a.Container() == nil {
 		return []string{normalizeClassName(className)}
 	}
 
@@ -588,7 +598,7 @@ func (a *Auditor) resolveAliases(className string) []string {
 
 	for {
 		var foundTarget string
-		for aliasKey, val := range a.Symfony.Container.Aliases {
+		for aliasKey, val := range a.Container().Aliases {
 			if normalizeClassName(aliasKey) == current {
 				target := resolveAliasTarget(val)
 				if target != "" {
@@ -613,7 +623,7 @@ func (a *Auditor) resolveAliases(className string) []string {
 }
 
 func (a *Auditor) IsExplicitlyNonShared(className string) bool {
-	if a.Symfony == nil || a.Symfony.Container == nil {
+	if a.Container() == nil {
 		return false
 	}
 	possibleIDs := a.resolveAliases(className)
@@ -621,7 +631,7 @@ func (a *Auditor) IsExplicitlyNonShared(className string) bool {
 	hasShared := false
 	hasNonShared := false
 
-	for defID, def := range a.Symfony.Container.Definitions {
+	for defID, def := range a.Container().Definitions {
 		normDefID := normalizeClassName(defID)
 		normDefClass := normalizeClassName(def.Class)
 
@@ -647,11 +657,11 @@ func (a *Auditor) IsExplicitlyNonShared(className string) bool {
 		return true
 	}
 	// Not a definition: a parent class or a trait is non-shared when only non-shared definitions use it
-	return a.Symfony.OnlyInNonSharedHierarchy(className)
+	return a.Bridge.OnlyInNonSharedHierarchy(className)
 }
 
 func (a *Auditor) IsResettable(className string) bool {
-	if a.Symfony == nil || a.Symfony.Container == nil {
+	if a.Container() == nil {
 		return false
 	}
 	possibleIDs := a.resolveAliases(className)
@@ -669,15 +679,15 @@ func (a *Auditor) IsResettable(className string) bool {
 	}
 
 	if isDoctrine {
-		if def, exists := a.Symfony.Container.Definitions["doctrine"]; exists && def.IsResettable() {
+		if def, exists := a.Container().Definitions["doctrine"]; exists && def.IsResettable() {
 			return true
 		}
-		if def, exists := a.Symfony.Container.Definitions["doctrine_mongodb"]; exists && def.IsResettable() {
+		if def, exists := a.Container().Definitions["doctrine_mongodb"]; exists && def.IsResettable() {
 			return true
 		}
 	}
 
-	for defID, def := range a.Symfony.Container.Definitions {
+	for defID, def := range a.Container().Definitions {
 		normDefID := normalizeClassName(defID)
 		normDefClass := normalizeClassName(def.Class)
 
@@ -696,12 +706,12 @@ func (a *Auditor) IsResettable(className string) bool {
 // kernel.reset tags name: none for Laravel, or for a map that predates their export. Services with
 // the same methods are listed once, in a stable order.
 func (a *Auditor) ResetMethods(className string) [][]string {
-	if a.Symfony == nil || a.Symfony.Container == nil {
+	if a.Container() == nil {
 		return nil
 	}
 	normClass := normalizeClassName(className)
 	var services [][]string
-	for _, def := range a.Symfony.Container.Definitions {
+	for _, def := range a.Container().Definitions {
 		if normalizeClassName(def.Class) == normClass && def.Shared && def.IsResettable() {
 			methods := def.ResetMethods()
 			slices.Sort(methods)
@@ -715,11 +725,11 @@ func (a *Auditor) ResetMethods(className string) [][]string {
 // HasServiceDefinition reports whether the framework service map defines a service of this class,
 // in which case it, not the class header, says whether the container resets the service.
 func (a *Auditor) HasServiceDefinition(className string) bool {
-	if a.Symfony == nil || a.Symfony.Container == nil {
+	if a.Container() == nil {
 		return false
 	}
 	normClass := normalizeClassName(className)
-	for _, def := range a.Symfony.Container.Definitions {
+	for _, def := range a.Container().Definitions {
 		if normalizeClassName(def.Class) == normClass && !def.IsExcluded() {
 			return true
 		}
@@ -731,12 +741,12 @@ func (a *Auditor) HasServiceDefinition(className string) bool {
 // resets none of them: no definition is tagged kernel.reset, and neither is the decorator that took
 // over the tags of a decorated one (DecoratorServicePass moves them to the outermost decorator).
 func (a *Auditor) MissingResetTag(className string) bool {
-	if a.Symfony == nil || a.Symfony.Container == nil || a.Symfony.Framework != FrameworkSymfony {
+	if a.Container() == nil || a.Bridge.FrameworkName() != FrameworkSymfony {
 		return false
 	}
 	normClass := normalizeClassName(className)
 	found := false
-	for id, def := range a.Symfony.Container.Definitions {
+	for id, def := range a.Container().Definitions {
 		if normalizeClassName(def.Class) != normClass || !def.Shared || def.IsExcluded() {
 			continue
 		}
@@ -752,14 +762,14 @@ func (a *Auditor) MissingResetTag(className string) bool {
 // DecoratorServicePass moves kernel.reset to the outermost decorator, which names the service
 // it decorates. Maps that predate that export are matched through the "<decorator>.inner" ids.
 func (a *Auditor) isResetByDecorator(id string) bool {
-	for _, def := range a.Symfony.Container.Definitions {
+	for _, def := range a.Container().Definitions {
 		if def.Decorates == id && def.IsResettable() {
 			return true
 		}
 	}
 	for strings.HasSuffix(id, ".inner") {
 		id = strings.TrimSuffix(id, ".inner")
-		if def, exists := a.Symfony.Container.Definitions[id]; exists && def.IsResettable() {
+		if def, exists := a.Container().Definitions[id]; exists && def.IsResettable() {
 			return true
 		}
 	}
@@ -772,13 +782,13 @@ func (a *Auditor) isResetByDecorator(id string) bool {
 // FactoryRegistryInterface or an abstract Factory can return a shared service: only a concrete
 // class without a shared definition names a per-call object.
 func (a *Auditor) IsSharedService(className string) bool {
-	if a.Symfony == nil {
+	if a.Bridge == nil {
 		return true
 	}
-	if a.Symfony.IsSharedService(className) {
+	if a.Bridge.IsSharedService(className) {
 		return true
 	}
-	if a.Symfony.Container == nil {
+	if a.Container() == nil {
 		return false
 	}
 	name := normalizeClassName(className)
@@ -801,8 +811,8 @@ func (a *Auditor) IsSharedService(className string) bool {
 // or implemented or extended by one.
 func (a *Auditor) sharedSubtype(t string) bool {
 	// An alias needs no declaration: an internal interface (\Iterator) has no source file
-	defs := a.Symfony.Container.Definitions
-	for id, target := range a.Symfony.Container.Aliases {
+	defs := a.Container().Definitions
+	for id, target := range a.Container().Aliases {
 		if strings.EqualFold(normalizeClassName(id), t) {
 			if def, exists := defs[resolveAliasTarget(target)]; exists && def.Shared && !def.IsExcluded() {
 				return true
@@ -867,8 +877,8 @@ func (a *Auditor) IsDevPackagePath(path string, rootPath ...string) bool {
 	var root string
 	if len(rootPath) > 0 && rootPath[0] != "" {
 		root = rootPath[0]
-	} else if a.Symfony != nil && a.Symfony.Root != "" {
-		root = a.Symfony.Root
+	} else if a.Bridge != nil && a.Bridge.ProjectRoot() != "" {
+		root = a.Bridge.ProjectRoot()
 	}
 
 	if root != "" {
