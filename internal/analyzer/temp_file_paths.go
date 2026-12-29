@@ -1,6 +1,7 @@
 package analyzer
 
 import (
+	"cmp"
 	"maps"
 	"slices"
 	"strings"
@@ -46,8 +47,8 @@ type tempFileState struct {
 // tempFileRun follows a temporary file through the statements of a method.
 type tempFileRun struct {
 	v *PHPVisitor
-	// creations are the calls that create a file at this path
-	creations []*sitter.Node
+	// creations are the start and end of the calls that create a file at this path, in order
+	creations [][2]uint
 	// lists are the locals holding the path in an array ($paths[] = $path)
 	lists map[string]bool
 	// private is true when only the class itself receives what the method returns
@@ -65,7 +66,11 @@ type tempFileRun struct {
 // isTempFileCleaned reports whether every way out of the method, once the file exists, deletes it,
 // moves it to its destination, or hands it over.
 func (v *PHPVisitor) isTempFileCleaned(scope, body *sitter.Node, cand tempFileCandidate, creations []*sitter.Node) bool {
-	run := &tempFileRun{v: v, creations: creations, private: v.isNonPublicMethod(scope)}
+	run := &tempFileRun{v: v, private: v.isNonPublicMethod(scope)}
+	for _, creation := range creations {
+		run.creations = append(run.creations, [2]uint{creation.StartByte(), creation.EndByte()})
+	}
+	slices.SortFunc(run.creations, func(a, b [2]uint) int { return cmp.Compare(a[0], b[0]) })
 	run.lists = v.listsHolding(body, cand)
 	run.exit(run.block(body, tempFileState{reachable: true, target: cand}))
 	return !run.leaked && (!run.unlinkedLate || run.guaranteed)
@@ -397,12 +402,11 @@ func (r *tempFileRun) catchesAll(clause *sitter.Node) bool {
 }
 
 func (r *tempFileRun) createdIn(n *sitter.Node) bool {
-	for _, creation := range r.creations {
-		if n != nil && creation.StartByte() >= n.StartByte() && creation.EndByte() <= n.EndByte() {
-			return true
-		}
+	if n == nil {
+		return false
 	}
-	return false
+	next, _ := r.creationFrom(n.StartByte())
+	return next < len(r.creations) && r.creations[next][1] <= n.EndByte()
 }
 
 func (r *tempFileRun) switchStatement(n *sitter.Node, st tempFileState) tempFileState {
@@ -567,7 +571,13 @@ func (r *tempFileRun) apply(n *sitter.Node, st tempFileState) tempFileState {
 }
 
 func (r *tempFileRun) isCreation(call *sitter.Node) bool {
-	return slices.ContainsFunc(r.creations, func(creation *sitter.Node) bool { return sameNode(call, creation) })
+	at, found := r.creationFrom(call.StartByte())
+	return found && r.creations[at][1] == call.EndByte() && strings.HasSuffix(call.Kind(), "call_expression")
+}
+
+// creationFrom finds the first creation at or after an offset, and whether it starts there.
+func (r *tempFileRun) creationFrom(offset uint) (int, bool) {
+	return slices.BinarySearchFunc(r.creations, offset, func(creation [2]uint, at uint) int { return cmp.Compare(creation[0], at) })
 }
 
 // writesTo reports a call that creates the file again once it is deleted.
