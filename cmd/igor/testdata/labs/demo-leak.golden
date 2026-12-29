@@ -1,3 +1,4 @@
+src/Controller/LeakDemoController.php | App\Controller\LeakDemoController::closureDispatcherLeak | ERROR | Mutation detected on an injected dependency ($this->eventDispatcher). Risk of State Leak in a worker.
 src/Controller/LeakDemoController.php | App\Controller\LeakDemoController::closureDispatcherLeak | ERROR | Potential Memory Leak: Injection of a closure capturing local state into a shared service.
 src/Controller/LeakDemoController.php | App\Controller\LeakDemoController::closureLeak | ERROR | Potential Memory Leak: Injection of a closure capturing local state into a shared service.
 src/Controller/LeakDemoController.php | App\Controller\LeakDemoController::dependencyMutation | WARNING | Mutation detected on an injected dependency ($this->shippingOptions). Risk of State Leak in a worker.

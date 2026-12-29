@@ -70,7 +70,7 @@ A WARNING means igor could not read the method and goes by its name. That happen
 
 **False positive**: the dependency is reset between requests. Igor already ignores dependencies it knows are resettable (Symfony `kernel.reset`), but without the container map it cannot know.
 
-For a WARNING, the method may keep nothing in the object (it only writes to a database, a cache or an API). In that case, add the finding to the baseline. Calls on objects of a safe namespace (`$this->getEntityManager()->persist()`, an injected Doctrine `Connection`, the session or the current request reached from the `RequestStack`) never count, nor do calls on a `DateTimeImmutable` in the method igor reads.
+For a WARNING, the method may keep nothing in the object (it only writes to a database, a cache or an API). In that case, add the finding to the baseline. Calls on objects of a safe namespace that only touch per-request, query or UnitOfWork state (`$this->getEntityManager()->persist()`, an injected Doctrine `Connection`, the session or the current request reached from the `RequestStack`) never count, nor do calls on a `DateTimeImmutable` in the method igor reads; persistent mutations on shared framework singletons (Doctrine `FilterCollection`, `EventManager` and `Configuration`, `Twig\Environment`, `EventDispatcher`, `RequestContext`) stay errors unless restored in `finally`.
 
 ## DetectClosureStateLeak
 

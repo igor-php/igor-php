@@ -550,7 +550,7 @@ func (a *Auditor) pushDepCall(node stateNode, owner string, dep analyzer.MethodC
 	if c == "" && dep.Property != "" {
 		c = a.propertyClassOn(node.receiver, owner, dep.Property)
 	}
-	if c != "" && a.IsSafeNamespace(c) {
+	if c != "" && a.IsSafeNamespace(c) && !analyzer.IsPersistentFrameworkDepCall(c, dep.Method) {
 		// $this->connection->insert(): the injected dependency rule does not report a call on
 		// a class of a safe namespace, so it does not count one level down either
 		return true

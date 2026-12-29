@@ -176,7 +176,7 @@ func (v *PHPVisitor) walk(n *sitter.Node) {
 	nodeType := n.Kind()
 
 	oldClass, oldMethod, oldIsRes, oldIsReadonly, oldReadonlyProps, oldDeclaredProps, oldIsWorkerSafeClass, oldIsWorkerSafeMethod, oldFinallyCleaned := v.curClass, v.curMethod, v.isReset, v.isReadonlyClass, v.readonlyProps, v.declaredProps, v.isWorkerSafeClass, v.isWorkerSafeMethod, v.finallyCleaned
-	oldSaveRestore, oldEndOfRequest, oldCleared := v.saveRestore, v.inEndOfRequestListener, v.endOfRequestCleared
+	oldSaveRestore, oldEndOfRequest, oldCleared, oldLocalVarTypes := v.saveRestore, v.inEndOfRequestListener, v.endOfRequestCleared, v.localVarTypes
 	oldDoctrineEntityProps, oldDoctrineEntityOrder := v.doctrineEntityProps, v.doctrineEntityOrder
 	v.leaveListenerForCallback(nodeType)
 	leaveGlobalScope := v.enterGlobalScope(n)
@@ -231,7 +231,7 @@ func (v *PHPVisitor) walk(n *sitter.Node) {
 		v.endOfRequestCleared, v.doctrineEntityProps, v.doctrineEntityOrder = oldCleared, oldDoctrineEntityProps, oldDoctrineEntityOrder
 	case "method_declaration", "function_definition":
 		v.curMethod, v.isWorkerSafeMethod, v.finallyCleaned = oldMethod, oldIsWorkerSafeMethod, oldFinallyCleaned
-		v.saveRestore = oldSaveRestore
+		v.saveRestore, v.localVarTypes = oldSaveRestore, oldLocalVarTypes
 	}
 	v.inEndOfRequestListener = oldEndOfRequest
 	leaveGlobalScope()
@@ -401,6 +401,7 @@ func (v *PHPVisitor) handleMethodOrFunction(n *sitter.Node, nodeType string) {
 	v.inEndOfRequestListener = nodeType == "method_declaration" && v.isEndOfRequestListener(n)
 	v.finallyCleaned = make(map[string]bool)
 	v.localSharedVars = make(map[string]bool)
+	v.localVarTypes = make(map[string]string)
 	v.globalVars = make(map[string]bool)
 	v.localWrapperVars = make(map[string]bool)
 	v.preScanFinallyCleanups(n)
@@ -1497,11 +1498,17 @@ func (v *PHPVisitor) isTransientOrEphemeral(leftContent, leftLower, rightLower, 
 					// Save type in local variable tracking: a return type is already fully qualified
 					v.localVarTypes[leftContent] = "\\" + retType
 
-					// If the return type is not a shared service, it is transient!
-					if !v.engine.IsSharedService(retType) {
+					// If the return type is not a shared service (and not a persistent sub-object of a
+					// framework singleton), it is transient!
+					if !isPersistentFrameworkStateType(retType) && !v.engine.IsSharedService(retType) {
 						return true
 					}
 				}
+			}
+		}
+		if _, known := v.localVarTypes[leftContent]; !known {
+			if inferred := v.inferFrameworkGetterType(right); inferred != "" {
+				v.localVarTypes[leftContent] = "\\" + inferred
 			}
 		}
 	}
@@ -1953,6 +1960,9 @@ func (v *PHPVisitor) handleMethodCall(n *sitter.Node) {
 	// 2. Check if the object/chain starts with a property of the current class ($this->propertyName)
 	propName, isProp := v.resolveRootProperty(obj)
 	if !isProp {
+		if rootCall, ok := v.rootCallOnThis(obj); ok && v.isPersistentFrameworkMutation(obj, v.resolveCallReceiverFQCN(obj, ""), methodName) {
+			v.detectSingletonMutation(n, rootCall+"()", methodName, false)
+		}
 		return
 	}
 
@@ -2003,29 +2013,17 @@ func (v *PHPVisitor) detectSingletonMutation(n *sitter.Node, propName, methodNam
 		return
 	}
 
-	// Otherwise, check if the injected type implements ResetInterface in the Symfony container
-	isResettable := false
-	typeName, hasType := v.mutatedReceiverType(n, propName)
-
-	if hasType {
-		fqcn := v.typeClass(typeName)
-		if v.engine != nil {
-			if v.engine.IsSafeNamespace(fqcn) {
-				isResettable = true
-			} else if v.engine.IsResettable(fqcn) {
-				if isDoctrineManager(fqcn) {
-					obj := n.ChildByFieldName("object")
-					if obj != nil && v.isDirectReference(obj) && isUnitOfWorkLifecycleMethod(methodName) {
-						isResettable = true
-					} else {
-						isResettable = false
-					}
-				} else {
-					isResettable = true
-				}
-			}
-		}
+	// Otherwise, check if the injected type is safe or implements ResetInterface in the Symfony container.
+	// Persistent mutations on shared framework singletons (Doctrine FilterCollection/EventManager/Configuration,
+	// Twig\Environment, EventDispatcher, RequestContext) must still be flagged even under safe_namespaces.
+	obj := n.ChildByFieldName("object")
+	var rootFQCN string
+	if typeName, hasType := v.mutatedReceiverType(n, propName); hasType {
+		rootFQCN = v.typeClass(typeName)
 	}
+	receiverFQCN := v.resolveCallReceiverFQCN(obj, rootFQCN)
+	knownFrameworkLeak := v.isPersistentFrameworkMutation(obj, receiverFQCN, methodName)
+	isResettable := !knownFrameworkLeak && v.isSafeOrResettableDependencyCall(obj, rootFQCN, methodName)
 
 	if isResettable {
 		v.markSourceCall(n, methodName, SourceExempt)
@@ -2036,13 +2034,31 @@ func (v *PHPVisitor) detectSingletonMutation(n *sitter.Node, propName, methodNam
 		mark := v.addFinding(n, symbol.RuleSingletonMutation, msg, v.hint("dependency_mutation", "Avoid modifying injected dependencies at runtime, or use a ResetInterface."), "ERROR")
 		v.markSourceCall(n, methodName, mark)
 		// The method name is only a guess: let the auditor drop the finding once it has read that method
-		if len(v.findings) > before && isDirectProp && !v.localSharedVars["$"+propName] {
+		if len(v.findings) > before && isDirectProp && !v.localSharedVars["$"+propName] && !knownFrameworkLeak {
 			if class := v.propertyClass(propName); class != "" {
 				shared, unknown := v.sharedArgPositions(n)
 				v.findings[before].Callee = &symbol.CallRef{Class: class, Method: methodName, SharedArgs: shared, UnknownArgs: unknown}
 			}
 		}
 	}
+}
+
+func (v *PHPVisitor) isSafeOrResettableDependencyCall(obj *sitter.Node, rootFQCN, methodName string) bool {
+	if v.engine == nil || rootFQCN == "" {
+		return false
+	}
+	if isDoctrineManager(rootFQCN) {
+		if !v.engine.IsSafeNamespace(rootFQCN) && !v.engine.IsResettable(rootFQCN) {
+			return false
+		}
+		if obj != nil && v.isDirectReference(obj) {
+			return isUnitOfWorkLifecycleMethod(methodName)
+		}
+		// Chained non-persistent calls on an EntityManager (e.g. $this->em->getCache()->clear()) are
+		// only treated as safe when Doctrine\ itself is in safe_namespaces.
+		return v.engine.IsSafeNamespace(rootFQCN)
+	}
+	return v.engine.IsSafeNamespace(rootFQCN) || v.engine.IsResettable(rootFQCN)
 }
 
 // detectClosureStateLeak flags anonymous functions capturing local scope via use() passed as arguments to singleton dependencies.
@@ -2300,8 +2316,9 @@ func (v *PHPVisitor) isChainBrokenByMemberCall(curr *sitter.Node) bool {
 		if receiverClass != "" {
 			retType := v.engine.GetMethodReturnType(receiverClass, methodName)
 			if retType != "" {
-				// If the return type is NOT a shared service, it breaks the taint chain!
-				if !v.engine.IsSharedService(retType) {
+				// If the return type is NOT a shared service (and not a persistent sub-object of a
+				// framework singleton), it breaks the taint chain!
+				if !isPersistentFrameworkStateType(retType) && !v.engine.IsSharedService(retType) {
 					return true
 				}
 			}
@@ -2327,18 +2344,8 @@ func isTaintBreakerMethod(methodName string) bool {
 func hasMutationPrefix(methodName string) bool {
 	prefixes := []string{"add", "set", "push", "register", "append", "disable", "enable", "clear", "remove"}
 	for _, prefix := range prefixes {
-		if strings.HasPrefix(methodName, prefix) {
-			// Ensure the prefix is properly bounded (e.g., camelCase/PascalCase) to avoid false positives like "settle" or "address"
-			if len(methodName) == len(prefix) {
-				return true
-			}
-			nextChar := methodName[len(prefix)]
-			if nextChar >= 'A' && nextChar <= 'Z' {
-				return true
-			}
-			if nextChar == '_' {
-				return true
-			}
+		if hasBoundedPrefix(methodName, prefix) {
+			return true
 		}
 	}
 	return false
