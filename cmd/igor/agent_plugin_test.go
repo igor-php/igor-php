@@ -108,7 +108,7 @@ func TestAgentPluginMarkdownFiles(t *testing.T) {
 
 	// Every reference the skill points to must exist.
 	body, _ := os.ReadFile(filepath.Join(skillDir, "SKILL.md"))
-	for _, ref := range regexp.MustCompile("references/[a-z-]+\\.md").FindAllString(string(body), -1) {
+	for _, ref := range regexp.MustCompile(`references/[a-z-]+\.md`).FindAllString(string(body), -1) {
 		if _, err := os.Stat(filepath.Join(skillDir, ref)); err != nil {
 			t.Errorf("SKILL.md points to %s, which does not exist", ref)
 		}

@@ -1066,8 +1066,7 @@ func (v *PHPVisitor) extractFunctionUse(n *sitter.Node, shadowed map[string]bool
 		}
 	}
 
-	var processClause func(clause *sitter.Node)
-	processClause = func(clause *sitter.Node) {
+	processClause := func(clause *sitter.Node) {
 		isClauseFunction := isDeclFunction
 		for i := uint(0); i < clause.ChildCount(); i++ {
 			if clause.Child(i).Kind() == "function" {
