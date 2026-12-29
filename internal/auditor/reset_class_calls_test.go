@@ -20,6 +20,7 @@ func TestResolveDependencyMutations_InResettableClass(t *testing.T) {
 		{"clean", callDropped, "", "setStatus() changes only the order it is given"},
 		{"freshArgument", callDropped, "", "reset() clears the order it passes"},
 		{"keptArgument", "ERROR", "", "setStatus() changes an order the service keeps"},
+		{"nestedArgument", "ERROR", "", "reset() clears $this->order, not the one of the holder"},
 		{"keptVouched", "ERROR", "", "#[WorkerSafe] vouches for the manager, not for the order the caller keeps"},
 		{"vouched", callDropped, "", "setRow() is #[WorkerSafe]"},
 		{"unvouched", "ERROR", "", "setUnvouched() binds a property by reference, which nothing reports there"},

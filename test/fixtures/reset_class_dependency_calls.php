@@ -45,6 +45,13 @@ final class SalesOrderManager extends OrderManager
 {
 }
 
+final class OrderHolder
+{
+    public function __construct(public readonly Order $order)
+    {
+    }
+}
+
 interface Unread
 {
     public function setValue(string $value): void;
@@ -64,6 +71,8 @@ final class FixedFacade implements ResetInterface
         private readonly Unread $unread,
         #[WorkerSafe] private readonly Unread $vouchedProperty,
         private readonly Order $kept,
+        private readonly OrderManager $nestedArgument,
+        private readonly OrderHolder $holder,
     ) {
     }
 
@@ -86,6 +95,11 @@ final class FixedFacade implements ResetInterface
     public function keptArgument(): void
     {
         $this->keptArgument->setStatus($this->kept, 'a');
+    }
+
+    public function nestedArgument(): void
+    {
+        $this->nestedArgument->setStatus($this->holder->order, 'a');
     }
 
     public function keptVouched(): void

@@ -73,8 +73,9 @@ func (v *PHPVisitor) dependencyCallee(n *sitter.Node, prop, method string) *symb
 	if v.isReset && len(shared) > 0 && !unknown {
 		args, props := n.ChildByFieldName("arguments"), map[int]string{}
 		for _, pos := range shared {
-			if name, ok := v.isPropertyFetchOnThis(lastNamedChild(args.NamedChild(uint(pos)))); ok {
-				props[pos] = name
+			// Not $this->holder->order, which clearing $this->order leaves as is
+			if arg := lastNamedChild(args.NamedChild(uint(pos))); v.isThisProperty(arg) {
+				props[pos] = v.getContent(arg.ChildByFieldName("name"))
 			}
 		}
 		v.resetClassArgs = append(v.resetClassArgs, calleeArgs{callee, props})
