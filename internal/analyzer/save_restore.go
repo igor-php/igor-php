@@ -667,8 +667,7 @@ func (v *PHPVisitor) scanOutputBufferCleanups(body *sitter.Node, sr *saveRestore
 				levelSaves = append(levelSaves, localCallSave{local: v.getContent(left), assign: n, call: right, end: n.EndByte()})
 			}
 		case "function_call_expression":
-			if v.builtinName(n) == "ob_start" && !hasVariadicPlaceholder(n) && enclosingFinally(n, sr.method) == nil && countArguments(n) < 3 {
-				// The third argument of ob_start() may forbid closing the buffer
+			if v.builtinName(n) == "ob_start" && !hasVariadicPlaceholder(n) && enclosingFinally(n, sr.method) == nil && !v.setsBufferFlags(n) {
 				starts = append(starts, n)
 			}
 		}
@@ -699,6 +698,25 @@ func (v *PHPVisitor) scanOutputBufferCleanups(body *sitter.Node, sr *saveRestore
 	walkFinallyRestores(body, isRestore, func(w, fin, tryStmt *sitter.Node) {
 		v.checkObCleanupNode(w, fin, tryStmt, starts, paired, levelSaves, sr)
 	})
+}
+
+// setsBufferFlags reports an ob_start() that passes flags, its third argument: they may forbid closing
+// the buffer.
+func (v *PHPVisitor) setsBufferFlags(start *sitter.Node) bool {
+	args := start.ChildByFieldName("arguments")
+	if args == nil || countArguments(start) >= 3 {
+		return true
+	}
+	for i := uint(0); i < args.NamedChildCount(); i++ {
+		arg := args.NamedChild(i)
+		if name := arg.ChildByFieldName("name"); name != nil && v.getContent(name) == "flags" {
+			return true
+		}
+		if hasChildKind(arg, "variadic_unpacking") {
+			return true
+		}
+	}
+	return false
 }
 
 // reopensBuffer matches ob_end_clean(); ob_start();: as many buffers are open after as before, unless
@@ -746,7 +764,7 @@ func (v *PHPVisitor) checkObCleanupNode(w, fin, tryStmt *sitter.Node, starts []*
 
 func (v *PHPVisitor) obLevelCleanupSave(ws, fin, tryStmt *sitter.Node, saves []localCallSave, assigns map[string][]uint, method *sitter.Node) (localCallSave, bool) {
 	local := v.obLevelConditionLocal(method, ws, fin)
-	if local == "" || !v.loopBodyClosesBuffer(ws.ChildByFieldName("body")) {
+	if local == "" || !v.loopBodyClosesBuffer(method, ws.ChildByFieldName("body")) {
 		return localCallSave{}, false
 	}
 	save, ok := lastCallSaveBefore(saves, local, "", ws.StartByte())
@@ -777,13 +795,13 @@ func (v *PHPVisitor) obLevelConditionLocal(method, ws, fin *sitter.Node) string 
 	return ""
 }
 
-func (v *PHPVisitor) loopBodyClosesBuffer(loopBody *sitter.Node) bool {
+func (v *PHPVisitor) loopBodyClosesBuffer(method, loopBody *sitter.Node) bool {
 	if loopBody == nil || exitsBetween(loopBody, loopBody.StartByte(), loopBody.EndByte()) {
 		return false
 	}
 	closes := false
 	walkSameScope(loopBody, func(c *sitter.Node) {
-		if !closes && v.isObCloseCall(c) && v.restoreRunsWhenNeeded(c, loopBody, nil, false) {
+		if !closes && v.isObCloseCall(c) && v.restoreIsReached(method, c, loopBody) {
 			closes = true
 		}
 	})

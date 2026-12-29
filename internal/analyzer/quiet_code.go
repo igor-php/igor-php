@@ -2,6 +2,7 @@ package analyzer
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 
 	sitter "github.com/tree-sitter/go-tree-sitter"
@@ -95,11 +96,20 @@ func (v *PHPVisitor) mayDivideByZero(n *sitter.Node) bool {
 	if op == nil || right == nil {
 		return false
 	}
+	number := strings.ReplaceAll(v.getContent(right), "_", "")
 	switch v.getContent(op) {
-	case "/", "%", "/=", "%=":
-		return (right.Kind() != "integer" && right.Kind() != "float") || strings.Trim(v.getContent(right), "0._") == ""
+	case "/", "/=":
+		if right.Kind() == "float" {
+			f, err := strconv.ParseFloat(number, 64)
+			return err != nil || f == 0
+		}
+	case "%", "%=":
+		// 10 % 0.5 divides by zero too: the operands are read as integers
+	default:
+		return false
 	}
-	return false
+	i, err := strconv.ParseInt(number, 0, 64)
+	return right.Kind() != "integer" || err != nil || i == 0
 }
 
 // restoreIsReached reports a restore that its finally block always reaches: it depends on no

@@ -271,6 +271,64 @@ class BalancedState
         }
     }
 
+    public function notRemovableByName(): void
+    {
+        ob_start(flags: 0); // reported: these flags forbid closing the buffer
+        try {
+            $this->render();
+        } finally {
+            ob_end_clean();
+        }
+    }
+
+    public function chunked(): void
+    {
+        ob_start(chunk_size: 4096);
+        try {
+            $this->render();
+        } finally {
+            ob_end_clean();
+        }
+    }
+
+    public function loopBodyMayThrow(): void
+    {
+        $level = ob_get_level();
+        ob_start(); // reported: render() may throw before the close
+        try {
+            $this->render();
+        } finally {
+            while (ob_get_level() > $level) {
+                $this->render();
+                ob_end_clean();
+            }
+        }
+    }
+
+    public function hexadecimalZero(): string
+    {
+        ob_start(); // reported: DivisionByZeroError
+        echo 100 / 0x0;
+
+        return ob_get_clean();
+    }
+
+    public function moduloByAFraction(): string
+    {
+        ob_start(); // reported: DivisionByZeroError, 0.5 is read as 0
+        echo 100 % 0.5;
+
+        return ob_get_clean();
+    }
+
+    public function divisionByAFraction(int $count): string
+    {
+        ob_start();
+        echo $count / 0.5;
+
+        return ob_get_clean();
+    }
+
     public function innerBufferClosedBeforeTheTry(): void
     {
         ob_start();
