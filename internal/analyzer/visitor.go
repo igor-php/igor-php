@@ -1448,6 +1448,12 @@ func (v *PHPVisitor) handleAssignment(n *sitter.Node) {
 				if typeName, exists := v.localVarTypes[rightContent]; exists {
 					v.localVarTypes[leftContent] = typeName
 				}
+			} else if right.Kind() == "scoped_call_expression" {
+				// Whatever the variable held before is gone, even when the new type is unknown
+				delete(v.localVarTypes, leftContent)
+				if retType := v.staticCallReturnType(right); retType != "" {
+					v.localVarTypes[leftContent] = "\\" + retType
+				}
 			}
 
 			if v.isTransientOrEphemeral(leftContent, leftLower, rightLower, rightContent, right) {
@@ -1560,7 +1566,38 @@ func (v *PHPVisitor) resolveReceiverType(n *sitter.Node) string {
 		}
 	}
 
+	// Case 4: static call, e.g. Rows::fromList()
+	if kind == "scoped_call_expression" {
+		return v.staticCallReturnType(n)
+	}
+
 	return ""
+}
+
+// staticCallReturnType returns the declared return type of Foo::method(), self::method() or
+// static::method(), or "" when it is unknown.
+func (v *PHPVisitor) staticCallReturnType(call *sitter.Node) string {
+	scope, name := call.ChildByFieldName("scope"), call.ChildByFieldName("name")
+	if v.engine == nil || scope == nil || name == nil || name.Kind() != "name" {
+		return ""
+	}
+	class := v.getContent(scope)
+	switch strings.ToLower(class) {
+	case "self", "static":
+		class = v.curClass
+		if v.namespace != "" {
+			class = v.namespace + "\\" + v.curClass
+		}
+	case "parent":
+		return ""
+	default:
+		if scope.Kind() != "name" && scope.Kind() != "qualified_name" {
+			// $class::method()
+			return ""
+		}
+		class = v.resolveFQCN(class)
+	}
+	return v.engine.GetMethodReturnType(class, v.getContent(name))
 }
 
 // isRightSideShared reports whether an assigned value is the shared service's own state: $this,
@@ -2109,6 +2146,8 @@ func (v *PHPVisitor) findClosures(node *sitter.Node, ref symbol.ClosureArgRef) {
 				v.findings[before].ClosureArg = &arg
 			}
 		}
+		// The closures in its body are passed to other calls, which are checked on their own
+		return
 	case "object_creation_expression":
 		// new ArrayModifier($source, ['rates' => $closure]): the constructor receives the closure,
 		// and the call receives the object

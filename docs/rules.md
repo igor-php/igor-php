@@ -73,6 +73,8 @@ Passing anonymous functions that capture local variables (`use ($var)`) to share
 
 Igor reads the called method, in `vendor/` and safe namespaces too, resolving an interface to the service behind it through the container map: a method that stores the closure keeps the error, a method that only calls it (`wrapInTransaction()`, a `runNow()` of yours) drops the finding.
 
+The receiver can be a local variable: igor takes its type from the property, the method or the static factory (`$rows = Rows::fromList(...)`) it comes from, when that one declares its type. A closure nested in the body of another closure is judged on the call it is passed to.
+
 A closure given to a constructor in the arguments (`$this->mapper->map(..., new ArrayModifier($source, [$closure]))`) is judged in that constructor first: one that only calls it drops the finding, one that stores it in the new object leaves the decision to what the call does with the object.
 
 When the method cannot be read (interface without a container map, abstract class, untyped property, named argument), a name that registers a callback (`add*`, `register*`, `on*`, `listen*`, `subscribe*`…) keeps the error and any other becomes a warning.
