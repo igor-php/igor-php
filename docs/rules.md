@@ -125,6 +125,8 @@ An entry written through the local (`$item[] = $line`) counts too, because igor 
 
 A destructuring that writes a property or an entry counts as the plain assignment does. `[$item->active, $item->label] = $row` through such a local makes the method count as changing state, like `$item->active = false`. `[$person->first, $person->last] = explode(' ', $name, 2)` is a change to the `$person` parameter. A property of an object the method built (`$fresh = new Item()`) and an entry of an array parameter passed by value (`[$options['tmp']] = [1]`) change nothing shared.
 
+Keyed memoization writes to `$this->prop[$key]` or `self::$prop[$key]` (including nested list population `$this->prop[$key][] = ...`) keep their `StateMutation` finding and carry `category: cache` with `cache_key` when the property name contains `cache` or `memo`, when the entry is computed once with `??=`, or when the method guards the write with an `isset()` or `array_key_exists()` memoization check.
+
 ### Stale Request Dependency (`StaleDependency`)
 
 **Impact:** 🔴 Critical
