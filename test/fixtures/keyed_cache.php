@@ -153,6 +153,18 @@ class Caches
         return $this->items[$k];
     }
 
+    public function objectCounter(string $k): object
+    {
+        $hit = $this->items[$k] ?? null;
+        if ($hit === null) {
+            $hit = new \stdClass();
+            $this->items[$k] = $hit; // mutation
+        }
+        $hit->count++;
+
+        return $hit;
+    }
+
     public function exitsBeforeTheReturn(string $k): string
     {
         if (!isset($this->items[$k])) {

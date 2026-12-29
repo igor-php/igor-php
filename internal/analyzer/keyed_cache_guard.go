@@ -370,10 +370,15 @@ func (v *PHPVisitor) readPopulatesOnMiss(index *methodGuards, block *guardBlock,
 	if !v.returnsEntry(after, guard) {
 		return false
 	}
-	updated := slices.ContainsFunc(index.writes[guard.ref.stateKey()], func(w byteRange) bool {
-		return w.start >= guard.ifStmt.EndByte() && w.start < after.EndByte()
-	})
-	return !updated && !v.keyChanges(index, guard.ref.keyNodes, from, after.EndByte())
+	// $hit->count++ updates the entry as well as $this->items[$k]->count++
+	for _, name := range []string{guard.ref.stateKey(), guard.local} {
+		if slices.ContainsFunc(index.writes[name], func(w byteRange) bool {
+			return w.start >= guard.ifStmt.EndByte() && w.start < after.EndByte()
+		}) {
+			return false
+		}
+	}
+	return !v.keyChanges(index, guard.ref.keyNodes, from, after.EndByte())
 }
 
 // isTernaryCacheGuard matches `isset($this->p[$k]) ? $this->p[$k] : ($this->p[$k] = ...)` and its
