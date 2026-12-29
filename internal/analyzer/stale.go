@@ -464,9 +464,7 @@ func (s *staleConstructorScan) trackForeach(n *sitter.Node) {
 	if !stale && (!runsOnEveryPath(n) || !isNonEmptyArrayLiteral(unwrapStaleParens(source))) {
 		return
 	}
-	// The value keeps the last element: a service that gives per-request state, or the auth() guard
-	last := lastArrayElement(unwrapStaleParens(source))
-	class, auth := s.directExtractorClass(last), s.isLaravelAuthReceiver(unwrapStaleParens(last))
+	class, auth := s.arrayExtractor(unwrapStaleParens(source))
 	for _, local := range s.foreachLocals(n) {
 		delete(s.localExtractors, local)
 		delete(s.authLocals, local)
@@ -488,15 +486,20 @@ func (s *staleConstructorScan) trackForeach(n *sitter.Node) {
 	}
 }
 
-// lastArrayElement returns the value of the last element of an array literal.
-func lastArrayElement(array *sitter.Node) *sitter.Node {
+// arrayExtractor reports what the elements of an array literal give the value of a loop over it: a
+// service with per-request state, or the auth() guard. Any element counts, as the body runs on each.
+func (s *staleConstructorScan) arrayExtractor(array *sitter.Node) (class string, auth bool) {
 	if array == nil || array.Kind() != "array_creation_expression" {
-		return nil
+		return "", false
 	}
-	if last := lastNamedChild(array); last != nil {
-		return lastNamedChild(last)
+	for i := uint(0); i < array.NamedChildCount(); i++ {
+		element := lastNamedChild(array.NamedChild(i))
+		if class == "" {
+			class = s.directExtractorClass(element)
+		}
+		auth = auth || s.isLaravelAuthReceiver(unwrapStaleParens(element))
 	}
-	return nil
+	return class, auth
 }
 
 // foreachLocals names the variables a foreach writes, through a destructuring or a reference too.

@@ -27,6 +27,7 @@ class ExtractsInConstructor
     private $lastName;
     private $loopedLocale;
     private $stack;
+    private $firstLocale;
 
     public function __construct(RequestStack $requestStack)
     {
@@ -55,6 +56,9 @@ class ExtractsInConstructor
         }
         $this->loopedLocale = $requestStack->getCurrentRequest()?->getLocale(); // reported
 
+        foreach ([$requestStack, null] as $maybe) {
+            $this->firstLocale = $maybe?->getCurrentRequest()?->getLocale(); // reported
+        }
         $service = request('tenant');
         foreach ([$requestStack] as $service) {
         }
