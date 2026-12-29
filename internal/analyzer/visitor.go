@@ -2,6 +2,7 @@ package analyzer
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -180,6 +181,7 @@ func (v *PHPVisitor) walk(n *sitter.Node) {
 	oldDoctrineEntityProps, oldDoctrineEntityOrder := v.doctrineEntityProps, v.doctrineEntityOrder
 	v.leaveListenerForCallback(nodeType)
 	leaveGlobalScope := v.enterGlobalScope(n)
+	applyLocalType := func() {}
 
 	switch nodeType {
 	case "namespace_definition":
@@ -189,7 +191,7 @@ func (v *PHPVisitor) walk(n *sitter.Node) {
 	case "method_declaration", "function_definition":
 		v.handleMethodOrFunction(n, nodeType)
 	case "assignment_expression", "augmented_assignment_expression":
-		v.handleAssignment(n)
+		applyLocalType = v.deferLocalType(n, func() { v.handleAssignment(n) })
 		v.bindDestructuredGlobals(n)
 	case "update_expression", "foreach_statement":
 		v.handleMutation(n)
@@ -235,6 +237,7 @@ func (v *PHPVisitor) walk(n *sitter.Node) {
 	}
 	v.inEndOfRequestListener = oldEndOfRequest
 	leaveGlobalScope()
+	applyLocalType()
 }
 
 func (v *PHPVisitor) handleStaticVariableDeclaration(n *sitter.Node) {
@@ -258,7 +261,7 @@ func (v *PHPVisitor) handleTypeDeclaration(n *sitter.Node) {
 
 // enterGlobalScope gives each function its own set of `global` variables: `global $x;` binds $x in
 // that function only, and an arrow function captures the enclosing variables by value. A closure
-// keeps the ones it captures by reference (use (&$x)). The returned function restores the
+// keeps the ones it captures by reference (use (&$x)). Its local variables have their own types. The returned function restores the
 // enclosing set.
 func (v *PHPVisitor) enterGlobalScope(n *sitter.Node) func() {
 	switch n.Kind() {
@@ -266,9 +269,47 @@ func (v *PHPVisitor) enterGlobalScope(n *sitter.Node) func() {
 	default:
 		return func() {}
 	}
-	enclosing := v.globalVars
+	enclosing, enclosingTypes := v.globalVars, v.localVarTypes
 	v.globalVars = v.globalsCapturedByReference(n, enclosing)
-	return func() { v.globalVars = enclosing }
+	v.localVarTypes = v.localTypesIn(n)
+	return func() { v.globalVars, v.localVarTypes = enclosing, enclosingTypes }
+}
+
+// localTypesIn copies the types of the local variables for a closure: what it assigns stays its
+// own, and its parameters hide the variables of the same name.
+func (v *PHPVisitor) localTypesIn(fn *sitter.Node) map[string]string {
+	types := maps.Clone(v.localVarTypes)
+	params := fn.ChildByFieldName("parameters")
+	for i := uint(0); params != nil && i < params.NamedChildCount(); i++ {
+		if name := params.NamedChild(i).ChildByFieldName("name"); name != nil {
+			delete(types, v.getContent(name))
+		}
+	}
+	return types
+}
+
+// deferLocalType runs handle, which records the type an assignment gives to a local variable, and
+// puts the previous type back: the right side still reads the old value. The returned function
+// applies the new type.
+func (v *PHPVisitor) deferLocalType(assignment *sitter.Node, handle func()) func() {
+	left := assignment.ChildByFieldName("left")
+	if left == nil || left.Kind() != "variable_name" {
+		handle()
+		return func() {}
+	}
+	local := v.getContent(left)
+	set := func(typeName string, known bool) {
+		if known {
+			v.localVarTypes[local] = typeName
+		} else {
+			delete(v.localVarTypes, local)
+		}
+	}
+	before, hadType := v.localVarTypes[local]
+	handle()
+	after, hasType := v.localVarTypes[local]
+	set(before, hadType)
+	return func() { set(after, hasType) }
 }
 
 // globalsCapturedByReference lists the enclosing global variables in the use (&$x) of a closure.

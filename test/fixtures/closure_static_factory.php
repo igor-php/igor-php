@@ -117,6 +117,32 @@ final class ReportController
         });
     }
 
+    // Reported: another $rows, in a closure, does not replace the one of the method
+    public function keptPastClosure(string $prefix): void
+    {
+        $rows = Registry::fromList($this->loadRows());
+        $unused = function (): void {
+            $rows = null;
+        };
+        $rows->keepPage(function (array $rows) use ($prefix): array {
+            return [$prefix];
+        });
+    }
+
+    // Reported: keepPage() runs on the object $rows held before the assignment
+    public function keptInAssignment(string $prefix): void
+    {
+        $rows = Registry::fromList($this->loadRows());
+        $rows = $this->wrapUntyped($rows->keepPage(function (array $rows) use ($prefix): array {
+            return [$prefix];
+        }));
+    }
+
+    private function wrapUntyped($value)
+    {
+        return $value;
+    }
+
     // Reported: the property declares no type either
     public function replacedByProperty(string $prefix): void
     {
