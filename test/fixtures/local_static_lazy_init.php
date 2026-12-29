@@ -195,6 +195,41 @@ final class StatelessLocalStatics
         }
     }
 
+    public function runOnceAfterEarlyReturn(string $message): bool
+    {
+        static $done; // reported
+        if ($done) {
+            return $done;
+        }
+        error_log($message);
+
+        return $done = true;
+    }
+
+    public function runOnceBeforeTheReturn(string $message): bool
+    {
+        static $done; // reported
+        if ($done) {
+            return $done;
+        }
+        $done = true;
+        error_log($message);
+
+        return $done;
+    }
+
+    public function earlyReturnThenAssign(): Parser
+    {
+        static $parser; // not reported
+        if ($parser) {
+            return $parser;
+        }
+        // Built once
+        $parser = new Parser();
+
+        return $parser;
+    }
+
     public function clock(): \DateTimeImmutable
     {
         static $now = null; // reported

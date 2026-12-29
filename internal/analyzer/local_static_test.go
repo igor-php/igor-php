@@ -270,6 +270,27 @@ func TestPHPVisitor_LocalStaticScanIsBounded(t *testing.T) {
 	}
 }
 
+func TestPHPVisitor_LocalStaticsPerFunctionAreBounded(t *testing.T) {
+	var code strings.Builder
+	code.WriteString("<?php\n")
+	for _, name := range []string{"first", "second"} {
+		fmt.Fprintf(&code, "function %s() {\n", name)
+		for i := range maxStaticsPerFunction + 1 {
+			fmt.Fprintf(&code, "    static $parser%d = null; $parser%d ??= new Parser();\n", i, i)
+		}
+		code.WriteString("}\n")
+	}
+	p := sitter.NewParser()
+	_ = p.SetLanguage(sitter.NewLanguage(php.LanguagePHP()))
+	tree := p.Parse([]byte(code.String()), nil)
+	defer tree.Close()
+	v := NewVisitor([]byte(code.String()), &mockEngine{})
+	v.Walk(tree.RootNode())
+	if got := len(v.Findings()); got != 2 {
+		t.Errorf("expected the last static of each function to be reported, got %d findings", got)
+	}
+}
+
 func TestSourceMarks_LocalStaticLazyInitIsMarkedExempt(t *testing.T) {
 	code := `<?php
 namespace App;

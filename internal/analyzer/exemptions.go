@@ -396,7 +396,7 @@ func (v *PHPVisitor) isStatelessLocalStatic(decl *sitter.Node) bool {
 		return false
 	}
 	varName := v.getContent(nameNode)
-	if v.isParameterOf(scope, varName) {
+	if v.isParameterOf(scope, varName) || v.tooManyStatics(body) {
 		return false
 	}
 
@@ -415,6 +415,24 @@ func (v *PHPVisitor) isStatelessLocalStatic(decl *sitter.Node) bool {
 		return scan.lazyWrites == 1
 	}
 	return scan.lazyWrites == 0 && scan.reads > 0
+}
+
+// maxStaticsPerFunction bounds the static variables followed in a function: each one reads it again.
+// Past it, they are reported.
+const maxStaticsPerFunction = 32
+
+// staticsOf counts the static variables read so far in the function whose body starts at an offset.
+type staticsOf struct {
+	body  uint
+	count int
+}
+
+func (v *PHPVisitor) tooManyStatics(body *sitter.Node) bool {
+	if v.statics.body != body.StartByte() {
+		v.statics = staticsOf{body: body.StartByte()}
+	}
+	v.statics.count++
+	return v.statics.count > maxStaticsPerFunction
 }
 
 type staticVarScan struct {
@@ -1015,7 +1033,7 @@ func (v *PHPVisitor) isGuardedLazyAssign(assign *sitter.Node, varName string, fn
 	if v.isOnlyInitInGuardBranch(stmt, varName, fnBody) {
 		return true
 	}
-	return sameNode(stmt.Parent(), fnBody) && v.hasEarlyReturnStaticGuard(fnBody, stmt, varName)
+	return sameNode(stmt.Parent(), fnBody) && v.hasEarlyReturnStaticGuard(stmt, varName)
 }
 
 func nonCommentChildren(n *sitter.Node) []*sitter.Node {
@@ -1112,19 +1130,31 @@ func (v *PHPVisitor) validUninitializedIf(ifStmt *sitter.Node, varName string) b
 	return alt == nil || ifReturnsVar(v, alt, varName)
 }
 
-func (v *PHPVisitor) hasEarlyReturnStaticGuard(fnBody, assignStmt *sitter.Node, varName string) bool {
-	for _, stmt := range nonCommentChildren(fnBody) {
-		if stmt.StartByte() >= assignStmt.StartByte() {
-			break
-		}
-		if stmt.Kind() != "if_statement" || hasChildKind(stmt, "else_clause") || hasChildKind(stmt, "else_if_clause") {
-			continue
-		}
-		if v.isInitializedGuard(stmt.ChildByFieldName("condition"), varName) && ifReturnsVar(v, stmt.ChildByFieldName("body"), varName) {
-			return true
-		}
+// hasEarlyReturnStaticGuard reports an assignment between an early return of the variable and the end
+// of the function. Nothing else may run there: the guard would skip it in the next requests.
+func (v *PHPVisitor) hasEarlyReturnStaticGuard(assignStmt *sitter.Node, varName string) bool {
+	guard, after := prevStatement(assignStmt), nextStatement(assignStmt)
+	if guard == nil || (after != nil && !isReturnWithVarStmt(v, after, varName)) {
+		return false
 	}
-	return false
+	return guard.Kind() == "if_statement" && !hasChildKind(guard, "else_clause") && !hasChildKind(guard, "else_if_clause") &&
+		v.isInitializedGuard(guard.ChildByFieldName("condition"), varName) && ifReturnsVar(v, guard.ChildByFieldName("body"), varName)
+}
+
+func prevStatement(stmt *sitter.Node) *sitter.Node {
+	prev := stmt.PrevNamedSibling()
+	for prev != nil && prev.Kind() == "comment" {
+		prev = prev.PrevNamedSibling()
+	}
+	return prev
+}
+
+func nextStatement(stmt *sitter.Node) *sitter.Node {
+	next := stmt.NextNamedSibling()
+	for next != nil && next.Kind() == "comment" {
+		next = next.NextNamedSibling()
+	}
+	return next
 }
 
 func (v *PHPVisitor) isBuiltinVarCheck(n *sitter.Node, varName, fnName string) bool {
