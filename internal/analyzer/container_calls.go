@@ -94,10 +94,11 @@ func (v *PHPVisitor) currentClass() string {
 }
 
 // facadeCall returns the class behind a facade and the method called on it: View::share() gives
-// Illuminate\View\Factory and share. Both are empty for the static method of any other class.
+// Illuminate\View\Factory and share. Both are empty for the static method of any other class, and
+// for a callable (View::share(...)), which calls nothing.
 func (v *PHPVisitor) facadeCall(n *sitter.Node) (class, method string) {
 	scope, name := n.ChildByFieldName("scope"), n.ChildByFieldName("name")
-	if scope == nil || name == nil || name.Kind() != "name" || (scope.Kind() != "name" && scope.Kind() != "qualified_name") {
+	if hasVariadicPlaceholder(n) || scope == nil || name == nil || name.Kind() != "name" || (scope.Kind() != "name" && scope.Kind() != "qualified_name") {
 		return "", ""
 	}
 	service := v.engine.FacadeService(v.resolveFQCN(v.getContent(scope)))
@@ -146,22 +147,30 @@ func (v *PHPVisitor) helperCall(n *sitter.Node) (class, method string) {
 // containerType returns the class of an expression, looking behind the facades, the helpers and
 // the container when its own type is unknown, or "".
 func (v *PHPVisitor) containerType(n *sitter.Node) string {
-	if class := v.resolveReceiverType(n); class != "" || n == nil || !v.followsContainerCalls() {
+	if n == nil || !v.followsContainerCalls() {
+		return v.resolveReceiverType(n)
+	}
+	// Before the declared type: the container's get() returns mixed, its argument names the class
+	if class := v.madeService(n); class != "" {
+		return class
+	}
+	if class := v.containerVars[v.getContent(n)]; class != "" && n.Kind() == "variable_name" {
+		return class
+	}
+	if class := v.resolveReceiverType(n); class != "" {
 		return class
 	}
 	switch n.Kind() {
-	case "variable_name":
-		return v.containerVars[v.getContent(n)]
 	case "parenthesized_expression":
 		return v.containerType(n.NamedChild(0))
 	case "function_call_expression":
 		return v.helperType(n)
 	case "scoped_call_expression":
 		class, method := v.facadeCall(n)
-		return v.returnedType(n, class, method)
+		return v.returnedType(class, method)
 	case "member_call_expression", "nullsafe_member_call_expression":
 		if name := n.ChildByFieldName("name"); name != nil && name.Kind() == "name" {
-			return v.returnedType(n, v.containerType(n.ChildByFieldName("object")), v.getContent(name))
+			return v.returnedType(v.containerType(n.ChildByFieldName("object")), v.getContent(name))
 		}
 	}
 	return ""
@@ -180,21 +189,40 @@ func (v *PHPVisitor) helperType(n *sitter.Node) string {
 		return v.serviceArgument(n)
 	}
 	if class, method := v.helperCall(n); method != "" {
-		return v.returnedType(n, class, method)
+		return v.returnedType(class, method)
 	}
 	return v.serviceType(helper.service)
 }
 
-// returnedType returns the class a method call returns: the service its argument names for
-// app()->make('view'), or else the return type the method declares.
-func (v *PHPVisitor) returnedType(call *sitter.Node, class, method string) string {
-	if class == "" || method == "" {
+// madeService returns the class of the service a call asks the container for: app()->make('view'),
+// $container->get(Factory::class) or App::make('view'). It is empty for any other expression.
+func (v *PHPVisitor) madeService(n *sitter.Node) string {
+	name := n.ChildByFieldName("name")
+	if name == nil {
 		return ""
 	}
-	if method == "make" || method == "makeWith" || method == "get" {
-		if laravelContainerTypes[class] || class == v.engine.ServiceClass("app") {
-			return v.serviceArgument(call)
-		}
+	switch v.getContent(name) {
+	case "make", "makeWith", "get":
+	default:
+		return ""
+	}
+	var class string
+	switch n.Kind() {
+	case "member_call_expression", "nullsafe_member_call_expression":
+		class = v.containerType(n.ChildByFieldName("object"))
+	case "scoped_call_expression":
+		class, _ = v.facadeCall(n)
+	}
+	if class == "" || (!laravelContainerTypes[class] && class != v.engine.ServiceClass("app")) {
+		return ""
+	}
+	return v.serviceArgument(n)
+}
+
+// returnedType returns the class a method declares to return.
+func (v *PHPVisitor) returnedType(class, method string) string {
+	if class == "" || method == "" {
+		return ""
 	}
 	return v.engine.GetMethodReturnType(class, method)
 }

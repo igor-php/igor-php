@@ -2,6 +2,7 @@ package analyzer
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/igor-php/igor-php/pkg/symbol"
@@ -11,7 +12,7 @@ import (
 
 func visitContainerCalls(t *testing.T, body, framework string) ([]string, []symbol.Finding) {
 	t.Helper()
-	content := []byte("<?php\nnamespace App;\nuse Illuminate\\Support\\Facades\\View;\nclass Page {\n    private array $seen = [];\n    public function show($id) {\n" + body + "\n    }\n}\n")
+	content := []byte("<?php\nnamespace App;\nuse Illuminate\\Support\\Facades\\View;\nclass Page {\n    private array $seen = [];\n    private \\Psr\\Container\\ContainerInterface $box;\n    public function show($id) {\n" + body + "\n    }\n}\n")
 	p := sitter.NewParser()
 	if err := p.SetLanguage(sitter.NewLanguage(php.LanguagePHP())); err != nil {
 		t.Fatal(err)
@@ -21,7 +22,7 @@ func visitContainerCalls(t *testing.T, body, framework string) ([]string, []symb
 	engine := &mockEngine{
 		facades:           map[string]string{`Illuminate\Support\Facades\View`: "view"},
 		services:          map[string]string{"view": "Factory", "cache": "Cache", "auth": "Auth", "url": "Url", "app": "App"},
-		methodReturnTypes: map[string]string{"Factory::make": "ViewPage", "Auth::guard": "Guard"},
+		methodReturnTypes: map[string]string{"Factory::make": "ViewPage", "Auth::guard": "Guard", `Psr\Container\ContainerInterface::get`: "mixed"},
 	}
 	v := NewVisitor(content, engine)
 	v.SetFramework(framework)
@@ -50,6 +51,12 @@ func TestContainerCalls(t *testing.T) {
 		{`$v = app('view'); $v->share('a', 1);`, []string{"Factory::share"}},
 		{`$v ??= app('view'); $v->share('a', 1);`, []string{"Factory::share"}},
 		{`$v = app('view'); $f = fn () => $v->share('a', 1);`, []string{"Factory::share"}},
+		// The container declares get() to return mixed: its argument says more, in a variable too
+		{`$this->box->get('view')->share('a', 1);`, []string{"Factory::share", `Psr\Container\ContainerInterface::get`}},
+		{`$v = $this->box->get('view'); $v->share('a', 1);`, []string{`Psr\Container\ContainerInterface::get`, "Factory::share"}},
+		// A first-class callable calls nothing
+		{`$f = View::share(...);`, nil},
+		{`$f = View::make(...); $f->with('b');`, nil},
 		// Nothing tells the service, or the variable no longer holds it
 		{`cache();`, nil},
 		{`app($id)->run();`, nil},
@@ -69,8 +76,12 @@ func TestContainerCalls(t *testing.T) {
 		if !reflect.DeepEqual(calls, want) {
 			t.Errorf("%s\n got %v\nwant %v", tc.body, calls, want)
 		}
-		if calls, _ := visitContainerCalls(t, tc.body, "Symfony"); len(calls) != 0 {
-			t.Errorf("%s: recorded %v outside Laravel", tc.body, calls)
+		symfony, _ := visitContainerCalls(t, tc.body, "Symfony")
+		for _, call := range symfony {
+			// Only the declared types count outside Laravel: the container's, and the mixed it returns
+			if callee := strings.TrimPrefix(call, `App\Page::show -> `); callee != "mixed::share" && callee != `Psr\Container\ContainerInterface::get` {
+				t.Errorf("%s: recorded %s outside Laravel", tc.body, call)
+			}
 		}
 	}
 }
