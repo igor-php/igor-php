@@ -31,11 +31,14 @@ class ExtractsInConstructor
     private $firstLocale;
     private $lastUser;
     private $nothing;
+    private $brokenLocale;
+    private $adminId;
 
-    public function __construct(RequestStack $requestStack, Security $security)
+    public function __construct(RequestStack $requestStack, Security $security, bool $stop = false)
     {
         $this->locale = $requestStack->getCurrentRequest()?->getLocale(); // reported
         $this->userId = Auth::id(); // reported
+        $this->adminId = Auth::guard('admin')->id(); // reported
 
         // The guard is still the current one through a copy
         $auth = auth();
@@ -63,6 +66,12 @@ class ExtractsInConstructor
             $this->firstLocale = $maybe?->getCurrentRequest()?->getLocale(); // reported
         }
         $this->nothing = $maybe?->getCurrentRequest()?->getLocale(); // not reported
+        foreach ([$requestStack, null] as $broken) {
+            if ($stop) {
+                break;
+            }
+        }
+        $this->brokenLocale = $broken?->getCurrentRequest()?->getLocale(); // reported
         foreach ([$requestStack, $security] as $source) {
         }
         $this->lastUser = $source->getUser(); // reported

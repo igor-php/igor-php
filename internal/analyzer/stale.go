@@ -167,7 +167,7 @@ func (v *PHPVisitor) checkStaleDependencies(classNode *sitter.Node, fullName str
 	defer func() { v.curMethod, v.isWorkerSafeMethod = method, workerSafeMethod }()
 
 	reportedProps := make(map[string]bool)
-	propExtractors := make(map[string]string)
+	propExtractors := make(map[string][]string)
 	var constructors []*sitter.Node
 
 	for i := uint(0); i < body.ChildCount(); i++ {
@@ -211,7 +211,7 @@ func (v *PHPVisitor) checkStaleDependencies(classNode *sitter.Node, fullName str
 	}
 }
 
-// scanResetMethodClears returns the properties unconditionally cleared to null, [] or ” in reset().
+// scanResetMethodClears returns the properties unconditionally cleared to null, [] or '' in reset().
 func (v *PHPVisitor) scanResetMethodClears(body *sitter.Node) map[string]bool {
 	for i := uint(0); i < body.NamedChildCount(); i++ {
 		member := body.NamedChild(i)
@@ -275,13 +275,13 @@ func (v *PHPVisitor) collectThisPropertyTargets(left *sitter.Node) []string {
 	return props
 }
 
-func (v *PHPVisitor) recordPropertyExtractor(member *sitter.Node, propExtractors map[string]string) {
+func (v *PHPVisitor) recordPropertyExtractor(member *sitter.Node, propExtractors map[string][]string) {
 	typeNode := member.ChildByFieldName("type")
 	if typeNode == nil {
 		return
 	}
-	cls := v.staleExtractorClass(v.getContent(typeNode))
-	if cls == "" {
+	classes := v.staleExtractorClasses(v.getContent(typeNode))
+	if len(classes) == 0 {
 		return
 	}
 	for j := uint(0); j < member.ChildCount(); j++ {
@@ -290,12 +290,12 @@ func (v *PHPVisitor) recordPropertyExtractor(member *sitter.Node, propExtractors
 			continue
 		}
 		if nameNode := child.ChildByFieldName("name"); nameNode != nil {
-			propExtractors[strings.TrimPrefix(v.getContent(nameNode), "$")] = cls
+			propExtractors[strings.TrimPrefix(v.getContent(nameNode), "$")] = classes
 		}
 	}
 }
 
-func (v *PHPVisitor) checkStalePromotions(constructor *sitter.Node, reportedProps map[string]bool, propExtractors map[string]string) {
+func (v *PHPVisitor) checkStalePromotions(constructor *sitter.Node, reportedProps map[string]bool, propExtractors map[string][]string) {
 	params := constructor.ChildByFieldName("parameters")
 	if params == nil {
 		return
@@ -307,9 +307,9 @@ func (v *PHPVisitor) checkStalePromotions(constructor *sitter.Node, reportedProp
 		}
 		v.checkStaleProperty(param, param, "variable_name", nil, nil, reportedProps)
 		if typeNode := param.ChildByFieldName("type"); typeNode != nil {
-			if cls := v.staleExtractorClass(v.getContent(typeNode)); cls != "" {
+			if classes := v.staleExtractorClasses(v.getContent(typeNode)); len(classes) > 0 {
 				if varName := v.parameterVarName(param); varName != "" {
-					propExtractors[strings.TrimPrefix(varName, "$")] = cls
+					propExtractors[strings.TrimPrefix(varName, "$")] = classes
 				}
 			}
 		}
@@ -354,18 +354,16 @@ func (v *PHPVisitor) checkStaleProperty(n, typed *sitter.Node, nameKind string, 
 
 // staleConstructorScan tracks per-request sources and local variables across a constructor body.
 type staleConstructorScan struct {
-	// inElements is true while a loop body is read for one element of its array
-	inElements      bool
 	v               *PHPVisitor
 	fullName        string
-	localExtractors map[string]string
-	propExtractors  map[string]string
+	localExtractors map[string][]string
+	propExtractors  map[string][]string
 	authLocals      map[string]bool
 	extractedLocals map[string]staleExtraction
 	reportedProps   map[string]bool
 }
 
-func (v *PHPVisitor) checkStaleConstructorBody(constructor *sitter.Node, fullName string, propExtractors map[string]string, reportedProps map[string]bool) {
+func (v *PHPVisitor) checkStaleConstructorBody(constructor *sitter.Node, fullName string, propExtractors map[string][]string, reportedProps map[string]bool) {
 	body := constructor.ChildByFieldName("body")
 	if body == nil {
 		return
@@ -379,11 +377,28 @@ func (v *PHPVisitor) checkStaleConstructorBody(constructor *sitter.Node, fullNam
 		extractedLocals: make(map[string]staleExtraction),
 		reportedProps:   reportedProps,
 	}
-	walkSameScope(body, scan.visitNode)
+	scan.walkScope(body)
 }
 
-func (v *PHPVisitor) constructorParamExtractors(constructor *sitter.Node) map[string]string {
-	extractors := make(map[string]string)
+func (s *staleConstructorScan) walkScope(n *sitter.Node) {
+	if n == nil {
+		return
+	}
+	switch n.Kind() {
+	case "anonymous_function", "arrow_function", "function_definition", "class_declaration", "anonymous_class":
+		return
+	}
+	after := s.visitNode(n)
+	for i := uint(0); i < n.ChildCount(); i++ {
+		s.walkScope(n.Child(i))
+	}
+	if after != nil {
+		after()
+	}
+}
+
+func (v *PHPVisitor) constructorParamExtractors(constructor *sitter.Node) map[string][]string {
+	extractors := make(map[string][]string)
 	params := constructor.ChildByFieldName("parameters")
 	if params == nil {
 		return extractors
@@ -395,8 +410,8 @@ func (v *PHPVisitor) constructorParamExtractors(constructor *sitter.Node) map[st
 		if typeNode == nil || varName == "" {
 			continue
 		}
-		if cls := v.staleExtractorClass(v.getContent(typeNode)); cls != "" {
-			extractors[varName] = cls
+		if classes := v.staleExtractorClasses(v.getContent(typeNode)); len(classes) > 0 {
+			extractors[varName] = classes
 		}
 	}
 	return extractors
@@ -411,40 +426,39 @@ func (v *PHPVisitor) parameterVarName(param *sitter.Node) string {
 	return ""
 }
 
-func (s *staleConstructorScan) visitNode(n *sitter.Node) {
+func (s *staleConstructorScan) visitNode(n *sitter.Node) func() {
 	if n.Kind() == "foreach_statement" {
-		s.trackForeach(n)
-		return
+		return s.trackForeach(n)
 	}
 	if n.Kind() != "assignment_expression" && n.Kind() != "augmented_assignment_expression" {
-		return
+		return nil
 	}
 	left := n.ChildByFieldName("left")
 	right := n.ChildByFieldName("right")
 	if left == nil || right == nil {
-		return
+		return nil
 	}
 
 	if left.Kind() == "variable_name" && n.Kind() == "assignment_expression" {
 		s.trackLocalAssignment(n, s.v.getContent(left), right)
-		return
+		return nil
 	}
 
 	if n.Kind() == "assignment_expression" {
-		if prop, ok := s.v.directThisProperty(left); ok && s.extractorOfProp(prop) == "" {
-			if cls := s.directExtractorClass(right); cls != "" {
-				s.propExtractors[prop] = cls
+		if prop, ok := s.v.directThisProperty(left); ok && len(s.extractorsOfProp(prop)) == 0 {
+			if classes := s.directExtractorClasses(right); len(classes) > 0 {
+				s.propExtractors[prop] = classes
 			}
 		}
 	}
 
 	targets := s.v.collectThisPropertyTargets(left)
 	if len(targets) == 0 {
-		return
+		return nil
 	}
 	ext, ok := s.extractedFrom(right)
 	if !ok {
-		return
+		return nil
 	}
 	for _, prop := range targets {
 		if s.v.workerSafeProps[prop] || s.reportedProps[prop] {
@@ -456,17 +470,35 @@ func (s *staleConstructorScan) visitNode(n *sitter.Node) {
 			s.reportedProps[prop] = true
 		}
 	}
+	return nil
 }
 
-// trackForeach follows the locals a foreach writes: they hold a per-request value when the iterated
-// one is. They no longer hold what they were assigned before only when the loop surely runs.
-func (s *staleConstructorScan) trackForeach(n *sitter.Node) {
+// trackForeach follows the locals a foreach writes: inside the loop body the value may be any
+// element of an array literal, and after the loop completes without breaking it holds the last element.
+func (s *staleConstructorScan) trackForeach(n *sitter.Node) func() {
 	source := n.NamedChild(0)
 	ext, stale := s.extractedFrom(source)
-	if !stale && (!runsOnEveryPath(n) || !isNonEmptyArrayLiteral(unwrapStaleParens(source))) {
-		return
+	array := unwrapStaleParens(source)
+	unconditionalLiteral := runsOnEveryPath(n) && isNonEmptyArrayLiteral(array)
+	elements, trailingSpread := s.arrayElements(array)
+	if !stale && !unconditionalLiteral && len(elements) == 0 {
+		return nil
 	}
-	elements := s.arrayElements(unwrapStaleParens(source))
+	if stale || unconditionalLiteral {
+		s.resetForeachLocals(n, stale, ext)
+	}
+	value := s.foreachValueVar(n)
+	if stale || value == "" || len(elements) == 0 {
+		return nil
+	}
+	s.applyElementsToLocal(value, elements)
+	if unconditionalLiteral && !trailingSpread {
+		return s.afterForeachFn(n, value, elements[len(elements)-1])
+	}
+	return nil
+}
+
+func (s *staleConstructorScan) resetForeachLocals(n *sitter.Node, stale bool, ext staleExtraction) {
 	for _, local := range s.foreachLocals(n) {
 		delete(s.localExtractors, local)
 		delete(s.authLocals, local)
@@ -475,56 +507,146 @@ func (s *staleConstructorScan) trackForeach(n *sitter.Node) {
 			s.extractedLocals[local] = ext
 		}
 	}
+}
+
+func (s *staleConstructorScan) foreachValueVar(n *sitter.Node) string {
 	targets := foreachTargets(n)
-	if stale || len(targets) == 0 || targets[len(targets)-1].Kind() != "variable_name" {
-		return
+	if len(targets) == 0 {
+		return ""
 	}
-	s.trackElements(s.v.getContent(targets[len(targets)-1]), elements, n.ChildByFieldName("body"))
+	valNode := targets[len(targets)-1]
+	if valNode.Kind() == "by_ref" {
+		valNode = lastNamedChild(valNode)
+	}
+	if valNode == nil || valNode.Kind() != "variable_name" {
+		return ""
+	}
+	return s.v.getContent(valNode)
 }
 
-// trackElements follows the value of a loop over an array literal. The body is read with each service
-// the array holds, then the value keeps the last element: the rest of the constructor reads that one.
-func (s *staleConstructorScan) trackElements(value string, elements []staleElement, body *sitter.Node) {
-	seen := map[staleElement]bool{}
-	for i, element := range elements {
-		delete(s.localExtractors, value)
-		delete(s.authLocals, value)
-		if element.class != "" {
-			s.localExtractors[value] = element.class
-		}
-		if element.auth {
-			s.authLocals[value] = true
-		}
-		// A loop nested in this one only reads its last element, or the work would multiply
-		if i < len(elements)-1 && !s.inElements && !seen[element] && element != (staleElement{}) {
-			seen[element] = true
-			s.inElements = true
-			walkSameScope(body, s.visitNode)
-			s.inElements = false
-		}
+func (s *staleConstructorScan) applyElementsToLocal(value string, elements []staleElement) {
+	var allClasses []string
+	anyAuth := false
+	for _, elem := range elements {
+		allClasses = appendUniqueStrings(allClasses, elem.classes...)
+		anyAuth = anyAuth || elem.auth
+	}
+	if len(allClasses) > 0 {
+		s.localExtractors[value] = appendUniqueStrings(s.localExtractors[value], allClasses...)
+	}
+	if anyAuth {
+		s.authLocals[value] = true
 	}
 }
 
-// staleElement is what an element of an array gives access to: a service with per-request state, or
-// the auth() guard.
-type staleElement struct {
-	class string
-	auth  bool
-}
-
-func (s *staleConstructorScan) arrayElements(array *sitter.Node) []staleElement {
-	if array == nil || array.Kind() != "array_creation_expression" {
+func (s *staleConstructorScan) afterForeachFn(n *sitter.Node, value string, last staleElement) func() {
+	body := n.ChildByFieldName("body")
+	if hasLoopExit(body) {
 		return nil
 	}
+	return func() {
+		if bodyAssignsLocal(body, value, s.v) {
+			return
+		}
+		delete(s.localExtractors, value)
+		delete(s.authLocals, value)
+		if len(last.classes) > 0 {
+			s.localExtractors[value] = append([]string(nil), last.classes...)
+		}
+		if last.auth {
+			s.authLocals[value] = true
+		}
+	}
+}
+
+type staleElement struct {
+	classes []string
+	auth    bool
+}
+
+func (s *staleConstructorScan) arrayElements(array *sitter.Node) ([]staleElement, bool) {
+	if array == nil || array.Kind() != "array_creation_expression" {
+		return nil, false
+	}
 	var elements []staleElement
+	trailingSpread := false
 	for i := uint(0); i < array.NamedChildCount(); i++ {
-		if array.NamedChild(i).Kind() == "comment" {
+		item := array.NamedChild(i)
+		if item.Kind() == "comment" {
 			continue
 		}
-		value := lastNamedChild(array.NamedChild(i))
-		elements = append(elements, staleElement{class: s.directExtractorClass(value), auth: s.isLaravelAuthReceiver(unwrapStaleParens(value))})
+		if item.NamedChildCount() > 0 && item.NamedChild(0).Kind() == "variadic_unpacking" {
+			trailingSpread = true
+			continue
+		}
+		trailingSpread = false
+		val := lastNamedChild(item)
+		elements = append(elements, staleElement{
+			classes: s.directExtractorClasses(val),
+			auth:    s.isLaravelAuthReceiver(unwrapStaleParens(val)),
+		})
 	}
-	return elements
+	return elements, trailingSpread
+}
+
+func hasLoopExit(body *sitter.Node) bool {
+	if body == nil {
+		return false
+	}
+	exits := false
+	var walk func(*sitter.Node, bool)
+	walk = func(n *sitter.Node, nestedLoopOrSwitch bool) {
+		if n == nil || exits {
+			return
+		}
+		switch n.Kind() {
+		case "anonymous_function", "arrow_function", "function_definition", "class_declaration", "anonymous_class":
+			return
+		case "foreach_statement", "for_statement", "while_statement", "do_statement", "switch_statement":
+			nestedLoopOrSwitch = true
+		case "break_statement":
+			if !nestedLoopOrSwitch || n.NamedChildCount() > 0 {
+				exits = true
+				return
+			}
+		}
+		for i := uint(0); i < n.ChildCount(); i++ {
+			walk(n.Child(i), nestedLoopOrSwitch)
+		}
+	}
+	walk(body, false)
+	return exits
+}
+
+func bodyAssignsLocal(body *sitter.Node, local string, v *PHPVisitor) bool {
+	if body == nil {
+		return false
+	}
+	assigned := false
+	walkSameScope(body, func(n *sitter.Node) {
+		if n.Kind() == "assignment_expression" {
+			if left := n.ChildByFieldName("left"); left != nil && left.Kind() == "variable_name" && v.getContent(left) == local {
+				assigned = true
+			}
+		}
+	})
+	return assigned
+}
+
+func appendUniqueStrings(dst []string, items ...string) []string {
+	for _, item := range items {
+		exists := false
+		for _, cur := range dst {
+			if cur == item {
+				exists = true
+				break
+			}
+		}
+		if !exists {
+			dst = append(dst, item)
+		}
+	}
+	return dst
 }
 
 // foreachLocals names the variables a foreach writes, through a destructuring or a reference too.
@@ -548,16 +670,21 @@ func (s *staleConstructorScan) foreachLocals(n *sitter.Node) []string {
 }
 
 func isNonEmptyArrayLiteral(n *sitter.Node) bool {
-	if n == nil || n.Kind() != "array_creation_expression" || n.NamedChildCount() == 0 {
+	if n == nil || n.Kind() != "array_creation_expression" {
 		return false
 	}
-	first := n.NamedChild(0)
-	return first != nil && first.NamedChildCount() > 0 && first.NamedChild(0).Kind() != "variadic_unpacking"
+	for i := uint(0); i < n.NamedChildCount(); i++ {
+		elem := n.NamedChild(i)
+		if elem != nil && elem.Kind() != "comment" && elem.NamedChildCount() > 0 && elem.NamedChild(0).Kind() != "variadic_unpacking" {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *staleConstructorScan) trackLocalAssignment(n *sitter.Node, local string, right *sitter.Node) {
-	if cls := s.directExtractorClass(right); cls != "" {
-		s.localExtractors[local] = cls
+	if classes := s.directExtractorClasses(right); len(classes) > 0 {
+		s.localExtractors[local] = append([]string(nil), classes...)
 		delete(s.authLocals, local)
 		delete(s.extractedLocals, local)
 		return
@@ -628,26 +755,38 @@ func (s *staleConstructorScan) matchMemberExtraction(call *sitter.Node) (staleEx
 		ext, ok := staleLaravelAuthMethods[method]
 		return ext, ok
 	}
-	if cls := s.directExtractorClass(obj); cls != "" {
-		ext, ok := staleExtractorMethods[cls][method]
-		return ext, ok
+	for _, cls := range s.directExtractorClasses(obj) {
+		if ext, ok := staleExtractorMethods[cls][method]; ok {
+			return ext, true
+		}
 	}
 	return staleExtraction{}, false
 }
 
 // matchAuthFacade recognizes Auth::user() and Auth::id(), the facade form of the auth() helper.
 func (s *staleConstructorScan) matchAuthFacade(call *sitter.Node) (staleExtraction, bool) {
-	scope, name := call.ChildByFieldName("scope"), call.ChildByFieldName("name")
-	if scope == nil || name == nil || hasVariadicPlaceholder(call) || (scope.Kind() != "name" && scope.Kind() != "qualified_name") {
+	name, ok := s.authFacadeMethod(call)
+	if !ok {
 		return staleExtraction{}, false
+	}
+	ext, ok := staleLaravelAuthMethods[name]
+	return ext, ok
+}
+
+func (s *staleConstructorScan) authFacadeMethod(call *sitter.Node) (string, bool) {
+	if call == nil || call.Kind() != "scoped_call_expression" || hasVariadicPlaceholder(call) {
+		return "", false
+	}
+	scope, name := call.ChildByFieldName("scope"), call.ChildByFieldName("name")
+	if scope == nil || name == nil || (scope.Kind() != "name" && scope.Kind() != "qualified_name") {
+		return "", false
 	}
 	class := s.v.resolveFQCN(s.v.getContent(scope))
 	// Laravel aliases the facade as \Auth
 	if !strings.EqualFold(class, "Illuminate\\Support\\Facades\\Auth") && !strings.EqualFold(class, "Auth") {
-		return staleExtraction{}, false
+		return "", false
 	}
-	ext, ok := staleLaravelAuthMethods[strings.ToLower(s.v.getContent(name))]
-	return ext, ok
+	return strings.ToLower(s.v.getContent(name)), true
 }
 
 func (s *staleConstructorScan) isLaravelAuthReceiver(n *sitter.Node) bool {
@@ -657,6 +796,9 @@ func (s *staleConstructorScan) isLaravelAuthReceiver(n *sitter.Node) bool {
 	if n.Kind() == "variable_name" {
 		return s.authLocals[s.v.getContent(n)]
 	}
+	if method, ok := s.authFacadeMethod(n); ok && method == "guard" {
+		return true
+	}
 	return s.isLaravelAuthCall(n)
 }
 
@@ -664,10 +806,10 @@ func (s *staleConstructorScan) isLaravelAuthCall(n *sitter.Node) bool {
 	return n != nil && n.Kind() == "function_call_expression" && !hasVariadicPlaceholder(n) && s.v.builtinName(n) == "auth"
 }
 
-func (s *staleConstructorScan) directExtractorClass(n *sitter.Node) string {
+func (s *staleConstructorScan) directExtractorClasses(n *sitter.Node) []string {
 	n = unwrapStaleParens(n)
 	if n == nil {
-		return ""
+		return nil
 	}
 	if n.Kind() == "variable_name" {
 		return s.localExtractors[s.v.getContent(n)]
@@ -676,25 +818,25 @@ func (s *staleConstructorScan) directExtractorClass(n *sitter.Node) string {
 		obj := n.ChildByFieldName("object")
 		nameNode := n.ChildByFieldName("name")
 		if obj != nil && s.v.getContent(obj) == "$this" && nameNode != nil && nameNode.Kind() == "name" {
-			return s.extractorOfProp(s.v.getContent(nameNode))
+			return s.extractorsOfProp(s.v.getContent(nameNode))
 		}
 	}
-	return ""
+	return nil
 }
 
-func (s *staleConstructorScan) extractorOfProp(prop string) string {
-	if cls, ok := s.propExtractors[prop]; ok {
-		return cls
+func (s *staleConstructorScan) extractorsOfProp(prop string) []string {
+	if classes, ok := s.propExtractors[prop]; ok {
+		return classes
 	}
 	if s.v.engine != nil {
 		if t := s.v.engine.GetPropertyType(s.fullName, prop); t != "" {
-			if cls := s.v.staleExtractorClass("\\" + strings.TrimPrefix(t, "\\")); cls != "" {
-				s.propExtractors[prop] = cls
-				return cls
+			if classes := s.v.staleExtractorClasses("\\" + strings.TrimPrefix(t, "\\")); len(classes) > 0 {
+				s.propExtractors[prop] = classes
+				return classes
 			}
 		}
 	}
-	return ""
+	return nil
 }
 
 func (v *PHPVisitor) directThisProperty(n *sitter.Node) (string, bool) {
@@ -718,9 +860,10 @@ func unwrapStaleParens(n *sitter.Node) *sitter.Node {
 	return n
 }
 
-// staleExtractorClass resolves each class of a type declaration and returns the first one whose
+// staleExtractorClasses resolves each class of a type declaration and returns the ones whose
 // methods expose per-request state (RequestStack, Security, TokenStorageInterface).
-func (v *PHPVisitor) staleExtractorClass(typeStr string) string {
+func (v *PHPVisitor) staleExtractorClasses(typeStr string) []string {
+	var classes []string
 	for _, part := range strings.FieldsFunc(typeStr, func(r rune) bool { return r == '|' || r == '&' || r == '(' || r == ')' }) {
 		name := strings.TrimPrefix(strings.TrimSpace(part), "?")
 		if name == "" || strings.EqualFold(name, "null") {
@@ -729,11 +872,11 @@ func (v *PHPVisitor) staleExtractorClass(typeStr string) string {
 		fqcn := v.resolveFQCN(name)
 		for class := range staleExtractorMethods {
 			if strings.EqualFold(class, fqcn) {
-				return class
+				classes = appendUniqueStrings(classes, class)
 			}
 		}
 	}
-	return ""
+	return classes
 }
 
 // staleType resolves each class of a type declaration (nullable and union types included)
