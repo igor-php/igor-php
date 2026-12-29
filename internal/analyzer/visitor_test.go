@@ -25,6 +25,16 @@ type mockEngine struct {
 	unresetServices   map[string]bool
 	doctrineEntities  map[string]bool
 	resetMethods      map[string][][]string
+	facades           map[string]string
+	services          map[string]string
+}
+
+func (m *mockEngine) FacadeService(className string) string {
+	return m.facades[className]
+}
+
+func (m *mockEngine) ServiceClass(id string) string {
+	return m.services[id]
 }
 
 func (m *mockEngine) RecordMethodCall(callerClass, callerMethod, calleeClass, calleeMethod string) {

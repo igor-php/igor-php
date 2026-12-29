@@ -1,0 +1,283 @@
+package analyzer
+
+import (
+	"maps"
+	"strings"
+
+	sitter "github.com/tree-sitter/go-tree-sitter"
+)
+
+// Laravel code mostly reaches a service without injecting it: through a facade (View::share()), a
+// helper (view()->share(), cache('key')) or the container (app('view')->share()). This file finds
+// the class behind such a call for the call graph only. The rules never see these types: a call
+// followed here can promote a finding, never add or remove one.
+
+// laravelHelper is a global function that returns a service of the container, or calls it.
+type laravelHelper struct {
+	// service is the id of the service in the container.
+	service string
+	// method is what the helper calls on it when it is given an argument: cache('key') is
+	// cache()->get('key'). Empty when the helper only returns the service.
+	method string
+	// arrayMethod is what it calls instead when that argument is an array: cache(['key' => 1], 60).
+	arrayMethod string
+	// always is set when the helper calls method even without argument.
+	always bool
+}
+
+// laravelHelpers are the helpers of Illuminate/Foundation/helpers.php backed by a service. app()
+// and resolve() are read apart: their argument names the service.
+var laravelHelpers = map[string]laravelHelper{
+	"__":           {service: "translator", method: "get"},
+	"action":       {service: "url", method: "action", always: true},
+	"asset":        {service: "url", method: "asset", always: true},
+	"auth":         {service: "auth", method: "guard"},
+	"cache":        {service: "cache", method: "get", arrayMethod: "put"},
+	"config":       {service: "config", method: "get", arrayMethod: "set"},
+	"cookie":       {service: "cookie", method: "make"},
+	"decrypt":      {service: "encrypter", method: "decrypt", always: true},
+	"encrypt":      {service: "encrypter", method: "encrypt", always: true},
+	"event":        {service: "events", method: "dispatch", always: true},
+	"logger":       {service: "log", method: "debug"},
+	"redirect":     {service: "redirect", method: "to"},
+	"request":      {service: "request", method: "input", arrayMethod: "only"},
+	"response":     {service: `Illuminate\Contracts\Routing\ResponseFactory`, method: "make"},
+	"route":        {service: "url", method: "route", always: true},
+	"secure_url":   {service: "url", method: "secure", always: true},
+	"session":      {service: "session", method: "get", arrayMethod: "put"},
+	"to_route":     {service: "redirect", method: "route", always: true},
+	"trans":        {service: "translator", method: "get"},
+	"trans_choice": {service: "translator", method: "choice", always: true},
+	"url":          {service: "url", method: "to"},
+	"validator":    {service: `Illuminate\Contracts\Validation\Factory`, method: "make"},
+	"view":         {service: "view", method: "make"},
+}
+
+// laravelContainerTypes are the types whose make() and get() return the service their argument names.
+var laravelContainerTypes = map[string]bool{
+	`Illuminate\Contracts\Container\Container`:    true,
+	`Illuminate\Contracts\Foundation\Application`: true,
+	`Illuminate\Container\Container`:              true,
+	`Illuminate\Foundation\Application`:           true,
+	`Psr\Container\ContainerInterface`:            true,
+}
+
+// followsContainerCalls tells whether the project is a Laravel one, where app() and view() are
+// the framework's helpers.
+func (v *PHPVisitor) followsContainerCalls() bool {
+	return v.engine != nil && v.framework == FrameworkLaravel
+}
+
+// recordContainerCall records in the call graph what a facade or a helper calls on its service.
+func (v *PHPVisitor) recordContainerCall(n *sitter.Node) {
+	if !v.followsContainerCalls() {
+		return
+	}
+	var class, method string
+	switch n.Kind() {
+	case "scoped_call_expression":
+		class, method = v.facadeCall(n)
+	case "function_call_expression":
+		class, method = v.helperCall(n)
+	}
+	if class != "" && method != "" {
+		v.engine.RecordMethodCall(v.currentClass(), v.curMethod, class, method)
+	}
+}
+
+// currentClass is the full name of the class being read.
+func (v *PHPVisitor) currentClass() string {
+	if v.namespace != "" {
+		return v.namespace + "\\" + v.curClass
+	}
+	return v.curClass
+}
+
+// facadeCall returns the class behind a facade and the method called on it: View::share() gives
+// Illuminate\View\Factory and share. Both are empty for the static method of any other class.
+func (v *PHPVisitor) facadeCall(n *sitter.Node) (class, method string) {
+	scope, name := n.ChildByFieldName("scope"), n.ChildByFieldName("name")
+	if scope == nil || name == nil || name.Kind() != "name" || (scope.Kind() != "name" && scope.Kind() != "qualified_name") {
+		return "", ""
+	}
+	service := v.engine.FacadeService(v.resolveFQCN(v.getContent(scope)))
+	if service == "" {
+		return "", ""
+	}
+	return v.serviceType(service), v.getContent(name)
+}
+
+// helperOf returns the laravelHelpers entry a function call names, with the lowercased name of
+// the function. The name is empty when the call is to another function: one of the current
+// namespace, or a callable (view(...)).
+func (v *PHPVisitor) helperOf(n *sitter.Node) (string, laravelHelper) {
+	fn := n.ChildByFieldName("function")
+	if fn == nil || (fn.Kind() != "name" && fn.Kind() != "qualified_name") || hasVariadicPlaceholder(n) {
+		return "", laravelHelper{}
+	}
+	raw := v.getContent(fn)
+	name := strings.ToLower(strings.TrimPrefix(raw, "\\"))
+	if raw[0] != '\\' && v.getShadowedFunctions(n.StartByte())[name] {
+		return "", laravelHelper{}
+	}
+	helper, known := laravelHelpers[name]
+	if !known && name != "app" && name != "resolve" {
+		return "", laravelHelper{}
+	}
+	return name, helper
+}
+
+// helperCall returns the class of the service a helper calls and the method it calls on it:
+// view('page') gives Illuminate\View\Factory and make. Both are empty when it only returns the
+// service, as view() does.
+func (v *PHPVisitor) helperCall(n *sitter.Node) (class, method string) {
+	name, helper := v.helperOf(n)
+	arg := firstArgument(n)
+	if name == "" || helper.service == "" || (arg == nil && !helper.always) {
+		return "", ""
+	}
+	method = helper.method
+	if arg != nil && arg.Kind() == "array_creation_expression" && helper.arrayMethod != "" {
+		method = helper.arrayMethod
+	}
+	return v.serviceType(helper.service), method
+}
+
+// containerType returns the class of an expression, looking behind the facades, the helpers and
+// the container when its own type is unknown, or "".
+func (v *PHPVisitor) containerType(n *sitter.Node) string {
+	if class := v.resolveReceiverType(n); class != "" || n == nil || !v.followsContainerCalls() {
+		return class
+	}
+	switch n.Kind() {
+	case "variable_name":
+		return v.containerVars[v.getContent(n)]
+	case "parenthesized_expression":
+		return v.containerType(n.NamedChild(0))
+	case "function_call_expression":
+		return v.helperType(n)
+	case "scoped_call_expression":
+		class, method := v.facadeCall(n)
+		return v.returnedType(n, class, method)
+	case "member_call_expression", "nullsafe_member_call_expression":
+		if name := n.ChildByFieldName("name"); name != nil && name.Kind() == "name" {
+			return v.returnedType(n, v.containerType(n.ChildByFieldName("object")), v.getContent(name))
+		}
+	}
+	return ""
+}
+
+// helperType returns the class of what a helper returns: app('view') and view() give
+// Illuminate\View\Factory, auth('api') what AuthManager::guard() declares.
+func (v *PHPVisitor) helperType(n *sitter.Node) string {
+	name, helper := v.helperOf(n)
+	switch {
+	case name == "":
+		return ""
+	case name == "app" && firstArgument(n) == nil:
+		return `Illuminate\Contracts\Foundation\Application`
+	case name == "app", name == "resolve":
+		return v.serviceArgument(n)
+	}
+	if class, method := v.helperCall(n); method != "" {
+		return v.returnedType(n, class, method)
+	}
+	return v.serviceType(helper.service)
+}
+
+// returnedType returns the class a method call returns: the service its argument names for
+// app()->make('view'), or else the return type the method declares.
+func (v *PHPVisitor) returnedType(call *sitter.Node, class, method string) string {
+	if class == "" || method == "" {
+		return ""
+	}
+	if method == "make" || method == "makeWith" || method == "get" {
+		if laravelContainerTypes[class] || class == v.engine.ServiceClass("app") {
+			return v.serviceArgument(call)
+		}
+	}
+	return v.engine.GetMethodReturnType(class, method)
+}
+
+// serviceArgument returns the class of the service the first argument of a call names: 'view' or
+// Factory::class. It is empty when the argument is not a constant.
+func (v *PHPVisitor) serviceArgument(call *sitter.Node) string {
+	arg := firstArgument(call)
+	if arg == nil {
+		return ""
+	}
+	switch arg.Kind() {
+	case "string", "encapsed_string":
+		return v.serviceType(strings.ReplaceAll(strings.Trim(v.getContent(arg), `'"`), `\\`, `\`))
+	case "class_constant_access_expression":
+		class, isClass := strings.CutSuffix(v.getContent(arg), "::class")
+		if !isClass || strings.HasPrefix(class, "$") {
+			return ""
+		}
+		switch strings.ToLower(class) {
+		case "self", "static":
+			return v.serviceType(v.currentClass())
+		case "parent":
+			return ""
+		}
+		return v.serviceType(v.resolveFQCN(class))
+	}
+	return ""
+}
+
+// serviceType returns the class of a service, or the id itself when it is a class name the map
+// does not bind: the container builds it.
+func (v *PHPVisitor) serviceType(id string) string {
+	if class := v.engine.ServiceClass(id); class != "" {
+		return class
+	}
+	if strings.Contains(id, "\\") {
+		return strings.TrimPrefix(id, "\\")
+	}
+	return ""
+}
+
+// firstArgument returns the value of the first argument of a call, or nil.
+func firstArgument(call *sitter.Node) *sitter.Node {
+	args := call.ChildByFieldName("arguments")
+	for i := uint(0); args != nil && i < args.NamedChildCount(); i++ {
+		if arg := args.NamedChild(i); arg.Kind() == "argument" && arg.NamedChildCount() > 0 {
+			return arg.NamedChild(arg.NamedChildCount() - 1)
+		}
+	}
+	return nil
+}
+
+// deferContainerVar reads the service an assignment puts in a local variable ($view = app('view'))
+// before the statement is walked, since its right side still reads the old value. The returned
+// function records it. The type is kept apart from localVarTypes, which the rules read.
+func (v *PHPVisitor) deferContainerVar(assignment *sitter.Node) func() {
+	left, right := assignment.ChildByFieldName("left"), assignment.ChildByFieldName("right")
+	if !v.followsContainerCalls() || left == nil || right == nil || left.Kind() != "variable_name" {
+		return func() {}
+	}
+	local, class := v.getContent(left), v.containerType(right)
+	return func() {
+		if class != "" {
+			v.containerVars[local] = class
+		} else if assignment.Kind() == "assignment_expression" {
+			delete(v.containerVars, local)
+		}
+	}
+}
+
+// containerVarsIn returns the services the local variables of a function hold when it starts: none
+// for a method, those of the enclosing scope for a closure, without the ones its parameters hide.
+func (v *PHPVisitor) containerVarsIn(fn *sitter.Node) map[string]string {
+	if fn.Kind() == "method_declaration" || fn.Kind() == "function_definition" {
+		return make(map[string]string)
+	}
+	vars := maps.Clone(v.containerVars)
+	params := fn.ChildByFieldName("parameters")
+	for i := uint(0); params != nil && i < params.NamedChildCount(); i++ {
+		if name := params.NamedChild(i).ChildByFieldName("name"); name != nil {
+			delete(vars, v.getContent(name))
+		}
+	}
+	return vars
+}

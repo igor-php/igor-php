@@ -88,6 +88,8 @@ var unmarkedChanges = map[string][]string{
 		`dependency_mutation_at_source.php App\Parcels\LocalePicker::setLater`,
 		`dependency_mutation_at_source.php App\Parcels\MixedWriter::setFlushed`,
 		`stateless_dependency_calls.php App\Stateless\CacheWrapper::clearCache`,
+		`reachability_facades_laravel.php App\Http\Controllers\PageController::facades`,
+		`reachability_facades_laravel.php App\Providers\AppServiceProvider::boot`,
 	},
 	"a method called on what a dependency returns, or on an object taken out of a property": {
 		`dependency_mutation_at_source.php App\Parcels\ArchiveClerk::setFiled`,

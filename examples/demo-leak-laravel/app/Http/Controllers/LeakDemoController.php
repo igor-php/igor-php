@@ -14,6 +14,7 @@ use App\Services\DestructorLeakService;
 use App\Services\ProcessStateLeakService;
 use App\Services\StaleConfigService;
 use App\Services\StaleContainerService;
+use App\Facades\Theme;
 use App\Http\Middleware\CountVisits;
 use App\Support\AuditTrail;
 use Illuminate\Http\Request;
@@ -63,6 +64,7 @@ class LeakDemoController extends Controller
                 <li><a href='/stale-config?locale=fr' style='color: #6f42c1; font-weight: bold;'>16. Stale Config Repository Captured by a Singleton (Laravel)</a></li>
                 <li><a href='/static-array' style='color: #dc3545; font-weight: bold;'>17. Static Array Written from a Controller</a></li>
                 <li><a href='/middleware-leak' style='color: #dc3545; font-weight: bold;'>18. Static State in a Middleware</a></li>
+                <li><a href='/facade-leak' style='color: #dc3545; font-weight: bold;'>19. State Shared Through a Facade (Laravel)</a></li>
             </ul>
         ");
     }
@@ -615,6 +617,28 @@ class LeakDemoController extends Controller
                  </div>";
 
         return $this->renderLayout($html, true, 'app/Http/Middleware/CountVisits.php');
+    }
+
+    public function facadeLeak(): Response
+    {
+        Theme::share('visitor_' . date('H:i:s'), 'dark');
+
+        $html = "<h2>19. State Shared Through a Facade</h2>
+                 <button onclick='window.location.reload()' style='padding: 10px 20px; background: #dc3545; color: white; border: none; border-radius: 5px; cursor: pointer; font-weight: bold;'>➕ Share Again (F5)</button>
+                 <pre style='background: #f8f9fa; padding: 10px; border: 1px solid #ddd; margin-top: 10px;'>" . print_r(Theme::all(), true) . "</pre>
+                 <div style='background: #f8f9fa; padding: 15px; border-left: 5px solid #dc3545; margin-bottom: 20px;'>
+                    <b>🧠 The Leak scenario:</b> <code>Theme::share()</code> looks like a static call, but the facade forwards it to
+                    <code>ThemeRegistry</code>, a warmed singleton: like <code>View::share()</code>, what one request shares is still there for the next.
+                    Igor reads the service behind the facade, so the finding is tagged <code>[HIGH request]</code>.<br>
+                    In <b>Classic mode (port 8091)</b>, the list always holds a single visitor.
+                 </div>";
+
+        $controllerCode = "<?php\n" .
+                          "// Inside LeakDemoController.php:\n" .
+                          "// Route::get('/facade-leak')\n" .
+                          "Theme::share('visitor_' . date('H:i:s'), 'dark');";
+
+        return $this->renderLayout($html, true, 'app/Services/ThemeRegistry.php', $controllerCode);
     }
 
     private function renderModeBanner(): string

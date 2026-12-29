@@ -39,6 +39,7 @@ The leak demonstrations use **PHP's RAM only**, except experiment 11, which writ
 16. **Stale Config Repository Captured by a Singleton** *(Laravel)*: a warmed singleton receives the `config` repository; Octane gives every request its own copy, so `config([...])` set during the request never reaches it.
 17. **Static Array Written from a Controller**: a controller appends to `AuditTrail::$entries`, a static array no container owns, which grows for the whole worker life.
 18. **Static State in a Middleware**: the route middleware `CountVisits` is built for every request, but appends to a static array that grows for the whole worker life.
+19. **State Shared Through a Facade** *(Laravel)*: `Theme::share()` writes to the warmed singleton behind the facade, as `View::share()` does.
 
 The lab also has a queued job, [`app/Jobs/RebuildReport.php`](app/Jobs/RebuildReport.php), whose static cache would grow in a `php artisan queue:work` worker. The lab runs no queue worker: only Igor shows it.
 
@@ -48,7 +49,7 @@ Laravel's container works differently from Symfony's, and these differences deci
 
 - At worker boot, Octane bootstraps the application, loads deferred providers and resolves every binding listed in `octane.warm` ([`config/octane.php`](config/octane.php)).
 - For **each request**, Octane serves a `clone` of that base application, then flushes the clone (`Laravel\Octane\Worker::handle()`).
-- So only objects that already exist in the **base application** survive between requests: warmed singletons (experiments 1, 2, 7, 8, 11, 13, 15, 16) and everything they reference. A singleton first resolved during a request lives in the clone and disappears with it (experiment 14).
+- So only objects that already exist in the **base application** survive between requests: warmed singletons (experiments 1, 2, 7, 8, 11, 13, 15, 16, 19) and everything they reference. A singleton first resolved during a request lives in the clone and disappears with it (experiment 14).
 - **Static properties, local `static` variables and process-wide settings ignore the container entirely**: they leak in any class, a controller or a middleware included (experiments 3, 4, 9, 10, 12, 17, 18).
 - `scoped()` bindings, `#[Scoped]` classes, `octane.flush` entries and Octane listeners are the Laravel equivalents of Symfony's `ResetInterface` / `kernel.reset` (experiment 2).
 - Controllers are **not** persistent: Octane calls `Route::flushController()` after every request.
@@ -75,6 +76,7 @@ Igor detects `artisan` and runs `php artisan igor:dump` (registered by `IgorPhp\
 |---|---|---|
 | 1, 3, 4, 6, 7, 8, 9, 10, 11, 12, 17 | Generic leaks | ✅ Detected (17: the static write is reported in the controller) |
 | 18 | Static state in a middleware | ✅ Detected in `CountVisits::handle()`, `[HIGH request]` from the middleware |
+| 19 | State shared through a facade | ✅ Detected in `ThemeRegistry::share()`, `[HIGH request]` from the controller that calls the facade |
 | — | Static cache in a queued job | ✅ Detected in `RebuildReport::handle()`, `[HIGH queue]` from the job |
 | 2 | Incomplete reset via an Octane listener | ✅ Only `$forgotten` reported: Igor knows the listener calls `reset()` |
 | 13 | Stale `Request` captured by a warmed singleton | ✅ Detected: the singleton keeps the `Request` of the first request |

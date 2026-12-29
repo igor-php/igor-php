@@ -33,6 +33,10 @@ type Engine interface {
 	IsSharedService(className string) bool
 	IsDoctrineEntity(className string) bool
 	RecordMethodCall(callerClass, callerMethod, calleeClass, calleeMethod string)
+	// FacadeService returns the id of the service behind a Laravel facade, or "" for another class.
+	FacadeService(className string) string
+	// ServiceClass returns the class the Laravel container gives for an id, or "" when it is unknown.
+	ServiceClass(id string) string
 	RecordClassParent(className, parentClassName string)
 	RecordMethodDeclared(className, methodName string)
 }
@@ -63,8 +67,10 @@ type PHPVisitor struct {
 	workerSafeProps    map[string]bool
 	propertyTypes      map[string]string
 	localVarTypes      map[string]string
-	declaredProps      map[string]bool
-	finallyCleaned     map[string]bool
+	// containerVars are the services local variables were given by the Laravel container (see containerType)
+	containerVars  map[string]string
+	declaredProps  map[string]bool
+	finallyCleaned map[string]bool
 	// saveRestore is what the current method saves and puts back in a finally block
 	saveRestore saveRestore
 	// methodStops are the offsets of the last method read by stopsOf
@@ -147,6 +153,7 @@ func NewVisitor(content []byte, engine Engine) *PHPVisitor {
 		workerSafeProps:  make(map[string]bool),
 		propertyTypes:    make(map[string]string),
 		localVarTypes:    make(map[string]string),
+		containerVars:    make(map[string]string),
 		declaredProps:    make(map[string]bool),
 		finallyCleaned:   make(map[string]bool),
 		source:           SourceMarks{Writes: make(map[int]SourceMark), Calls: make(map[SourceCall]SourceMark)},
@@ -204,7 +211,9 @@ func (v *PHPVisitor) walk(n *sitter.Node) {
 	case "method_declaration", "function_definition":
 		v.handleMethodOrFunction(n, nodeType)
 	case "assignment_expression", "augmented_assignment_expression":
-		applyLocalType = v.deferLocalType(n, func() { v.handleAssignment(n) })
+		applyContainerVar := v.deferContainerVar(n)
+		applyTypes := v.deferLocalType(n, func() { v.handleAssignment(n) })
+		applyLocalType = func() { applyTypes(); applyContainerVar() }
 		v.bindDestructuredGlobals(n)
 	case "update_expression", "foreach_statement":
 		v.handleMutation(n)
@@ -216,7 +225,11 @@ func (v *PHPVisitor) walk(n *sitter.Node) {
 	case "name":
 		v.handleBareExit(n)
 	case "function_call_expression":
+		v.recordContainerCall(n)
 		v.handleFunctionCall(n)
+	case "scoped_call_expression":
+		v.recordContainerCall(n)
+		v.handleGlobalStateNode(n, nodeType)
 	case "member_call_expression":
 		v.handleMethodCall(n)
 	case "nullsafe_member_call_expression":
@@ -284,7 +297,8 @@ func (v *PHPVisitor) enterGlobalScope(n *sitter.Node) func() {
 	default:
 		return func() {}
 	}
-	enclosing, enclosingTypes := v.globalVars, v.localVarTypes
+	enclosing, enclosingTypes, enclosingVars := v.globalVars, v.localVarTypes, v.containerVars
+	v.containerVars = v.containerVarsIn(n)
 	v.globalVars = v.globalsCapturedByReference(n, enclosing)
 	v.localVarTypes = v.localTypesIn(n)
 	return func() {
@@ -294,7 +308,7 @@ func (v *PHPVisitor) enterGlobalScope(n *sitter.Node) func() {
 				delete(enclosingTypes, name)
 			}
 		}
-		v.globalVars, v.localVarTypes = enclosing, enclosingTypes
+		v.globalVars, v.localVarTypes, v.containerVars = enclosing, enclosingTypes, enclosingVars
 	}
 }
 
@@ -2060,12 +2074,8 @@ func (v *PHPVisitor) recordMethodCall(n *sitter.Node) {
 	if v.engine == nil || obj == nil || nameNode == nil {
 		return
 	}
-	if receiverClass := v.resolveReceiverType(obj); receiverClass != "" {
-		fullName := v.curClass
-		if v.namespace != "" {
-			fullName = v.namespace + "\\" + v.curClass
-		}
-		v.engine.RecordMethodCall(fullName, v.curMethod, receiverClass, v.getContent(nameNode))
+	if receiverClass := v.containerType(obj); receiverClass != "" {
+		v.engine.RecordMethodCall(v.currentClass(), v.curMethod, receiverClass, v.getContent(nameNode))
 	}
 }
 

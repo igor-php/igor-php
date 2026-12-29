@@ -26,4 +26,5 @@ Route::controller(LeakDemoController::class)->group(function () {
     Route::get('/stale-config', 'staleConfig');
     Route::get('/static-array', 'staticArray');
     Route::get('/middleware-leak', 'middlewareLeak')->middleware(CountVisits::class);
+    Route::get('/facade-leak', 'facadeLeak');
 });

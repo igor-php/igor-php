@@ -128,6 +128,11 @@ type SymfonyContainer struct {
 	// EntrypointFiles are files run in the worker for every request without a class to map them,
 	// such as the files declaring Laravel closure routes.
 	EntrypointFiles []string `json:"entrypoint_files,omitempty"`
+	// Facades maps each Laravel facade (its class, and its global alias) to the id of its service.
+	Facades map[string]string `json:"facades,omitempty"`
+	// Forwards maps a Laravel manager to the service its __call() forwards to, by id: Cache::put()
+	// is called on cache.store.
+	Forwards map[string]string `json:"forwards,omitempty"`
 	// Warnings reported by the exporter, such as services it could not resolve.
 	Warnings []string `json:"warnings,omitempty"`
 }

@@ -148,6 +148,7 @@ return [
         \App\Services\StaleRequestService::class,
         \App\Services\StaleContainerService::class,
         \App\Services\StaleConfigService::class,
+        \App\Services\ThemeRegistry::class,
     ],
 
     'flush' => [
