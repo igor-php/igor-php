@@ -1551,12 +1551,10 @@ func (v *PHPVisitor) logMutation(n *sitter.Node, prop string, static bool) {
 		key = "static::" + prop
 	}
 
-	if held := v.entityPropOf(key); held != nil {
-		held.written = true
-	}
-
 	// Skip if property is readonly, WorkerSafe, or cleaned up in a finally block
-	if v.skipsWrite(n, prop, static) {
+	skipped := v.skipsWrite(n, prop, static)
+	v.noteEntityWrite(key, skipped && !v.readonlyProps[prop], !skipped)
+	if skipped {
 		return
 	}
 

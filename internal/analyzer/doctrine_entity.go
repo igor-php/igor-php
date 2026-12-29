@@ -146,6 +146,7 @@ func (v *PHPVisitor) checkDoctrineEntityState(classNode *sitter.Node, fullName s
 	method, workerSafeMethod := v.curMethod, v.isWorkerSafeMethod
 	defer func() { v.curMethod, v.isWorkerSafeMethod = method, workerSafeMethod }()
 
+	var constructor *sitter.Node
 	for i := uint(0); i < body.ChildCount(); i++ {
 		member := body.Child(i)
 		switch member.Kind() {
@@ -159,8 +160,36 @@ func (v *PHPVisitor) checkDoctrineEntityState(classNode *sitter.Node, fullName s
 			}
 			v.curMethod, v.isWorkerSafeMethod = v.getContent(nameNode), v.hasAttribute(member, "WorkerSafe")
 			v.checkDoctrineEntityPromotions(member, resolveType)
+			constructor = member
 		}
 	}
+	if constructor != nil {
+		v.markConstructedEntities(constructor)
+	}
+}
+
+// markConstructedEntities marks the entity properties the constructor fills, promoted or assigned.
+func (v *PHPVisitor) markConstructedEntities(constructor *sitter.Node) {
+	fill := func(prop string, value *sitter.Node) {
+		if held := v.doctrineEntityProps[prop]; held != nil && (value == nil || !v.isClearedValue(value)) {
+			held.constructed = true
+		}
+	}
+	if params := constructor.ChildByFieldName("parameters"); params != nil {
+		for i := uint(0); i < params.NamedChildCount(); i++ {
+			if param := params.NamedChild(i); param.Kind() == "property_promotion_parameter" {
+				fill(promotedParamName(param, v.content), nil)
+			}
+		}
+	}
+	walkSameScope(constructor.ChildByFieldName("body"), func(n *sitter.Node) {
+		if n.Kind() != "assignment_expression" && n.Kind() != "augmented_assignment_expression" {
+			return
+		}
+		if prop, ok := v.thisWriteTarget(n.ChildByFieldName("left")); ok {
+			fill(prop, n.ChildByFieldName("right"))
+		}
+	})
 }
 
 func (v *PHPVisitor) checkDoctrineEntityPropertyDecl(member *sitter.Node, resolveType func(string) string) {
@@ -234,6 +263,9 @@ type entityProp struct {
 	// written is set once a method other than the constructor writes the property: the finding is on
 	// that write, where the state rule already reports it
 	written bool
+	// borrowed is set when a method writes the property and puts it back in a finally block: only the
+	// entity of the constructor, if it stores one, outlives the call
+	borrowed, constructed bool
 }
 
 func (v *PHPVisitor) recordDoctrineEntityProp(node *sitter.Node, prop, entityClass string, static, docIgnored bool) {
@@ -254,6 +286,14 @@ func (v *PHPVisitor) entityPropOf(key string) *entityProp {
 	return v.doctrineEntityProps[strings.Replace(key, "::$", "::", 1)]
 }
 
+// noteEntityWrite records a write to an entity property, or one that the method takes back.
+func (v *PHPVisitor) noteEntityWrite(key string, borrowed, written bool) {
+	if held := v.entityPropOf(key); held != nil {
+		held.borrowed = held.borrowed || borrowed
+		held.written = held.written || written
+	}
+}
+
 // reportUnwrittenEntityProps reports, at the end of a class, the entities it keeps from its
 // construction. The others are reported where a method writes them (see stateRule).
 func (v *PHPVisitor) reportUnwrittenEntityProps() {
@@ -261,7 +301,7 @@ func (v *PHPVisitor) reportUnwrittenEntityProps() {
 	defer func() { v.curMethod, v.isWorkerSafeMethod = method, workerSafeMethod }()
 	for _, key := range v.doctrineEntityOrder {
 		held := v.doctrineEntityProps[key]
-		if held.written || held.ignored {
+		if held.written || held.ignored || (held.borrowed && !held.constructed) {
 			continue
 		}
 		v.curMethod, v.isWorkerSafeMethod = held.method, held.workerSafeMethod

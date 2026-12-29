@@ -1098,7 +1098,7 @@ func (a *Auditor) parseClassDecl(className, filePath string) (classDecl, error) 
 				fqcn = namespace + "\\" + declName
 			}
 
-			if normalizeClassName(fqcn) == normalizeClassName(className) {
+			if strings.EqualFold(normalizeClassName(fqcn), normalizeClassName(className)) {
 				// Only the imports of the namespace declaring the class apply to it, and they come
 				// before it: "use SomeTrait;" in its body is not an import
 				lines := importLines(n, content)

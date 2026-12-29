@@ -150,6 +150,28 @@ namespace App\Service {
         }
     }
 
+    // Reported: runAs() puts back the entity of the constructor, which stays between requests
+    class SwappedOrganizationContext
+    {
+        private Organization $current;
+
+        public function __construct(Organization $default)
+        {
+            $this->current = $default;
+        }
+
+        public function runAs(Organization $org, callable $task): void
+        {
+            $previous = $this->current;
+            $this->current = $org;
+            try {
+                $task();
+            } finally {
+                $this->current = $previous;
+            }
+        }
+    }
+
     // Not reported: implements ResetInterface and resets $this->defaultOrg = null
     class ResettableOrganizationContext implements ResetInterface
     {

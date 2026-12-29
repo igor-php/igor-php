@@ -52,6 +52,7 @@ func TestDoctrineEntityState_Fixture(t *testing.T) {
 		`DoctrineEntityState | ERROR | App\Service\OrganizationTree | Property 'children' of OrganizationTree keeps a Doctrine entity (App\Entity\Organization) across requests, which becomes detached after EntityManager::clear().`,
 		`DoctrineEntityState | ERROR | App\Service\StaticOrganizationRegistry | Mutation of state 'static::$current' in StaticOrganizationRegistry::select()`,
 		`DoctrineEntityState | ERROR | App\Service\PromotedOrganizationService | Property 'org' of PromotedOrganizationService keeps a Doctrine entity (App\Entity\Organization) across requests, which becomes detached after EntityManager::clear().`,
+		`DoctrineEntityState | ERROR | App\Service\SwappedOrganizationContext | Property 'current' of SwappedOrganizationContext keeps a Doctrine entity (App\Entity\Organization) across requests, which becomes detached after EntityManager::clear().`,
 	}
 	sort.Strings(want)
 
