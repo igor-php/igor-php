@@ -116,6 +116,40 @@ namespace App\Service {
         }
     }
 
+    // Reported: the collection type is written with its full name
+    class OrganizationTree
+    {
+        /** @var \Doctrine\Common\Collections\Collection<int, Organization> */
+        private $children;
+    }
+
+    // Reported on the write: static property
+    class StaticOrganizationRegistry
+    {
+        private static ?Organization $current = null;
+
+        public static function select(Organization $org): void
+        {
+            self::$current = $org;
+        }
+    }
+
+    // Not reported: the entity is let go before the method returns
+    class BalancedOrganizationContext
+    {
+        private ?Organization $current = null;
+
+        public function runAs(Organization $org, callable $task): void
+        {
+            $this->current = $org;
+            try {
+                $task();
+            } finally {
+                $this->current = null;
+            }
+        }
+    }
+
     // Not reported: implements ResetInterface and resets $this->defaultOrg = null
     class ResettableOrganizationContext implements ResetInterface
     {

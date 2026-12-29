@@ -1098,12 +1098,12 @@ func (a *Auditor) parseClassDecl(className, filePath string) (classDecl, error) 
 				fqcn = namespace + "\\" + declName
 			}
 
-			if strings.EqualFold(normalizeClassName(fqcn), normalizeClassName(className)) {
+			if normalizeClassName(fqcn) == normalizeClassName(className) {
 				// Only the imports of the namespace declaring the class apply to it, and they come
 				// before it: "use SomeTrait;" in its body is not an import
 				lines := importLines(n, content)
-				decl.doctrineEntity = analyzer.IsDoctrineEntityClass(n, content, namespace)
 				decl.parent = resolveParentClassFromNode(n, content, lines, namespace)
+				decl.doctrineEntity = analyzer.IsDoctrineEntityClass(n, content, namespace)
 				readSupertypes(n, content, lines, namespace, &decl)
 				readClassMembers(n, content, lines, namespace, className, &decl)
 				return

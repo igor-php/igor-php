@@ -127,8 +127,8 @@ func (v *PHPVisitor) isDoctrineEntity(fqcn string) (string, bool) {
 	return "", false
 }
 
-// checkDoctrineEntityState flags shared, non-resettable services that retain a Doctrine ORM entity
-// (directly or inside a @var/@param typed array or collection) across requests.
+// checkDoctrineEntityState finds the properties in which a shared, non-resettable service retains a
+// Doctrine ORM entity (directly or inside a @var/@param typed array or collection) across requests.
 func (v *PHPVisitor) checkDoctrineEntityState(classNode *sitter.Node, fullName string) {
 	if _, selfEntity := v.isDoctrineEntity(fullName); v.isReset || v.isTransientClass(fullName) || selfEntity {
 		return
@@ -186,7 +186,7 @@ func (v *PHPVisitor) checkDoctrineEntityPropertyDecl(member *sitter.Node, resolv
 		if !ok {
 			continue
 		}
-		v.reportDoctrineEntityProp(member, prop, entityClass, isStatic, docIgnored)
+		v.recordDoctrineEntityProp(member, prop, entityClass, isStatic, docIgnored)
 	}
 }
 
@@ -220,23 +220,63 @@ func (v *PHPVisitor) checkDoctrineEntityPromotions(constructor *sitter.Node, res
 		if !ok {
 			continue
 		}
-		v.reportDoctrineEntityProp(param, prop, entityClass, false, containsIgorIgnore(ctorDocs) || containsIgorIgnore(paramDocs))
+		v.recordDoctrineEntityProp(param, prop, entityClass, false, containsIgorIgnore(ctorDocs) || containsIgorIgnore(paramDocs))
 	}
 }
 
-func (v *PHPVisitor) reportDoctrineEntityProp(node *sitter.Node, prop, entityClass string, static, docIgnored bool) {
-	entityKey := prop
-	if static {
-		entityKey = "static::" + prop
-	}
-	if v.workerSafeProps[prop] || docIgnored {
-		v.doctrineEntityProps[entityKey] = SourceAccepted
+// entityProp is a property that holds a Doctrine entity, and what its declaration was read with.
+type entityProp struct {
+	node             *sitter.Node
+	prop, class      string
+	method           string
+	workerSafeMethod bool
+	ignored          bool
+	// written is set once a method other than the constructor writes the property: the finding is on
+	// that write, where the state rule already reports it
+	written bool
+}
+
+func (v *PHPVisitor) recordDoctrineEntityProp(node *sitter.Node, prop, entityClass string, static, docIgnored bool) {
+	if v.workerSafeProps[prop] {
 		return
 	}
-	msg := fmt.Sprintf("Property '%s' of %s keeps a Doctrine entity (%s) across requests, which becomes detached after EntityManager::clear().", prop, v.curClass, entityClass)
-	if mark := v.addFinding(node, symbol.RuleDoctrineEntityState, msg, doctrineEntityHint, "ERROR"); mark != 0 {
-		v.doctrineEntityProps[entityKey] = mark
+	key := prop
+	if static {
+		key = "static::" + prop
 	}
+	v.doctrineEntityProps[key] = &entityProp{node: node, prop: prop, class: entityClass, method: v.curMethod,
+		workerSafeMethod: v.isWorkerSafeMethod, ignored: docIgnored}
+	v.doctrineEntityOrder = append(v.doctrineEntityOrder, key)
+}
+
+// entityPropOf returns the entity property the state rule names key ("org", "static::$org").
+func (v *PHPVisitor) entityPropOf(key string) *entityProp {
+	return v.doctrineEntityProps[strings.Replace(key, "::$", "::", 1)]
+}
+
+// reportUnwrittenEntityProps reports, at the end of a class, the entities it keeps from its
+// construction. The others are reported where a method writes them (see stateRule).
+func (v *PHPVisitor) reportUnwrittenEntityProps() {
+	method, workerSafeMethod := v.curMethod, v.isWorkerSafeMethod
+	defer func() { v.curMethod, v.isWorkerSafeMethod = method, workerSafeMethod }()
+	for _, key := range v.doctrineEntityOrder {
+		held := v.doctrineEntityProps[key]
+		if held.written || held.ignored {
+			continue
+		}
+		v.curMethod, v.isWorkerSafeMethod = held.method, held.workerSafeMethod
+		msg := fmt.Sprintf("Property '%s' of %s keeps a Doctrine entity (%s) across requests, which becomes detached after EntityManager::clear().", held.prop, v.curClass, held.class)
+		v.addFinding(held.node, symbol.RuleDoctrineEntityState, msg, doctrineEntityHint, "ERROR")
+	}
+}
+
+// stateRule returns the rule and the advice of a write to a property. The write of an entity keeps
+// the message of the state rule: baselines match on it, so they stay valid.
+func (v *PHPVisitor) stateRule(key, hint string) (string, string) {
+	if held := v.entityPropOf(key); held != nil {
+		return symbol.RuleDoctrineEntityState, fmt.Sprintf("This property keeps a Doctrine entity (%s), detached once EntityManager::clear() runs between requests. %s", held.class, doctrineEntityHint)
+	}
+	return symbol.RuleStateMutation, hint
 }
 
 func (v *PHPVisitor) propertyDoctrineEntityType(prop, nativeType string, propDocs, ctorDocs []string, resolveType func(string) string) (string, bool) {
@@ -341,7 +381,7 @@ func isEntityCollectionContainer(base string, resolveType func(string) string) b
 		"collection", "arraycollection", "readablecollection", "selectable":
 		return true
 	}
-	resolved := strings.ToLower(resolveType(trimmed))
+	resolved := strings.ToLower(resolveType(base))
 	return strings.HasPrefix(resolved, `doctrine\common\collections\`) ||
 		resolved == `illuminate\support\collection` ||
 		resolved == `illuminate\support\enumerable`

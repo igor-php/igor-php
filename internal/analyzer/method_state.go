@@ -1770,7 +1770,7 @@ func (v *PHPVisitor) wrapsSharedState(n *sitter.Node, shared func(*sitter.Node) 
 var stateChangeRules = map[string]bool{
 	symbol.RuleStateMutation: true, symbol.RuleSingletonMutation: true, symbol.RuleProcessStateMutation: true,
 	symbol.RuleSuperglobalsUsage: true, symbol.RuleLocalStaticVariable: true, symbol.RuleUnsafeStateRestore: true,
-	symbol.RuleDoctrineFlushState: true,
+	symbol.RuleDoctrineFlushState: true, symbol.RuleDoctrineEntityState: true,
 }
 
 // markSource notes what the rules made of the state change that starts where n does. A reported

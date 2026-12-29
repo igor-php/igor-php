@@ -64,6 +64,12 @@ type PHPVisitor struct {
 	saveRestore saveRestore
 	// inEndOfRequestListener is set in a kernel.response, kernel.finish_request or kernel.terminate listener
 	inEndOfRequestListener bool
+	// doctrineEntityProps are the properties of the class that hold a Doctrine entity, by the name
+	// the state rule gives them, and doctrineEntityOrder the order they are declared in
+	doctrineEntityProps   map[string]*entityProp
+	doctrineEntityOrder   []string
+	localDoctrineEntities map[string]string
+	classImports          map[uint]map[string]string
 	// endOfRequestCleared maps the properties an end-of-request listener of the class empties to that listener
 	endOfRequestCleared map[string]string
 	mutated             map[string]mutationInfo
@@ -93,11 +99,8 @@ type PHPVisitor struct {
 	namespaceScopes  []namespaceScope
 	// namespaces are the namespaces of the file and the functions it imports, read when a method
 	// first needs them
-	namespaces            *namespaceIndex
-	framework             string
-	doctrineEntityProps   map[string]SourceMark
-	localDoctrineEntities map[string]string
-	classImports          map[uint]map[string]string
+	namespaces *namespaceIndex
+	framework  string
 }
 
 type namespaceScope struct {
@@ -124,10 +127,9 @@ func NewVisitor(content []byte, engine Engine) *PHPVisitor {
 		settledProps:     make(map[string]bool),
 		finallyTakes:     make(map[int]bool),
 		takenBack:        make(map[int]bool),
-		localSharedVars:     make(map[string]bool),
-		localWrapperVars:    make(map[string]bool),
-		doctrineEntityProps: make(map[string]SourceMark),
-		engine:              engine,
+		localSharedVars:  make(map[string]bool),
+		localWrapperVars: make(map[string]bool),
+		engine:           engine,
 	}
 }
 
@@ -160,7 +162,7 @@ func (v *PHPVisitor) walk(n *sitter.Node) {
 
 	oldClass, oldMethod, oldIsRes, oldIsReadonly, oldReadonlyProps, oldDeclaredProps, oldIsWorkerSafeClass, oldIsWorkerSafeMethod, oldFinallyCleaned := v.curClass, v.curMethod, v.isReset, v.isReadonlyClass, v.readonlyProps, v.declaredProps, v.isWorkerSafeClass, v.isWorkerSafeMethod, v.finallyCleaned
 	oldSaveRestore, oldEndOfRequest, oldCleared := v.saveRestore, v.inEndOfRequestListener, v.endOfRequestCleared
-	oldDoctrineEntityProps := v.doctrineEntityProps
+	oldDoctrineEntityProps, oldDoctrineEntityOrder := v.doctrineEntityProps, v.doctrineEntityOrder
 	v.leaveListenerForCallback(nodeType)
 	leaveGlobalScope := v.enterGlobalScope(n)
 
@@ -208,12 +210,13 @@ func (v *PHPVisitor) walk(n *sitter.Node) {
 
 	switch nodeType {
 	case "class_declaration", "trait_declaration", "anonymous_class":
+		v.reportUnwrittenEntityProps()
 		v.recordSourceMarks(n)
 		if v.isReset {
 			v.performResetCheck()
 		}
 		v.curClass, v.isReset, v.isReadonlyClass, v.readonlyProps, v.declaredProps, v.isWorkerSafeClass = oldClass, oldIsRes, oldIsReadonly, oldReadonlyProps, oldDeclaredProps, oldIsWorkerSafeClass
-		v.endOfRequestCleared, v.doctrineEntityProps = oldCleared, oldDoctrineEntityProps
+		v.endOfRequestCleared, v.doctrineEntityProps, v.doctrineEntityOrder = oldCleared, oldDoctrineEntityProps, oldDoctrineEntityOrder
 	case "method_declaration", "function_definition":
 		v.curMethod, v.isWorkerSafeMethod, v.finallyCleaned = oldMethod, oldIsWorkerSafeMethod, oldFinallyCleaned
 		v.saveRestore = oldSaveRestore
@@ -456,7 +459,7 @@ func (v *PHPVisitor) handleClass(n *sitter.Node) {
 	v.workerSafeProps = make(map[string]bool)
 	v.propertyTypes = make(map[string]string)
 	v.declaredProps = make(map[string]bool)
-	v.doctrineEntityProps = make(map[string]SourceMark)
+	v.doctrineEntityProps, v.doctrineEntityOrder = make(map[string]*entityProp), nil
 	v.isWorkerSafeClass = v.hasAttribute(n, "WorkerSafe")
 
 	v.scanReadonlyProps(n)
@@ -1548,6 +1551,10 @@ func (v *PHPVisitor) logMutation(n *sitter.Node, prop string, static bool) {
 		key = "static::" + prop
 	}
 
+	if held := v.entityPropOf(key); held != nil {
+		held.written = true
+	}
+
 	// Skip if property is readonly, WorkerSafe, or cleaned up in a finally block
 	if v.skipsWrite(n, prop, static) {
 		return
@@ -1582,12 +1589,14 @@ func (v *PHPVisitor) logMutation(n *sitter.Node, prop string, static bool) {
 		// Emptied at the end of every HTTP request: it only outlives one outside HTTP
 		listener := v.endOfRequestCleared[key]
 		msg := fmt.Sprintf("Mutation of state '%s' in %s::%s(), emptied at the end of each request by %s(): it persists only in a worker that dispatches no kernel.response (Messenger, console).", key, v.curClass, v.curMethod, listener)
-		if v.addFinding(n, symbol.RuleStateMutation, msg, fmt.Sprintf("If this code also runs outside HTTP requests, reset the property there too (ResetInterface tagged kernel.reset), not only in %s().", listener), "WARNING") == SourceReported {
+		rule, hint := v.stateRule(key, fmt.Sprintf("If this code also runs outside HTTP requests, reset the property there too (ResetInterface tagged kernel.reset), not only in %s().", listener))
+		if v.addFinding(n, rule, msg, hint, "WARNING") == SourceReported {
 			v.settleProperty(n, prop, static)
 		}
 	case v.curClass != "" || static:
 		msg := fmt.Sprintf("Mutation of state '%s' in %s::%s()", key, v.curClass, v.curMethod)
-		if v.addFinding(n, symbol.RuleStateMutation, msg, "State mutations persist across requests in Worker mode.", "ERROR") == SourceReported {
+		rule, hint := v.stateRule(key, "State mutations persist across requests in Worker mode.")
+		if v.addFinding(n, rule, msg, hint, "ERROR") == SourceReported {
 			v.settleProperty(n, prop, static)
 		}
 	}
@@ -1597,10 +1606,6 @@ func (v *PHPVisitor) logMutation(n *sitter.Node, prop string, static bool) {
 // is on purpose.
 func (v *PHPVisitor) skipsWrite(n *sitter.Node, prop string, static bool) bool {
 	takesBack, cleanup := v.finallyTakes[int(n.StartByte())]
-	entityKey := prop
-	if static {
-		entityKey = "static::" + strings.TrimPrefix(prop, "$")
-	}
 	switch {
 	case v.workerSafeProps[prop]:
 		v.markSource(n, SourceExempt)
@@ -1608,10 +1613,6 @@ func (v *PHPVisitor) skipsWrite(n *sitter.Node, prop string, static bool) bool {
 	case takesBack:
 		// Takes back what the method added, which says nothing of the other methods
 		v.markSource(n, SourceExempt)
-	case v.doctrineEntityProps[entityKey] != 0:
-		// Already settled on the property declaration by DoctrineEntityState
-		v.markSource(n, v.doctrineEntityProps[entityKey])
-		v.settleProperty(n, prop, static)
 	case static || cleanup:
 		return false
 	case v.readonlyProps[prop]:

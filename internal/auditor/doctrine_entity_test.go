@@ -140,7 +140,7 @@ class ResettableOrganizationManager implements ResetInterface
 		sort.Strings(got)
 
 		want := []string{
-			`DoctrineEntityState | Property 'defaultOrg' of OrganizationManager keeps a Doctrine entity (App\Entity\Organization) across requests, which becomes detached after EntityManager::clear().`,
+			`DoctrineEntityState | Mutation of state 'defaultOrg' in OrganizationManager::getDefaultOrg()`,
 			`DoctrineEntityState | Property 'pinnedOrg' of OrganizationManager keeps a Doctrine entity (App\Entity\Organization) across requests, which becomes detached after EntityManager::clear().`,
 			`DoctrineEntityState | Property 'tenants' of OrganizationManager keeps a Doctrine entity (App\Entity\LegacyTenant) across requests, which becomes detached after EntityManager::clear().`,
 		}

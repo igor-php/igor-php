@@ -160,6 +160,8 @@ in `onClear`, or make the listener resettable (`ResetInterface` + `kernel.reset`
 ## DoctrineEntityState (Symfony / Doctrine)
 
 **Message**: `Property '<prop>' of <Class> keeps a Doctrine entity (<EntityClass>) across requests, which becomes detached after EntityManager::clear().`
+when only the constructor sets the property, `Mutation of state '<prop>' in <Class>::<method>()` (the
+`StateMutation` message, with this `rule_id`) on each write otherwise.
 
 **Why**: `DoctrineBundle` calls `EntityManager::clear()` after every request in worker mode. Any
 `#[ORM\Entity]` / `@ORM\Entity` instance retained in a shared service property (directly, via

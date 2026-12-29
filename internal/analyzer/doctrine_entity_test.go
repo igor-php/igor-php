@@ -43,12 +43,14 @@ func TestDoctrineEntityState_Fixture(t *testing.T) {
 	sort.Strings(got)
 
 	want := []string{
-		`DoctrineEntityState | ERROR | App\Service\LazyOrganizationContext | Property 'defaultOrg' of LazyOrganizationContext keeps a Doctrine entity (App\Entity\Organization) across requests, which becomes detached after EntityManager::clear().`,
-		`DoctrineEntityState | ERROR | App\Service\LegacyAccountContext | Property 'defaultAccount' of LegacyAccountContext keeps a Doctrine entity (App\Entity\LegacyAccount) across requests, which becomes detached after EntityManager::clear().`,
-		`DoctrineEntityState | ERROR | App\Service\OrganizationDirectory | Property 'bySlug' of OrganizationDirectory keeps a Doctrine entity (App\Entity\Organization) across requests, which becomes detached after EntityManager::clear().`,
+		`DoctrineEntityState | ERROR | App\Service\LazyOrganizationContext | Mutation of state 'defaultOrg' in LazyOrganizationContext::getDefaultOrg()`,
+		`DoctrineEntityState | ERROR | App\Service\LegacyAccountContext | Mutation of state 'defaultAccount' in LegacyAccountContext::getDefaultAccount()`,
+		`DoctrineEntityState | ERROR | App\Service\OrganizationDirectory | Mutation of state 'bySlug' in OrganizationDirectory::remember()`,
 		`DoctrineEntityState | ERROR | App\Service\OrganizationDirectory | Property 'collection' of OrganizationDirectory keeps a Doctrine entity (App\Entity\FullyQualifiedEntity) across requests, which becomes detached after EntityManager::clear().`,
 		`DoctrineEntityState | ERROR | App\Service\OrganizationDirectory | Property 'directList' of OrganizationDirectory keeps a Doctrine entity (App\Entity\DirectImportedEntity) across requests, which becomes detached after EntityManager::clear().`,
 		`DoctrineEntityState | ERROR | App\Service\OrganizationDirectory | Property 'shortEntity' of OrganizationDirectory keeps a Doctrine entity (App\Entity\ShortAnnotatedEntity) across requests, which becomes detached after EntityManager::clear().`,
+		`DoctrineEntityState | ERROR | App\Service\OrganizationTree | Property 'children' of OrganizationTree keeps a Doctrine entity (App\Entity\Organization) across requests, which becomes detached after EntityManager::clear().`,
+		`DoctrineEntityState | ERROR | App\Service\StaticOrganizationRegistry | Mutation of state 'static::$current' in StaticOrganizationRegistry::select()`,
 		`DoctrineEntityState | ERROR | App\Service\PromotedOrganizationService | Property 'org' of PromotedOrganizationService keeps a Doctrine entity (App\Entity\Organization) across requests, which becomes detached after EntityManager::clear().`,
 	}
 	sort.Strings(want)
@@ -143,4 +145,38 @@ class OrderHolder
 			t.Fatalf("expected 1 DoctrineEntityState finding, got %+v", findings)
 		}
 	})
+}
+
+// The state rule reported these writes before DoctrineEntityState existed: the message and the
+// severity stay the same, so the baselines that hold them keep matching.
+func TestDoctrineEntityState_KeepsTheFindingOfTheStateRule(t *testing.T) {
+	code := `<?php
+namespace App\Service;
+
+use App\Entity\Organization;
+
+class Context
+{
+    private ?Organization $org = null;
+
+    public function select(Organization $org): void
+    {
+        $this->org = $org;
+    }
+}`
+	entity := &mockEngine{doctrineEntities: map[string]bool{`App\Entity\Organization`: true}}
+	with := parseAndVisitWithEngine(t, []byte(code), entity, nil)
+	without := parseAndVisitWithEngine(t, []byte(code), &mockEngine{}, nil)
+	if len(with) != 1 || len(without) != 1 {
+		t.Fatalf("got %d findings with the entity and %d without, want 1 each", len(with), len(without))
+	}
+	if with[0].Rule != symbol.RuleDoctrineEntityState || without[0].Rule != symbol.RuleStateMutation {
+		t.Errorf("rules %s and %s", with[0].Rule, without[0].Rule)
+	}
+	if with[0].Message != without[0].Message || with[0].Severity != without[0].Severity || with[0].Line != without[0].Line {
+		t.Errorf("the finding changed:\n got %+v\nwant %+v", with[0], without[0])
+	}
+	if with[0].Remediation == without[0].Remediation {
+		t.Error("the advice must name the entity")
+	}
 }
