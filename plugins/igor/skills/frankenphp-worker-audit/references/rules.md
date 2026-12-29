@@ -206,3 +206,27 @@ Binding a local to `$_ENV` by reference is a write: `$env = &$_ENV`, or a destru
 
 **Fix**: move the cleanup to a reset (`ResetInterface`, Octane listener), to `kernel.terminate`, or
 to a `finally` in the method that opens the resource.
+
+## TempFileLeak
+
+**Messages**: `Temporary file created with 'tempnam' ... is not guaranteed to be deleted after the request.`,
+`Temporary file written via '<fn>' ... under sys_get_temp_dir() is not guaranteed to be deleted after the request.`
+
+**Why**: unlike `tmpfile()`, files created with `tempnam()` or written under `sys_get_temp_dir()`
+(`file_put_contents()`, `fopen(..., 'w'|'a'|'x'|'c')`, `copy()`, `touch()`) are not automatically
+removed when the request finishes. In a long-running FrankenPHP worker (especially inside a
+container with a tmpfs or small overlay `/tmp`), uncleaned temporary files accumulate across
+requests until disk space or inodes run out. An `unlink($path)` outside `finally` is skipped
+whenever an exception escapes between creation and cleanup.
+
+**Fix**:
+1. Wrap the work in `try { ... } finally { if ($path && file_exists($path)) { @unlink($path); } }`
+   (or `$this->filesystem->remove($path)` in Symfony, `File::delete($path)` in Laravel).
+2. When streaming or returning a download response, return `(new BinaryFileResponse($path))->deleteFileAfterSend(true)`
+   (`$this->file($path)->deleteFileAfterSend(true)` in Symfony controllers,
+   `response()->download($path)->deleteFileAfterSend(true)` in Laravel).
+3. When no filesystem path is required, use `tmpfile()` or `fopen('php://temp', 'r+')` instead.
+
+**False positive**: the file is intentionally a shared on-disk cache with a bounded set of filenames,
+or its path is handed to another component or async job responsible for deleting it. Mark the
+method `#[WorkerSafe(reason: ...)]` or add `// @igor-ignore`.

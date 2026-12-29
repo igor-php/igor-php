@@ -269,6 +269,8 @@ func (v *PHPVisitor) handleGlobalStateNode(n *sitter.Node, nodeType string) {
 		v.handleStaticCall(n)
 	case "reference_assignment_expression":
 		v.handleGlobalReference(n)
+	case "anonymous_function", "arrow_function":
+		v.checkTempFileLeaks(n)
 	}
 }
 
@@ -370,6 +372,7 @@ func (v *PHPVisitor) handleMethodOrFunction(n *sitter.Node, nodeType string) {
 	v.localWrapperVars = make(map[string]bool)
 	v.preScanFinallyCleanups(n)
 	v.saveRestore = v.scanSaveRestore(n)
+	v.checkTempFileLeaks(n)
 	v.recordMethodDeclaration(nodeType)
 	if nodeType == "method_declaration" {
 		v.checkUnsafeRestores(n)

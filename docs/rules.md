@@ -16,6 +16,7 @@ During its static analysis of shared/singleton services, Igor recursively scans 
 | [PHP Superglobals](#php-superglobals-superglobalsusage) | `SuperglobalsUsage` | 🟡 Warning |
 | [Process Termination](#process-termination-executionterminator) | `ExecutionTerminator` | 🔴 Critical |
 | [Shared Service Lifecycle](#shared-service-lifecycle-magicmethoddestruct) | `MagicMethodDestruct` | 🔴 Critical |
+| [Temporary File Leak](#temporary-file-leak-tempfileleak) | `TempFileLeak` | 🟡 Warning |
 
 Igor also recognizes [patterns that are safe](#patterns-igor-knows-are-safe) and does not report them.
 
@@ -235,6 +236,26 @@ Declaring `__destruct()` magic method on shared/singleton services.
 ```php
 public function __destruct() { ... }
 ```
+
+### Temporary File Leak (`TempFileLeak`)
+
+**Impact:** 🟡 Warning
+
+Creating a temporary file via `tempnam()` or writing a file under `sys_get_temp_dir()` (`file_put_contents()`, `fopen()` in `'w'`/`'a'`/`'x'`/`'c'` mode, `copy()`, `touch()`) during a request without guaranteed cleanup. Unlike `tmpfile()`, files created with `tempnam()` or written directly into the system temporary directory remain on disk when the request ends, filling `/tmp` across thousands of worker requests.
+
+```php
+$path = sprintf('%s/export_%s.csv', sys_get_temp_dir(), $id);
+file_put_contents($path, $csv);
+
+return new File($path);
+```
+
+When `$path = tempnam(...)` is followed by writes to `$path` (`file_put_contents($path, ...)`), Igor reports the uncleaned file once on `$path = tempnam(...)`. Purely reading from `sys_get_temp_dir()` (`file_get_contents()`, `is_file()`, `file_exists()`, `fopen($path, 'r')`) does not create a file and is never reported.
+
+Igor leaves the temporary file alone when its cleanup is guaranteed:
+
+- a `finally` block in the same method deletes `$path` with `unlink($path)` (including `@unlink($path)` and `if (file_exists($path)) { unlink($path); }`) or `Filesystem::remove($path)` (`->remove($path)`);
+- `$path` is handed to `BinaryFileResponse` (`new BinaryFileResponse($path)`, `$this->file($path)`, `response()->download($path)`) with `->deleteFileAfterSend(true)` before returning.
 
 ## Patterns Igor knows are safe
 

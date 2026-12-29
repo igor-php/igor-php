@@ -100,6 +100,7 @@ const (
 	RuleSuperglobalsUsage    = "SuperglobalsUsage"
 	RuleExecutionTerminator  = "ExecutionTerminator"
 	RuleMagicMethodDestruct  = "MagicMethodDestruct"
+	RuleTempFileLeak         = "TempFileLeak"
 )
 
 // Rules lists every rule identifier, in the order of the docs/rules.md catalog.
@@ -107,7 +108,7 @@ var Rules = []string{
 	RuleSingletonMutation, RuleClosureStateLeak, RuleStateMutation, RuleStaleDependency,
 	RuleIncompleteReset, RuleMissingResetTag, RuleUnsafeStateRestore, RuleDoctrineFlushState,
 	RuleProcessStateMutation, RuleLocalStaticVariable, RuleSuperglobalsUsage, RuleExecutionTerminator,
-	RuleMagicMethodDestruct,
+	RuleMagicMethodDestruct, RuleTempFileLeak,
 }
 
 // Result groups findings by file.
