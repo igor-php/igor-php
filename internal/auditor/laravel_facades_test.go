@@ -14,7 +14,6 @@ const laravelFacadeContainer = `{"definitions": {
 	"App\\Support\\BoardContract": {"class": "App\\Support\\Board", "shared": true, "tags": []},
 	"view": {"class": "Illuminate\\View\\Factory", "shared": true, "tags": []},
 	"cache": {"class": "Illuminate\\Cache\\CacheManager", "shared": true, "tags": []},
-	"cache.store": {"class": "Illuminate\\Cache\\Repository", "shared": true, "tags": []},
 	"controller.App\\Http\\Controllers\\PageController": {"class": "App\\Http\\Controllers\\PageController", "tags": [
 		{"name": "igor.entrypoint", "parameters": {"kind": "controller"}}]},
 	"controller.App\\Legacy\\LegacyController": {"class": "App\\Legacy\\LegacyController", "tags": [
@@ -25,7 +24,8 @@ const laravelFacadeContainer = `{"definitions": {
 	"Illuminate\\Support\\Facades\\App": "app",
 	"Illuminate\\Support\\Facades\\Cache": "cache",
 	"Illuminate\\Support\\Facades\\View": "view"
-}, "forwards": {"cache": "cache.store"}}`
+}, "forwards": {"cache": "cache.store"},
+	"services": {"cache.store": "Illuminate\\Cache\\Repository"}}`
 
 func auditFacadeFixture(t *testing.T, framework string) map[string][2]string {
 	t.Helper()

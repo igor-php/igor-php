@@ -133,6 +133,9 @@ type SymfonyContainer struct {
 	// Forwards maps a Laravel manager to the service its __call() forwards to, by id: Cache::put()
 	// is called on cache.store.
 	Forwards map[string]string `json:"forwards,omitempty"`
+	// Services maps the Laravel services Definitions does not hold to their class, by id. They only
+	// feed the reachability walk: nothing is known about their lifetime.
+	Services map[string]string `json:"services,omitempty"`
 	// Warnings reported by the exporter, such as services it could not resolve.
 	Warnings []string `json:"warnings,omitempty"`
 }

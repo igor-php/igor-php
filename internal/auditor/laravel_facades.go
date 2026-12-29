@@ -41,6 +41,9 @@ func (a *Auditor) ServiceClass(id string) string {
 			if def, ok := c.Definitions[key]; ok && def.Class != "" {
 				return normalizeClassName(def.Class)
 			}
+			if class := c.Services[key]; class != "" {
+				return normalizeClassName(class)
+			}
 			if target := resolveAliasTarget(c.Aliases[key]); target != "" {
 				id = target
 				break

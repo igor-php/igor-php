@@ -75,6 +75,14 @@ final class ServiceMapBuilder
     /** @var array<string, string> Id of the service of each facade class and global alias */
     private array $facades = [];
 
+    /**
+     * Class of the services the definitions do not hold, because only building them tells it. They
+     * stay apart: a definition says how long a service lives, and would change what igor reports.
+     *
+     * @var array<string, string>
+     */
+    private array $services = [];
+
     /** @var list<string>|null Classes declared in app/ */
     private ?array $appClasses = null;
 
@@ -101,6 +109,7 @@ final class ServiceMapBuilder
         $this->entrypointFiles = [];
         $this->entrypointIds = [];
         $this->facades = [];
+        $this->services = [];
         $this->appClasses = null;
         $this->warm();
 
@@ -154,6 +163,7 @@ final class ServiceMapBuilder
             // How the code reaches a service without injecting it, for the reachability walk
             'facades' => (object) $this->facades,
             'forwards' => (object) $forwards,
+            'services' => (object) $this->services,
             'warnings' => $this->warnings,
         ];
     }
@@ -441,7 +451,7 @@ final class ServiceMapBuilder
     /**
      * Maps the facades to the service they stand for: those registered as global aliases (Laravel's
      * and the packages'), the ones of Illuminate\Support\Facades, and those of app/. A service
-     * whose class no binding told yet is added to the definitions, as created per request.
+     * whose class no binding told yet is added to $services.
      */
     private function addFacades(): void
     {
@@ -486,13 +496,18 @@ final class ServiceMapBuilder
         $accessor = (fn () => $facade::getFacadeAccessor())->bindTo(null, $facade)();
         if (is_object($accessor)) {
             $id = 'facade.' . $facade;
-            $this->addDefinition($id, get_class($accessor), false);
+            $this->services[$id] = get_class($accessor);
         } else {
             $id = $this->app->getAlias($accessor);
             $this->addService($id, true);
         }
 
-        return isset($this->definitions[$id]) ? $id : null;
+        return $this->knowsService($id) ? $id : null;
+    }
+
+    private function knowsService(string $id): bool
+    {
+        return isset($this->definitions[$id]) || isset($this->services[$id]);
     }
 
     /**
@@ -504,12 +519,12 @@ final class ServiceMapBuilder
     {
         $forwards = [];
         foreach (self::FORWARDS as $manager => $driver) {
-            if (!isset($this->definitions[$manager])) {
+            if (!$this->knowsService($manager)) {
                 continue;
             }
             // Without a warning: the application may not configure every driver
             $this->addService($driver, false);
-            if (isset($this->definitions[$driver])) {
+            if ($this->knowsService($driver)) {
                 $forwards[$manager] = $driver;
             }
         }
@@ -517,14 +532,16 @@ final class ServiceMapBuilder
         return $forwards;
     }
 
-    /** Adds the definition of a service the map does not hold yet: created per request, or it would. */
+    /** Finds the class of a service the definitions do not hold. */
     private function addService(string $id, bool $warn): void
     {
-        if (isset($this->definitions[$id])) {
+        if ($this->knowsService($id)) {
             return;
         }
         if (!$this->app->bound($id)) {
-            $this->addDefinition($id, class_exists($id) ? $id : null, false);
+            if (class_exists($id)) {
+                $this->services[$id] = $id;
+            }
 
             return;
         }
@@ -534,7 +551,9 @@ final class ServiceMapBuilder
         if (!$warn) {
             $this->warnings = $warnings;
         }
-        $this->addDefinition($id, $class, false);
+        if ($class !== null && !str_contains($class, '@anonymous')) {
+            $this->services[$id] = $class;
+        }
     }
 
     /**

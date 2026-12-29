@@ -1145,11 +1145,10 @@ namespace {
     };
 
     $map = (new \IgorPhp\Laravel\ServiceMapBuilder($app))->build();
-    $services = [];
-    foreach ($map['definitions'] as $id => $definition) {
-        $services[$id] = $definition['class'] . ($definition['shared'] ? ' (shared)' : '');
-    }
-    echo json_encode(['facades' => $map['facades'], 'forwards' => $map['forwards'], 'services' => $services, 'warnings' => $map['warnings']]), "\n";
+    // Naming the service behind a facade must not add a definition: it would change the findings
+    $definitions = array_keys($map['definitions']);
+    sort($definitions);
+    echo json_encode(['definitions' => $definitions, 'facades' => $map['facades'], 'forwards' => $map['forwards'], 'services' => $map['services'], 'warnings' => $map['warnings']]), "\n";
 }
 `
 
@@ -1160,10 +1159,11 @@ namespace {
 		t.Fatalf("ServiceMapBuilder facades failed: %v\nOutput: %s", err, string(output))
 	}
 	type facadeMap struct {
-		Facades  map[string]string `json:"facades"`
-		Forwards map[string]string `json:"forwards"`
-		Services map[string]string `json:"services"`
-		Warnings []string          `json:"warnings"`
+		Definitions []string          `json:"definitions"`
+		Facades     map[string]string `json:"facades"`
+		Forwards    map[string]string `json:"forwards"`
+		Services    map[string]string `json:"services"`
+		Warnings    []string          `json:"warnings"`
 	}
 	var got facadeMap
 	if err := json.Unmarshal(output, &got); err != nil {
@@ -1171,6 +1171,7 @@ namespace {
 	}
 
 	want := facadeMap{
+		Definitions: []string{`App\Service\Contract`, "cache"},
 		Facades: map[string]string{
 			"Cache":                            "cache",
 			`Illuminate\Support\Facades\Cache`: "cache",
@@ -1184,11 +1185,9 @@ namespace {
 		},
 		Forwards: map[string]string{"cache": "cache.store"},
 		Services: map[string]string{
-			"cache":                           `App\Service\CacheManager (shared)`,
 			"cache.store":                     `App\Service\CacheStore`,
 			"billing":                         `App\Service\Billing`,
 			`facade.App\Service\InlineFacade`: `App\Service\Inline`,
-			`App\Service\Contract`:            `App\Service\Bound`,
 			"arrayobject":                     `App\Service\Bound`,
 		},
 		Warnings: []string{"Could not resolve broken to audit it: no server"},
