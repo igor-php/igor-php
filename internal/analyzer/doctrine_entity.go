@@ -232,6 +232,7 @@ func (v *PHPVisitor) checkDoctrineEntityPropertyDecl(member *sitter.Node, resolv
 	isStatic := isStaticPropertyDecl(member, v.content)
 	docblocks := leadingDocblocks(member, v.content)
 	docIgnored := containsIgorIgnore(docblocks)
+	several := declaresSeveralProperties(member)
 	var nativeType string
 	if typeNode := member.ChildByFieldName("type"); typeNode != nil {
 		nativeType = v.getContent(typeNode)
@@ -251,8 +252,24 @@ func (v *PHPVisitor) checkDoctrineEntityPropertyDecl(member *sitter.Node, resolv
 		if !ok {
 			continue
 		}
-		v.recordDoctrineEntityProp(member, prop, entityClass, isStatic, docIgnored)
+		node := member
+		if several {
+			// Each finding copies its node: the whole declaration would be copied for each property
+			node = child
+		}
+		v.recordDoctrineEntityProp(node, prop, entityClass, isStatic, docIgnored)
 	}
+}
+
+// declaresSeveralProperties reports a declaration such as private $a, $b;.
+func declaresSeveralProperties(member *sitter.Node) bool {
+	elements := 0
+	for i := uint(0); i < member.NamedChildCount() && elements < 2; i++ {
+		if member.NamedChild(i).Kind() == "property_element" {
+			elements++
+		}
+	}
+	return elements > 1
 }
 
 func (v *PHPVisitor) checkDoctrineEntityPromotions(constructor *sitter.Node, resolveType func(string) string) {
