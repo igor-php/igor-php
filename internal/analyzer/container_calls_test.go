@@ -46,6 +46,11 @@ func TestContainerCalls(t *testing.T) {
 		{`app(/* the factory */ 'view')->share('a', 1);`, []string{"Factory::share"}},
 		{`resolve(parameters: [], name: 'view')->share('a', 1);`, []string{"Factory::share"}},
 		{`view(data: [], view: 'a')->with('b');`, []string{"ViewPage::with", "Factory::make"}},
+		// response(), validator() and view() count their arguments, the others test the first one
+		{`response(status: 404);`, []string{`Illuminate\Contracts\Routing\ResponseFactory::make`}},
+		{`validator(rules: []);`, []string{`Illuminate\Contracts\Validation\Factory::make`}},
+		{`view(data: [])->with('b');`, []string{"ViewPage::with", "Factory::make"}},
+		{`view(/* nothing */)->share('a', 1);`, []string{"Factory::share"}},
 		{`config(default: [], key: 'a');`, []string{"Config::get"}},
 		{`app()->make('view')?->share('a', 1);`, []string{"Factory::share", `Illuminate\Contracts\Foundation\Application::make`}},
 		{`app(\Lib\Tool::class)->run();`, []string{`Lib\Tool::run`}},

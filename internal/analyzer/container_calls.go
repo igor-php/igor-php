@@ -25,6 +25,9 @@ type laravelHelper struct {
 	param string
 	// always is set when the helper calls method even without argument.
 	always bool
+	// counted is set when any argument makes the helper call method, not only the first one:
+	// response(status: 404).
+	counted bool
 }
 
 // laravelHelpers are the helpers of Illuminate/Foundation/helpers.php backed by a service. app()
@@ -43,7 +46,7 @@ var laravelHelpers = map[string]laravelHelper{
 	"logger":       {service: "log", method: "debug", param: "message"},
 	"redirect":     {service: "redirect", method: "to", param: "to"},
 	"request":      {service: "request", method: "input", arrayMethod: "only", param: "key"},
-	"response":     {service: `Illuminate\Contracts\Routing\ResponseFactory`, method: "make", param: "content"},
+	"response":     {service: `Illuminate\Contracts\Routing\ResponseFactory`, method: "make", param: "content", counted: true},
 	"route":        {service: "url", method: "route", param: "name", always: true},
 	"secure_url":   {service: "url", method: "secure", param: "path", always: true},
 	"session":      {service: "session", method: "get", arrayMethod: "put", param: "key"},
@@ -51,8 +54,8 @@ var laravelHelpers = map[string]laravelHelper{
 	"trans":        {service: "translator", method: "get", param: "key"},
 	"trans_choice": {service: "translator", method: "choice", param: "key", always: true},
 	"url":          {service: "url", method: "to", param: "path"},
-	"validator":    {service: `Illuminate\Contracts\Validation\Factory`, method: "make", param: "data"},
-	"view":         {service: "view", method: "make", param: "view"},
+	"validator":    {service: `Illuminate\Contracts\Validation\Factory`, method: "make", param: "data", counted: true},
+	"view":         {service: "view", method: "make", param: "view", counted: true},
 }
 
 // laravelContainerTypes are the types whose make() and get() return the service their argument names.
@@ -136,7 +139,10 @@ func (v *PHPVisitor) helperOf(n *sitter.Node) (string, laravelHelper) {
 func (v *PHPVisitor) helperCall(n *sitter.Node) (class, method string) {
 	name, helper := v.helperOf(n)
 	arg := v.firstArgument(n, helper.param)
-	if name == "" || helper.service == "" || (arg == nil && !helper.always) {
+	if name == "" || helper.service == "" {
+		return "", ""
+	}
+	if arg == nil && !helper.always && !(helper.counted && hasArgument(n)) {
 		return "", ""
 	}
 	method = helper.method
@@ -296,6 +302,17 @@ func (v *PHPVisitor) firstArgument(call *sitter.Node, param string) *sitter.Node
 		}
 	}
 	return nil
+}
+
+// hasArgument tells whether a call passes at least one argument.
+func hasArgument(call *sitter.Node) bool {
+	args := call.ChildByFieldName("arguments")
+	for i := uint(0); args != nil && i < args.NamedChildCount(); i++ {
+		if args.NamedChild(i).Kind() == "argument" {
+			return true
+		}
+	}
+	return false
 }
 
 // deferContainerVar reads the service an assignment puts in a local variable ($view = app('view'))
