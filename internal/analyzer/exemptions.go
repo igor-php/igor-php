@@ -797,6 +797,8 @@ func (v *PHPVisitor) classifyStaticVarNode(curr, body, decl *sitter.Node, varNam
 			scan.ok = false
 			return
 		}
+		// Only a single write is exempt: stop at the second one, each reads the function again
+		scan.ok = scan.lazyWrites == 0
 		scan.lazyWrites++
 	default:
 		if !v.isReadOnlyStaticUse(curr) {

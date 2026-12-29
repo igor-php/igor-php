@@ -242,10 +242,11 @@ class MixedStatics {
 	}
 }
 
-func TestPHPVisitor_LocalStaticAliasesAreBounded(t *testing.T) {
-	findings := func(aliases int) int {
+func TestPHPVisitor_LocalStaticScanIsBounded(t *testing.T) {
+	findings := func(aliases, writes int) int {
 		var code strings.Builder
-		code.WriteString("<?php\nfunction parser() {\n    static $parser = null;\n    $parser ??= new Parser();\n")
+		code.WriteString("<?php\nfunction parser() {\n    static $parser = null;\n")
+		code.WriteString(strings.Repeat("    $parser ??= new Parser();\n", writes))
 		for i := range aliases {
 			fmt.Fprintf(&code, "    $alias%d = $parser;\n", i)
 		}
@@ -258,11 +259,14 @@ func TestPHPVisitor_LocalStaticAliasesAreBounded(t *testing.T) {
 		v.Walk(tree.RootNode())
 		return len(v.Findings())
 	}
-	if got := findings(2); got != 0 {
+	if got := findings(2, 1); got != 0 {
 		t.Errorf("a few aliases must stay exempt, got %d findings", got)
 	}
-	if got := findings(maxStaticVarAliases); got != 1 {
+	if got := findings(maxStaticVarAliases, 1); got != 1 {
 		t.Errorf("too many aliases must be reported, got %d findings", got)
+	}
+	if got := findings(0, 2); got != 1 {
+		t.Errorf("a second write must be reported, got %d findings", got)
 	}
 }
 
