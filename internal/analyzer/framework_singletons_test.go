@@ -357,6 +357,41 @@ class FrameworkSingletonAuditTarget
         }
     }
 
+    public function changedSavedValuesMustReport(array $options): void
+    {
+        $context = $this->router->getContext();
+        $port = ['http' => $context->getHttpPort()];
+        $context->setHttpPort(8080); // port saved then incremented
+        try {
+            $port['http']++;
+        } finally {
+            $context->setHttpPort($port['http']); // port restored from an incremented value
+        }
+
+        $url = ['base' => $context->getBaseUrl()];
+        $context->setBaseUrl('/other'); // url saved then unset
+        try {
+            unset($url['base']);
+        } finally {
+            $context->setBaseUrl($url['base']); // url restored after unset
+        }
+
+        $host = ['name' => $context->getHost()];
+        $context->setHost('other'); // host saved then sorted
+        try {
+            array_pop($host);
+        } finally {
+            $context->setHost($host['name']); // host restored after a change by reference
+        }
+
+        try {
+            $this->filters->disable($options['filter']); // disable of an entry that changes
+            $options['filter'] = 'other';
+        } finally {
+            $this->filters->enable($options['filter']); // enable of an entry that changed
+        }
+    }
+
     public function unrelatedGettersMustNotReport(): void
     {
         $this->getSettings()->getConfiguration()->setOption('x', 1);
@@ -370,6 +405,14 @@ class FrameworkSingletonAuditTarget
 `, engine)
 
 	want := map[string][]string{
+		"port saved then incremented":                 {"DetectSingletonMutation:ERROR"},
+		"port restored from an incremented value":     {"DetectSingletonMutation:ERROR"},
+		"url saved then unset":                        {"DetectSingletonMutation:ERROR"},
+		"url restored after unset":                    {"DetectSingletonMutation:ERROR"},
+		"host saved then sorted":                      {"DetectSingletonMutation:ERROR"},
+		"host restored after a change by reference":   {"DetectSingletonMutation:ERROR"},
+		"disable of an entry that changes":            {"DetectSingletonMutation:ERROR"},
+		"enable of an entry that changed":             {"DetectSingletonMutation:ERROR"},
 		"em filters disable":                          {"DetectSingletonMutation:ERROR"},
 		"em filters enable":                           {"DetectSingletonMutation:ERROR"},
 		"em filters enable setParameter":              {"DetectSingletonMutation:ERROR", "DetectSingletonMutation:ERROR"},

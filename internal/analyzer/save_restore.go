@@ -39,8 +39,8 @@ type saveRestore struct {
 	// holders are the locals that only ever hold an object a dependency returned: $context, after
 	// $context = $this->router->getContext()
 	holders map[string]bool
-	// elementWrites are the locals with an element written on its own: $old['host'] = ...
-	elementWrites map[string]bool
+	// changed are the locals that may change without being assigned again: $old['host'] = ...
+	changed map[string]bool
 	// filterToggles are paired disable()/enable() calls on a Doctrine FilterCollection undone in finally
 	filterToggles []filterToggleRestore
 }
@@ -90,7 +90,7 @@ func (v *PHPVisitor) scanSaveRestore(method *sitter.Node) saveRestore {
 
 	v.recordAssigns(body, sr.assigns)
 	v.scanFilterToggleRestores(method, body, &sr)
-	sr.holders, sr.elementWrites = v.dependencyHolders(body, sr.assigns)
+	sr.holders, sr.changed = v.dependencyHolders(body, sr.assigns)
 	v.scanProcessStateRestores(body, &sr)
 
 	// 1. The locals assigned a previous value
@@ -205,33 +205,40 @@ func (v *PHPVisitor) scanDependencyRestore(w, fin *sitter.Node, candidates map[s
 }
 
 // dependencyHolders returns the locals assigned once, from a call on a dependency, and the locals
-// with an element written on its own.
-func (v *PHPVisitor) dependencyHolders(body *sitter.Node, assigns map[string][]uint) (holders, elementWrites map[string]bool) {
-	holders, elementWrites = map[string]bool{}, map[string]bool{}
+// that may change without being assigned again: $old['port']++, unset($old['host']), sort($old).
+func (v *PHPVisitor) dependencyHolders(body *sitter.Node, assigns map[string][]uint) (holders, changed map[string]bool) {
+	holders, changed = map[string]bool{}, map[string]bool{}
 	walkSameScope(body, func(n *sitter.Node) {
 		switch n.Kind() {
-		case "assignment_expression", "augmented_assignment_expression", "reference_assignment_expression":
-		default:
-			return
-		}
-		left, right := n.ChildByFieldName("left"), n.ChildByFieldName("right")
-		if left == nil || right == nil {
-			return
-		}
-		if left.Kind() == "variable_name" {
-			local := v.getContent(left)
-			if n.Kind() == "assignment_expression" && len(assigns[local]) == 1 && right.Kind() == "member_call_expression" {
-				holders[local] = v.isDependencyObject(right, nil)
+		case "assignment_expression":
+			left, right := n.ChildByFieldName("left"), n.ChildByFieldName("right")
+			if left != nil && right != nil && left.Kind() == "variable_name" && right.Kind() == "member_call_expression" && len(assigns[v.getContent(left)]) == 1 {
+				holders[v.getContent(left)] = v.isDependencyObject(right, nil)
 			}
-			return
-		}
-		walkSameScope(left, func(c *sitter.Node) {
-			if c.Kind() == "variable_name" {
-				elementWrites[v.getContent(c)] = true
+		case "variable_name":
+			if !isAssignedOrPassedToMethod(n) {
+				changed[v.getContent(n)] = true
 			}
-		})
+		}
 	})
-	return holders, elementWrites
+	return holders, changed
+}
+
+// isAssignedOrPassedToMethod reports the uses of a saved array that keep its entries: the assignment
+// that fills it, and an argument of a method call ($context->setHost($old['host'])).
+func isAssignedOrPassedToMethod(n *sitter.Node) bool {
+	parent := n.Parent()
+	if parent != nil && parent.Kind() == "assignment_expression" {
+		return sameNode(parent.ChildByFieldName("left"), n)
+	}
+	if use := outermostSubscript(n); use.Parent() != nil {
+		parent = use.Parent()
+	}
+	if parent == nil || parent.Kind() != "argument" || parent.Parent() == nil {
+		return false
+	}
+	call := parent.Parent().Parent()
+	return call != nil && call.Kind() == "member_call_expression"
 }
 
 // isDependencyObject reports an object reached through a property ($this->router->getContext()), or
@@ -244,7 +251,7 @@ func (v *PHPVisitor) isDependencyObject(obj *sitter.Node, holders map[string]boo
 // recordArrayReads records the values an array saves: $old = ['host' => $context->getHost()] is read
 // back as $old['host'].
 func (v *PHPVisitor) recordArrayReads(array *sitter.Node, local string, end uint, candidates map[string]bool, sr *saveRestore) {
-	if array.Kind() != "array_creation_expression" || sr.elementWrites[local] {
+	if array.Kind() != "array_creation_expression" || sr.changed[local] {
 		return
 	}
 	for i := uint(0); i < array.NamedChildCount(); i++ {
@@ -643,7 +650,17 @@ func (v *PHPVisitor) parseFilterToggleCall(call *sitter.Node, localExprs map[str
 		return filterToggleCall{}, false
 	}
 	val := lastNamedChild(argNode)
-	if val == nil || val.Kind() == "variadic_unpacking" {
+	if val == nil {
+		return filterToggleCall{}, false
+	}
+	switch val.Kind() {
+	case "string", "variable_name", "name", "qualified_name", "class_constant_access_expression":
+	case "encapsed_string":
+		if strings.Contains(v.getContent(val), "$") {
+			return filterToggleCall{}, false
+		}
+	default:
+		// $options['filter'] or $this->filter may change between the two calls
 		return filterToggleCall{}, false
 	}
 	target := v.canonicalFilterTarget(obj, localExprs, 0)
