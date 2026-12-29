@@ -35,6 +35,8 @@ func TestResolveClosureLeaks_LocalFromAStaticFactory(t *testing.T) {
 		{"fromMethodReturnType", "", "createRows() returns Rows"},
 		{"kept", "ERROR", "Registry::fromList() returns static, and keepPage() stores the closure"},
 		{"reassigned", "WARNING", "Untyped::fromList() declares no type: the previous one is forgotten"},
+		{"replacedByProperty", "WARNING", "the property declares no type"},
+		{"replacedByCall", "WARNING", "untypedRows() declares no type"},
 		{"dynamic", "WARNING", "$class::fromList() names no class"},
 	} {
 		if got[c.method] != c.want {

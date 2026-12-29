@@ -43,6 +43,8 @@ final readonly class Rows
 
 final class ReportController
 {
+    private $untypedRows;
+
     /**
      * @return list<array<string, mixed>>
      */
@@ -113,6 +115,31 @@ final class ReportController
         $rows->mapPage(function (array $rows) use ($prefix): array {
             return [$prefix];
         });
+    }
+
+    // Reported: the property declares no type either
+    public function replacedByProperty(string $prefix): void
+    {
+        $rows = Rows::fromList($this->loadRows());
+        $rows = $this->untypedRows;
+        $rows->mapPage(function (array $rows) use ($prefix): array {
+            return [$prefix];
+        });
+    }
+
+    // Reported: nor does the method
+    public function replacedByCall(string $prefix): void
+    {
+        $rows = Rows::fromList($this->loadRows());
+        $rows = $this->untypedRows();
+        $rows->mapPage(function (array $rows) use ($prefix): array {
+            return [$prefix];
+        });
+    }
+
+    private function untypedRows()
+    {
+        return $this->untypedRows;
     }
 
     // Reported: the class is only known at runtime

@@ -1439,22 +1439,7 @@ func (v *PHPVisitor) handleAssignment(n *sitter.Node) {
 			leftLower := strings.ToLower(leftContent)
 			rightLower := strings.ToLower(rightContent)
 
-			// Resolve and track local variable type from property fetch on $this or variable assignment
-			if propName, ok := v.isPropertyFetchOnThis(right); ok {
-				if typeName, exists := v.propertyType(propName); exists {
-					v.localVarTypes[leftContent] = typeName
-				}
-			} else if right.Kind() == "variable" || right.Kind() == "variable_name" {
-				if typeName, exists := v.localVarTypes[rightContent]; exists {
-					v.localVarTypes[leftContent] = typeName
-				}
-			} else if right.Kind() == "scoped_call_expression" {
-				// Whatever the variable held before is gone, even when the new type is unknown
-				delete(v.localVarTypes, leftContent)
-				if retType := v.staticCallReturnType(right); retType != "" {
-					v.localVarTypes[leftContent] = "\\" + retType
-				}
-			}
+			v.trackLocalType(leftContent, right, n.Kind() == "assignment_expression")
 
 			if v.isTransientOrEphemeral(leftContent, leftLower, rightLower, rightContent, right) {
 				return
@@ -1467,6 +1452,44 @@ func (v *PHPVisitor) handleAssignment(n *sitter.Node) {
 			}
 		}
 	}
+}
+
+// trackLocalType records the type an assignment gives to a local variable. After a plain one,
+// whatever the variable held before is gone, even when the new type is unknown.
+func (v *PHPVisitor) trackLocalType(local string, right *sitter.Node, plain bool) {
+	typeName := ""
+	switch right.Kind() {
+	case "member_access_expression":
+		if propName, ok := v.isPropertyFetchOnThis(right); ok {
+			typeName, _ = v.propertyType(propName)
+		}
+	case "variable_name":
+		typeName = v.localVarTypes[v.getContent(right)]
+	case "scoped_call_expression":
+		if retType := v.staticCallReturnType(right); retType != "" {
+			typeName = "\\" + retType
+		}
+	case "member_call_expression", "nullsafe_member_call_expression":
+		// isTransientOrEphemeral resolves the type of the call, which may need the one the variable
+		// has now: $rows = $rows->sort() mostly keeps it
+		if v.startsFrom(right, local) {
+			return
+		}
+	}
+	if plain {
+		delete(v.localVarTypes, local)
+	}
+	if typeName != "" {
+		v.localVarTypes[local] = typeName
+	}
+}
+
+// startsFrom reports a chain of method calls made on a local variable: $rows->sort()->map().
+func (v *PHPVisitor) startsFrom(call *sitter.Node, local string) bool {
+	for call != nil && (call.Kind() == "member_call_expression" || call.Kind() == "nullsafe_member_call_expression") {
+		call = call.ChildByFieldName("object")
+	}
+	return call != nil && v.getContent(call) == local
 }
 
 func isQueryBuilderOrExpression(leftLower, rightLower string) bool {
