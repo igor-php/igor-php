@@ -396,12 +396,19 @@ if (property_exists(Lib::class, 'new')) { class ElseIf extends First {} } elseif
 if (property_exists(Lib::class, 'old')) { class FirstOfThree extends First {} } elseif (\PHP_VERSION_ID < 80000) { class FirstOfThree extends Second {} } else { class FirstOfThree extends Second {} }
 if (method_exists(Lib::class, $method)) { class Dynamic extends First {} } else { class Dynamic extends Second {} }
 if (property_exists(Lib::class, SOME_MEMBER)) { class Constant extends First {} } else { class Constant extends Second {} }
+if (method_exists(Lib::class, 'leg' . 'acy')) { class Concat extends First {} } else { class Concat extends Second {} }
 trait A { public function current(): int {} }
 trait B { public function current(): Mutable {} }
 if (\PHP_VERSION_ID < 80000) {
     class TraitChoice { use A, B { A::current insteadof B; } }
 } else {
     class TraitChoice { use A, B { B::current insteadof A; } }
+}
+trait C { public function number(): int {} public function object(): Mutable {} }
+if (\PHP_VERSION_ID < 80000) {
+    class AliasChoice { use C { number as current; } }
+} else {
+    class AliasChoice { use C { object as current; } }
 }
 if (property_exists(Mutual::class, 'x')) { class Mutual extends First {} } else { class Mutual extends Second {} }
 `
@@ -410,7 +417,7 @@ if (property_exists(Mutual::class, 'x')) { class Mutual extends First {} } else 
 	}
 	aud := NewAuditor(config.Config{})
 	files := map[string]string{}
-	for _, class := range []string{"Lib", "First", "Second", "PropertyThere", "PropertyGone", "Negated", "Unknown", "Members", "Mutual", "ElseIf", "FirstOfThree", "Dynamic", "Constant", "A", "B", "TraitChoice"} {
+	for _, class := range []string{"Lib", "First", "Second", "PropertyThere", "PropertyGone", "Negated", "Unknown", "Members", "Mutual", "ElseIf", "FirstOfThree", "Dynamic", "Constant", "A", "B", "TraitChoice", "Concat", "C", "AliasChoice"} {
 		files[`App\`+class] = path
 	}
 	aud.Symfony = &SymfonyBridge{ClassToFile: files}
@@ -427,6 +434,8 @@ if (property_exists(Mutual::class, 'x')) { class Mutual extends First {} } else 
 		{"Dynamic", "current", ""},
 		{"Constant", "current", ""},
 		{"TraitChoice", "current", ""},
+		{"Concat", "current", ""},
+		{"AliasChoice", "current", ""},
 		{"FirstOfThree", "current", "int"},
 	} {
 		if got := aud.GetMethodReturnType(`App\`+c.class, c.method); got != c.want {

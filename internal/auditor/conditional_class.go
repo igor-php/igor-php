@@ -2,6 +2,7 @@ package auditor
 
 import (
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -72,6 +73,9 @@ func hasElseIf(statement *sitter.Node) bool {
 	return false
 }
 
+// memberLiteral matches a member written as a plain string: not $method, SOME_CONSTANT or 'leg'.'acy'.
+var memberLiteral = regexp.MustCompile(`^(?:'(\w+)'|"(\w+)")$`)
+
 // existsCheck evaluates property_exists(Foo::class, 'bar') and method_exists(Foo::class, 'bar'), the
 // usual tests of the installed version of a library, from the declaration of Foo.
 func (a *Auditor) existsCheck(cond *sitter.Node, content []byte, lines []string, namespace string) branchState {
@@ -93,13 +97,12 @@ func (a *Auditor) existsCheck(cond *sitter.Node, content []byte, lines []string,
 		return branchUnknown
 	}
 	class, isClass := strings.CutSuffix(text(args.NamedChild(0)), "::class")
-	literal := text(args.NamedChild(1))
-	member := strings.Trim(literal, `'"`)
-	if !isClass || (literal != "'"+member+"'" && literal != `"`+member+`"`) || strings.Contains(member, "$") {
+	member := memberLiteral.FindStringSubmatch(text(args.NamedChild(1)))
+	if !isClass || member == nil {
 		// method_exists(Lib::class, $method): the member is not known
 		return branchUnknown
 	}
-	exists := a.declaresMember(resolveDeclaredType(class, lines, namespace, ""), strings.ToLower(strings.TrimPrefix(text(function), `\`)), member)
+	exists := a.declaresMember(resolveDeclaredType(class, lines, namespace, ""), strings.ToLower(strings.TrimPrefix(text(function), `\`)), member[1]+member[2])
 	if exists == branchUnknown || !negated {
 		return exists
 	}
