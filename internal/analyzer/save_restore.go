@@ -493,13 +493,21 @@ func (v *PHPVisitor) scanProcessStateRestores(body *sitter.Node, sr *saveRestore
 	v.scanOutputBufferCleanups(body, sr)
 }
 
-func walkFinallyClauses(body *sitter.Node, fn func(fin, tryStmt *sitter.Node)) {
-	read := 0
-	walkSameScope(body, func(n *sitter.Node) {
-		if read < maxProcessStateCalls && n.Kind() == "finally_clause" && n.Parent() != nil && n.Parent().Kind() == "try_statement" {
-			read++
-			fn(n, n.Parent())
+// walkFinallyRestores calls fn on the nodes of the finally clauses that may restore a state, up to
+// maxProcessStateCalls of them in a method: each one is compared with every change of the method.
+func walkFinallyRestores(body *sitter.Node, restores func(*sitter.Node) bool, fn func(w, fin, tryStmt *sitter.Node)) {
+	clauses, read := 0, 0
+	walkSameScope(body, func(fin *sitter.Node) {
+		if clauses == maxProcessStateCalls || fin.Kind() != "finally_clause" || fin.Parent() == nil || fin.Parent().Kind() != "try_statement" {
+			return
 		}
+		clauses++
+		walkSameScope(fin, func(w *sitter.Node) {
+			if read < maxProcessStateCalls && restores(w) {
+				read++
+				fn(w, fin, fin.Parent())
+			}
+		})
 	})
 }
 
@@ -525,10 +533,8 @@ func (v *PHPVisitor) scanLibxmlRestores(body *sitter.Node, sr *saveRestore) {
 	for _, save := range saves {
 		v.exemptLibxmlNextTo(save, calls, sr)
 	}
-	walkFinallyClauses(body, func(fin, tryStmt *sitter.Node) {
-		walkSameScope(fin, func(w *sitter.Node) {
-			v.checkLibxmlRestore(w, fin, tryStmt, saves, calls, sr)
-		})
+	walkFinallyRestores(body, v.isLibxmlCall, func(w, fin, tryStmt *sitter.Node) {
+		v.checkLibxmlRestore(w, fin, tryStmt, saves, calls, sr)
 	})
 }
 
@@ -598,10 +604,9 @@ func (v *PHPVisitor) scanTestNowRestores(body *sitter.Node, sr *saveRestore) {
 	if len(calls) == 0 || len(calls) > maxProcessStateCalls || len(saves) > maxProcessStateCalls {
 		return
 	}
-	walkFinallyClauses(body, func(fin, tryStmt *sitter.Node) {
-		walkSameScope(fin, func(w *sitter.Node) {
-			v.checkTestNowRestore(w, fin, tryStmt, saves, calls, sr)
-		})
+	isRestore := func(w *sitter.Node) bool { return v.testNowTarget(w) != "" }
+	walkFinallyRestores(body, isRestore, func(w, fin, tryStmt *sitter.Node) {
+		v.checkTestNowRestore(w, fin, tryStmt, saves, calls, sr)
 	})
 }
 
@@ -670,27 +675,43 @@ func (v *PHPVisitor) scanOutputBufferCleanups(body *sitter.Node, sr *saveRestore
 	if len(starts) == 0 || len(starts) > maxProcessStateCalls || len(levelSaves) > maxProcessStateCalls {
 		return
 	}
+	balancing := map[uint]bool{} // the closing calls that end a buffer the method opened
 	for _, start := range starts {
-		if v.closedNextTo(start, v.isObCloseCall) || v.reopensBuffer(start) {
+		var closing *sitter.Node
+		closed := v.closedNextTo(start, func(c *sitter.Node) bool {
+			if !v.isObCloseCall(c) {
+				return false
+			}
+			closing = c
+			return true
+		})
+		if closed {
+			balancing[closing.StartByte()] = true
+		}
+		if closed || v.reopensBuffer(start, balancing) {
 			sr.exemptCalls[start.StartByte()] = true
 		}
 	}
 	paired := make([]bool, len(starts))
-	walkFinallyClauses(body, func(fin, tryStmt *sitter.Node) {
-		walkSameScope(fin, func(w *sitter.Node) {
-			v.checkObCleanupNode(w, fin, tryStmt, starts, paired, levelSaves, sr)
-		})
+	isRestore := func(w *sitter.Node) bool { return w.Kind() == "while_statement" || v.isObCloseCall(w) }
+	walkFinallyRestores(body, isRestore, func(w, fin, tryStmt *sitter.Node) {
+		v.checkObCleanupNode(w, fin, tryStmt, starts, paired, levelSaves, sr)
 	})
 }
 
-// reopensBuffer matches ob_end_clean(); ob_start();: as many buffers are open after as before.
-func (v *PHPVisitor) reopensBuffer(start *sitter.Node) bool {
+// reopensBuffer matches ob_end_clean(); ob_start();: as many buffers are open after as before, unless
+// the closing call ends a buffer the method opened itself.
+func (v *PHPVisitor) reopensBuffer(start *sitter.Node, balancing map[uint]bool) bool {
 	stmt := start.Parent()
 	if stmt == nil || stmt.Kind() != "expression_statement" {
 		return false
 	}
 	previous := stmt.PrevNamedSibling()
-	return previous != nil && previous.Kind() == "expression_statement" && v.isObCloseCall(unwrapExpr(previous.NamedChild(0)))
+	if previous == nil || previous.Kind() != "expression_statement" {
+		return false
+	}
+	closing := unwrapExpr(previous.NamedChild(0))
+	return v.isObCloseCall(closing) && !balancing[closing.StartByte()]
 }
 
 func (v *PHPVisitor) checkObCleanupNode(w, fin, tryStmt *sitter.Node, starts []*sitter.Node, paired []bool, levelSaves []localCallSave, sr *saveRestore) {
@@ -760,7 +781,7 @@ func (v *PHPVisitor) loopBodyClosesBuffer(loopBody *sitter.Node) bool {
 	}
 	closes := false
 	walkSameScope(loopBody, func(c *sitter.Node) {
-		if v.isObCloseCall(c) && v.restoreRunsWhenNeeded(c, loopBody, nil, false) {
+		if !closes && v.isObCloseCall(c) && v.restoreRunsWhenNeeded(c, loopBody, nil, false) {
 			closes = true
 		}
 	})

@@ -152,6 +152,13 @@ class BalancedState
         }
     }
 
+    public function reopenedAfterItsOwnBuffer(): void
+    {
+        ob_start();
+        ob_end_clean();
+        ob_start(); // reported: the call above closed the first buffer
+    }
+
     public function savedValueDestructured(): void
     {
         $previous = libxml_use_internal_errors(true); // reported: the value restored is another one
