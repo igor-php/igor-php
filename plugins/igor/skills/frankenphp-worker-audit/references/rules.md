@@ -201,14 +201,27 @@ never passed back to Doctrine (`#[WorkerSafe(reason: ...)]` on the property).
 
 **Messages**: `Function '<fn>' modifies the global PHP process ...` (`date_default_timezone_set`,
 `setlocale`, `ini_set`, `chdir`, `umask`, `mb_internal_encoding`, `gc_disable`, `set_error_handler`...),
-`Method 'Locale::setDefault' modifies ...` (and `locale_set_default()`).
+`Function '<fn>' directly mutates SAPI HTTP ...` (`header`, `header_remove`, `http_response_code`,
+`setcookie`, `setrawcookie`), `Function '<fn>' registers|unregisters|modifies ... stream ...`
+(`stream_wrapper_register`, `stream_wrapper_unregister`, `stream_context_set_default`),
+`Function 'libxml_use_internal_errors' modifies the global libxml error buffer.`,
+`Function 'ob_start' opens an output buffer on the worker process.`,
+`Method 'Locale::setDefault'|'Carbon::setTestNow'|'CarbonImmutable::setTestNow'|'Carbon::setLocale'|'CarbonImmutable::setLocale'|'Date::setTestNow'|'Date::setLocale'|'Clock::set' modifies ...`
+(and `locale_set_default()`).
 
-**Why**: the PHP process is shared by every request of the worker.
+**Why**: the PHP process, its SAPI output headers/cookies/buffers, libxml error state, stream
+wrappers, and global clocks/locales are shared by every request of the worker.
 
 **Fix**: pass the value explicitly (`new \DateTimeZone(...)`, `mb_strlen($s, 'UTF-8')`, a locale
-given to `NumberFormatter`/`IntlDateFormatter`, absolute paths, `chmod()`), set it once in configuration (`php.ini`, FrankenPHP `php_ini`), or restore
-the previous value in `finally`: `restore_error_handler()` after `set_error_handler()`, and for
-`ini_set()` the value it returned (`$previous = ini_set('x', $v); try { ... } finally { if ($previous !== false) { ini_set('x', $previous); } }`).
+given to `NumberFormatter`/`IntlDateFormatter` or per-instance `->locale($locale)`, `ClockInterface`
+instead of `Clock::set()`/`Carbon::setTestNow()`, `$response->headers->setCookie()` /
+`$response->cookie()`, `stream_context_create()`, absolute paths, `chmod()`), set it once at boot
+or in configuration (`php.ini`, FrankenPHP `php_ini`), or clean up / restore the previous value in
+`finally`:
+- `libxml_use_internal_errors`: `$prev = libxml_use_internal_errors(true); try { ... } finally { libxml_clear_errors(); libxml_use_internal_errors($prev); }` (exempted automatically; 0-arg getter `libxml_use_internal_errors()` is also safe);
+- `ob_start`: close the buffer with `ob_end_clean()`, `ob_get_clean()`, `ob_end_flush()`, or `ob_get_flush()` inside `finally` so an exception cannot leave an open buffer on the worker (exempted automatically, as is a buffer closed in the same block after nothing but `echo` and builtin output functions);
+- `Carbon::setTestNow`: reset with `Carbon::setTestNow()` or `Carbon::setTestNow(null)` in `finally` (exempted automatically);
+- `restore_error_handler()` after `set_error_handler()`, and for `ini_set()` the value it returned (`$previous = ini_set('x', $v); try { ... } finally { if ($previous !== false) { ini_set('x', $previous); } }`).
 Not `ini_restore()`: it goes back to the startup value, not to the value set before.
 
 **False positive**: the call runs only at boot (kernel boot, service provider `register()`) with a

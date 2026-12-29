@@ -62,6 +62,10 @@ type PHPVisitor struct {
 	finallyCleaned     map[string]bool
 	// saveRestore is what the current method saves and puts back in a finally block
 	saveRestore saveRestore
+	// methodStops are the offsets of the last method read by stopsOf
+	methodStops *methodStops
+	// firstExits is where each block read so far may first be left (see exitsBefore)
+	firstExits map[blockKey]uint
 	// methodGuards indexes the cache guards of the method last looked at
 	methodGuards *methodGuards
 	// inEndOfRequestListener is set in a kernel.response, kernel.finish_request or kernel.terminate listener
@@ -663,6 +667,47 @@ var processStateStaticCalls = map[string]dangerousFuncRule{
 		msg:  "Method 'Locale::setDefault' modifies the global PHP process state.",
 		hint: "The default ICU locale persists across requests in Worker mode: pass the locale explicitly (NumberFormatter, IntlDateFormatter, Collator) instead.",
 	},
+	"carbon\\carbon::settestnow": {
+		msg:  "Method 'Carbon::setTestNow' modifies the global Carbon test clock.",
+		hint: "Mocked test time persists across requests in Worker mode. Reset it with Carbon::setTestNow() in a finally block or inject ClockInterface instead.",
+	},
+	"carbon\\carbonimmutable::settestnow": {
+		msg:  "Method 'CarbonImmutable::setTestNow' modifies the global Carbon test clock.",
+		hint: "Mocked test time persists across requests in Worker mode. Reset it with CarbonImmutable::setTestNow() in a finally block or inject ClockInterface instead.",
+	},
+	"carbon\\carbon::setlocale": {
+		msg:       "Method 'Carbon::setLocale' modifies the global Carbon locale.",
+		hint:      "Global Carbon locale changes persist across requests in Worker mode. Pass the locale per instance (->locale($locale)) instead.",
+		needsArgs: true,
+	},
+	"carbon\\carbonimmutable::setlocale": {
+		msg:       "Method 'CarbonImmutable::setLocale' modifies the global Carbon locale.",
+		hint:      "Global Carbon locale changes persist across requests in Worker mode. Pass the locale per instance (->locale($locale)) instead.",
+		needsArgs: true,
+	},
+	"illuminate\\support\\carbon::settestnow": {
+		msg:  "Method 'Carbon::setTestNow' modifies the global Carbon test clock.",
+		hint: "Mocked test time persists across requests in Worker mode. Reset it with Carbon::setTestNow() in a finally block or inject ClockInterface instead.",
+	},
+	"illuminate\\support\\carbon::setlocale": {
+		msg:       "Method 'Carbon::setLocale' modifies the global Carbon locale.",
+		hint:      "Global Carbon locale changes persist across requests in Worker mode. Pass the locale per instance (->locale($locale)) instead.",
+		needsArgs: true,
+	},
+	"illuminate\\support\\facades\\date::settestnow": {
+		msg:  "Method 'Date::setTestNow' modifies the global Carbon test clock.",
+		hint: "Mocked test time persists across requests in Worker mode. Reset it with Date::setTestNow() in a finally block or inject ClockInterface instead.",
+	},
+	"illuminate\\support\\facades\\date::setlocale": {
+		msg:       "Method 'Date::setLocale' modifies the global Carbon locale.",
+		hint:      "Global Carbon locale changes persist across requests in Worker mode. Pass the locale per instance (->locale($locale)) instead.",
+		needsArgs: true,
+	},
+	"symfony\\component\\clock\\clock::set": {
+		msg:       "Method 'Clock::set' modifies the global clock.",
+		hint:      "Replacing the global Clock instance persists across requests in Worker mode. Inject ClockInterface instead of mutating the global clock.",
+		needsArgs: true,
+	},
 }
 
 var dangerousFunctions = map[string]dangerousFuncRule{
@@ -734,10 +779,48 @@ var dangerousFunctions = map[string]dangerousFuncRule{
 		msg:  "Function 'header' directly mutates SAPI HTTP output headers.",
 		hint: "Direct header output bypasses Symfony Response lifecycle and leaks into SAPI stream in Worker mode. Use Symfony Response object headers instead.",
 	},
+	"header_remove": {
+		msg:  "Function 'header_remove' directly mutates SAPI HTTP output headers.",
+		hint: "Direct header removal bypasses Symfony Response lifecycle and mutates SAPI headers in Worker mode. Manage headers on the Symfony Response object instead.",
+	},
 	"http_response_code": {
 		msg:       "Function 'http_response_code' directly mutates SAPI HTTP response status.",
 		hint:      "Direct response code changes bypass Symfony Response lifecycle and persist across requests in Worker mode. Use Symfony Response object status code instead.",
 		needsArgs: true,
+	},
+	"setcookie": {
+		msg:       "Function 'setcookie' directly mutates SAPI HTTP output cookies.",
+		hint:      "Direct cookie output bypasses Symfony Response lifecycle and leaks into SAPI headers in Worker mode. Attach cookies to the Symfony Response ($response->headers->setCookie(...)) instead.",
+		needsArgs: true,
+	},
+	"setrawcookie": {
+		msg:       "Function 'setrawcookie' directly mutates SAPI HTTP output cookies.",
+		hint:      "Direct cookie output bypasses Symfony Response lifecycle and leaks into SAPI headers in Worker mode. Attach cookies to the Symfony Response ($response->headers->setCookie(...)) instead.",
+		needsArgs: true,
+	},
+	"stream_wrapper_register": {
+		msg:       "Function 'stream_wrapper_register' registers a process-wide PHP stream wrapper.",
+		hint:      "Custom stream wrappers persist across requests in Worker mode and fail on duplicate registration. Register stream wrappers once at boot instead.",
+		needsArgs: true,
+	},
+	"stream_wrapper_unregister": {
+		msg:       "Function 'stream_wrapper_unregister' unregisters a process-wide PHP stream wrapper.",
+		hint:      "Unregistering a stream wrapper affects every subsequent request in Worker mode. Keep stream wrappers stable after boot.",
+		needsArgs: true,
+	},
+	"stream_context_set_default": {
+		msg:       "Function 'stream_context_set_default' modifies the process-wide default stream context.",
+		hint:      "Default stream context options persist across requests in Worker mode. Pass a per-call stream_context_create() context or use an HTTP client instead.",
+		needsArgs: true,
+	},
+	"libxml_use_internal_errors": {
+		msg:       "Function 'libxml_use_internal_errors' modifies the global libxml error buffer.",
+		hint:      "Enabling internal libxml errors persists across requests and accumulates errors in memory in Worker mode. Save the previous state and call libxml_clear_errors() and libxml_use_internal_errors($prev) in a finally block.",
+		needsArgs: true,
+	},
+	"ob_start": {
+		msg:  "Function 'ob_start' opens an output buffer on the worker process.",
+		hint: "An unclosed output buffer leaks onto subsequent requests on the same worker if an exception is thrown. Always close the buffer (ob_end_clean(), ob_get_clean(), ob_end_flush(), or ob_get_flush()) inside a finally block.",
 	},
 	"session_start": {
 		msg:  "Function 'session_start' directly manipulates native PHP session state.",
@@ -810,7 +893,11 @@ func (v *PHPVisitor) handleFunctionCall(n *sitter.Node) {
 	}
 
 	rule, exists := v.processStateRule(n, name, isFullyQualified)
-	if !exists || v.savesOrRestores(n) {
+	if !exists {
+		return
+	}
+	if v.savesOrRestores(n) {
+		v.markSource(n, SourceExempt)
 		return
 	}
 
@@ -1213,21 +1300,35 @@ func (v *PHPVisitor) handleGlobalVariableWrite(n *sitter.Node) {
 	v.addFinding(n, symbol.RuleStateMutation, msg, "Global variables persist across requests in Worker mode.", "ERROR")
 }
 
-// handleStaticCall reports static calls that change the PHP process, such as Locale::setDefault().
+// handleStaticCall reports static calls that change the PHP process, such as Locale::setDefault() or Carbon::setTestNow().
 func (v *PHPVisitor) handleStaticCall(n *sitter.Node) {
+	key, rule, exists := v.processStateStaticRule(n)
+	if !exists {
+		return
+	}
+	if v.savesOrRestores(n) {
+		v.markSource(n, SourceExempt)
+		return
+	}
+	v.addFinding(n, symbol.RuleProcessStateMutation, rule.msg, v.hint(key, rule.hint), "WARNING")
+}
+
+// processStateStaticRule returns the rule of a static call that mutates global PHP process state.
+func (v *PHPVisitor) processStateStaticRule(n *sitter.Node) (string, dangerousFuncRule, bool) {
 	scope := n.ChildByFieldName("scope")
 	nameNode := n.ChildByFieldName("name")
 	if scope == nil || nameNode == nil || (scope.Kind() != "name" && scope.Kind() != "qualified_name") {
-		return
+		return "", dangerousFuncRule{}, false
 	}
-	class := v.resolveFQCN(v.getContent(scope))
+	class := strings.TrimPrefix(strings.ToLower(v.resolveFQCN(v.getContent(scope))), "\\")
 	method := strings.ToLower(v.getContent(nameNode))
-	rule, exists := processStateStaticCalls[strings.ToLower(class)+"::"+method]
+	key := class + "::" + method
+	rule, exists := processStateStaticCalls[key]
 	// Locale::setDefault(...) only creates a callable
 	if !exists || hasVariadicPlaceholder(n) || (rule.needsArgs && countArguments(n) == 0) {
-		return
+		return "", dangerousFuncRule{}, false
 	}
-	v.addFinding(n, symbol.RuleProcessStateMutation, rule.msg, v.hint(strings.ToLower(class)+"::"+method, rule.hint), "WARNING")
+	return key, rule, true
 }
 
 // skipsMutations reports code whose writes are not reported: a readonly class, a constructor

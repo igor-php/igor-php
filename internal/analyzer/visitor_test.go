@@ -1616,6 +1616,122 @@ class ProcessRisks {
 	}
 }
 
+func TestPHPVisitor_ExpandedProcessStateMutations(t *testing.T) {
+	code := `<?php
+namespace App\Service;
+
+use Carbon\Carbon;
+use Carbon\CarbonImmutable;
+use Illuminate\Support\Carbon as LaravelCarbon;
+use Symfony\Component\Clock\Clock;
+use function App\Helper\setcookie as shadowed_setcookie;
+
+class ExpandedProcessRisks {
+    public function dangerousStaticCalls(object $mockClock): void {
+        Carbon::setTestNow('2025-01-01 00:00:00');
+        Carbon::setTestNow();
+        CarbonImmutable::setTestNow('2025-01-01 00:00:00');
+        Carbon::setLocale('fr');
+        CarbonImmutable::setLocale('de');
+        LaravelCarbon::setTestNow('2025-01-01 00:00:00');
+        LaravelCarbon::setLocale('es');
+        Clock::set($mockClock);
+        \Symfony\Component\Clock\Clock::set($mockClock);
+    }
+
+    public function dangerousFunctionCalls(): string {
+        header_remove();
+        header_remove('X-Powered-By');
+        setcookie('theme', 'dark');
+        setrawcookie('token', 'abc');
+        stream_wrapper_register('mem', 'App\\Stream\\MemStream');
+        stream_wrapper_unregister('mem');
+        stream_context_set_default(['http' => ['timeout' => 2]]);
+        libxml_use_internal_errors(true);
+        ob_start();
+        $this->render();
+        return ob_get_clean();
+    }
+
+    public function safeCalls(): array {
+        $internal = libxml_use_internal_errors();
+        $now = Carbon::now();
+        $testNow = Carbon::getTestNow();
+        $locale = Carbon::getLocale();
+        $clock = Clock::get();
+        shadowed_setcookie('a', 'b');
+        Carbon::setLocale();
+        CarbonImmutable::setLocale();
+        LaravelCarbon::setLocale();
+        Clock::set();
+        setcookie();
+        setrawcookie();
+        stream_wrapper_register();
+        stream_wrapper_unregister();
+        stream_context_set_default();
+
+        return [
+            $internal, $now, $testNow, $locale, $clock,
+            Carbon::setTestNow(...),
+            Clock::set(...),
+            header_remove(...),
+            setcookie(...),
+            libxml_use_internal_errors(...),
+            ob_start(...),
+        ];
+    }
+}`
+	content := []byte(code)
+	p := sitter.NewParser()
+	_ = p.SetLanguage(sitter.NewLanguage(php.LanguagePHP()))
+	tree := p.Parse(content, nil)
+	defer tree.Close()
+
+	v := NewVisitor(content, nil)
+	v.Walk(tree.RootNode())
+
+	wantSnippets := []string{
+		"Carbon::setTestNow('2025-01-01 00:00:00')",
+		"Carbon::setTestNow()",
+		"CarbonImmutable::setTestNow('2025-01-01 00:00:00')",
+		"Carbon::setLocale('fr')",
+		"CarbonImmutable::setLocale('de')",
+		"LaravelCarbon::setTestNow('2025-01-01 00:00:00')",
+		"LaravelCarbon::setLocale('es')",
+		"Clock::set($mockClock)",
+		`\Symfony\Component\Clock\Clock::set($mockClock)`,
+		"header_remove()",
+		"header_remove('X-Powered-By')",
+		"setcookie('theme', 'dark')",
+		"setrawcookie('token', 'abc')",
+		`stream_wrapper_register('mem', 'App\\Stream\\MemStream')`,
+		"stream_wrapper_unregister('mem')",
+		"stream_context_set_default(['http' => ['timeout' => 2]])",
+		"libxml_use_internal_errors(true)",
+		"ob_start()",
+	}
+
+	findings := v.Findings()
+	if len(findings) != len(wantSnippets) {
+		t.Fatalf("expected %d findings, got %d: %+v", len(wantSnippets), len(findings), findings)
+	}
+	for i, want := range wantSnippets {
+		got := findings[i]
+		if got.Rule != symbol.RuleProcessStateMutation {
+			t.Errorf("finding %d (%s): got rule %s, want %s", i, got.Snippet, got.Rule, symbol.RuleProcessStateMutation)
+		}
+		if got.Severity != "WARNING" {
+			t.Errorf("finding %d (%s): got severity %s, want WARNING", i, got.Snippet, got.Severity)
+		}
+		if got.Snippet != want {
+			t.Errorf("finding %d: got snippet %q, want %q", i, got.Snippet, want)
+		}
+		if got.Remediation == "" {
+			t.Errorf("finding %d (%s): empty remediation", i, got.Snippet)
+		}
+	}
+}
+
 func TestPHPVisitor_NamespacedAndShadowedFunctions(t *testing.T) {
 	code := `<?php
 namespace App\Service;
@@ -1910,6 +2026,9 @@ class Hinted {
     public function __construct(private Logger $logger) {}
     public function run() {
         header('X-Foo: bar');
+        header_remove('X-Powered-By');
+        setcookie('sid', '123');
+        setrawcookie('raw', '123');
         session_start();
         $id = $_GET['id'];
         $this->logger->setLevel(1);
@@ -1922,6 +2041,9 @@ class Hinted {
 	}{
 		{"", map[string]string{
 			"Function 'header' directly mutates SAPI HTTP output headers.":                                 "Use Symfony Response object headers instead.",
+			"Function 'header_remove' directly mutates SAPI HTTP output headers.":                          "Manage headers on the Symfony Response object instead.",
+			"Function 'setcookie' directly mutates SAPI HTTP output cookies.":                              "Attach cookies to the Symfony Response",
+			"Function 'setrawcookie' directly mutates SAPI HTTP output cookies.":                           "Attach cookies to the Symfony Response",
 			"Function 'session_start' directly manipulates native PHP session state.":                      "Inject Symfony's Request::getSession() instead.",
 			"Usage of PHP Superglobal $_GET is discouraged in Worker mode.":                                "Use the Symfony Request object",
 			"Mutation detected on an injected dependency ($this->logger). Risk of State Leak in a worker.": "or use a ResetInterface.",
@@ -1929,6 +2051,9 @@ class Hinted {
 		}},
 		{FrameworkLaravel, map[string]string{
 			"Function 'header' directly mutates SAPI HTTP output headers.":                                 "$response->header($name, $value)",
+			"Function 'header_remove' directly mutates SAPI HTTP output headers.":                          "$response->headers->remove($name)",
+			"Function 'setcookie' directly mutates SAPI HTTP output cookies.":                              "$response->cookie(...)",
+			"Function 'setrawcookie' directly mutates SAPI HTTP output cookies.":                           "Cookie::queue()",
 			"Function 'session_start' directly manipulates native PHP session state.":                      "Use the session() helper or $request->session() instead.",
 			"Usage of PHP Superglobal $_GET is discouraged in Worker mode.":                                "Use the Laravel Request object",
 			"Mutation detected on an injected dependency ($this->logger). Risk of State Leak in a worker.": "Octane RequestReceived listener",

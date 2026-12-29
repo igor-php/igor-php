@@ -13,7 +13,7 @@
         "LocalStaticVariable ERROR": 8,
         "MagicMethodDestruct ERROR": 1,
         "MissingResetTag ERROR": 2,
-        "ProcessStateMutation WARNING": 7,
+        "ProcessStateMutation WARNING": 8,
         "StaleDependency ERROR": 1,
         "StateMutation ERROR": 296,
         "StateMutation WARNING": 10,
