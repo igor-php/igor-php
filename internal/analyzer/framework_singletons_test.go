@@ -228,11 +228,36 @@ class FrameworkSingletonAuditTarget
             $this->filters->enable('archived');
         }
 
+        $wasEnabled = $this->em->getFilters()->isEnabled('tenant');
         try {
-            $this->em->getFilters()->enable('tenant')->setParameter('id', 12);
+            if (!$wasEnabled) {
+                $this->em->getFilters()->enable('tenant')->setParameter('id', 12);
+            }
             $this->safeRead();
         } finally {
-            $this->em->getFilters()->disable('tenant');
+            if (!$wasEnabled) {
+                $this->em->getFilters()->disable('tenant');
+            }
+        }
+
+        if (!$this->filters->isEnabled('locale')) {
+            $this->filters->enable('locale');
+            try {
+                $this->safeRead();
+            } finally {
+                $this->filters->disable('locale');
+            }
+        }
+
+        $context = $this->router->getContext();
+        $original = ['host' => $context->getHost(), 'scheme' => $context->getScheme()];
+        $context->setHost('tenant.example');
+        $context->setScheme('https');
+        try {
+            $this->safeRead();
+        } finally {
+            $context->setHost($original['host']);
+            $context->setScheme($original['scheme']);
         }
 
         $oldHost = $this->router->getContext()->getHost();
@@ -273,56 +298,135 @@ class FrameworkSingletonAuditTarget
         }
     }
 
+    public function unknownStartingStateMustReport(int $id): void
+    {
+        try {
+            $this->filters->enable('tenant'); // enable of a filter that may be on
+            $this->safeRead();
+        } finally {
+            $this->filters->disable('tenant'); // disable of a filter that was maybe on
+        }
+
+        $wasEnabled = $this->filters->isEnabled('other');
+        try {
+            if (!$wasEnabled) {
+                $this->filters->enable('org'); // enable guarded by another filter
+            }
+        } finally {
+            if (!$wasEnabled) {
+                $this->filters->disable('org'); // disable guarded by another filter
+            }
+        }
+
+        if (!$this->filters->isEnabled('late')) {
+            $this->filters->enable('late'); // enable tested again in finally
+        }
+        try {
+            $this->safeRead();
+        } finally {
+            if (!$this->filters->isEnabled('late')) {
+                $this->filters->disable('late'); // disable tested again in finally
+            }
+        }
+
+        try {
+            $this->filters->disable('archived');
+        } finally {
+            $this->filters->enable('archived')->setParameter('id', $id); // parameter set in finally
+        }
+    }
+
+    public function wrongContextRestoreMustReport(): void
+    {
+        $context = $this->router->getContext();
+        $original = ['host' => $context->getHost(), 'scheme' => $context->getScheme()];
+        $context->setHost('tenant.example'); // host never restored
+        try {
+            $this->safeRead();
+        } finally {
+            $context->setHost($original['scheme']); // host restored from the scheme
+        }
+
+        $saved = ['url' => $context->getBaseUrl()];
+        $saved['url'] = '/tenant';
+        $context->setBaseUrl('/other'); // base url saved then changed
+        try {
+            $this->safeRead();
+        } finally {
+            $context->setBaseUrl($saved['url']); // base url restored from a changed value
+        }
+    }
+
+    public function unrelatedGettersMustNotReport(): void
+    {
+        $this->getSettings()->getConfiguration()->setOption('x', 1);
+        $this->getReport()->getFilters()->enable('x');
+        $this->getBus()->getEventManager()->addListener('x');
+        $this->getEntityManager()->getFilters()->enable('x'); // filter of an undeclared getEntityManager
+    }
+
     private function safeRead(): void {}
 }
 `, engine)
 
 	want := map[string][]string{
-		"em filters disable":                         {"DetectSingletonMutation:ERROR"},
-		"em filters enable":                          {"DetectSingletonMutation:ERROR"},
-		"em filters enable setParameter":             {"DetectSingletonMutation:ERROR", "DetectSingletonMutation:ERROR"},
-		"em getFilter setParameter":                  {"DetectSingletonMutation:ERROR"},
-		"registry getManager filters disable":        {"DetectSingletonMutation:ERROR"},
+		"em filters disable":                          {"DetectSingletonMutation:ERROR"},
+		"em filters enable":                           {"DetectSingletonMutation:ERROR"},
+		"em filters enable setParameter":              {"DetectSingletonMutation:ERROR", "DetectSingletonMutation:ERROR"},
+		"em getFilter setParameter":                   {"DetectSingletonMutation:ERROR"},
+		"registry getManager filters disable":         {"DetectSingletonMutation:ERROR"},
 		"registry getManagerForClass filters disable": {"DetectSingletonMutation:ERROR"},
-		"injected FilterCollection disable":          {"DetectSingletonMutation:ERROR"},
-		"local FilterCollection enable":              {"DetectSingletonMutation:ERROR"},
-		"em eventManager addEventListener":           {"DetectSingletonMutation:ERROR"},
-		"em eventManager addEventSubscriber":         {"DetectSingletonMutation:ERROR"},
-		"em eventManager removeEventListener":        {"DetectSingletonMutation:ERROR"},
-		"em eventManager removeEventSubscriber":      {"DetectSingletonMutation:ERROR"},
-		"injected EventManager addEventListener":     {"DetectSingletonMutation:ERROR"},
-		"em config setSQLLogger":                     {"DetectSingletonMutation:ERROR"},
-		"em config addCustomStringFunction":          {"DetectSingletonMutation:ERROR"},
-		"dbal conn config setMiddlewares":            {"DetectSingletonMutation:ERROR"},
-		"injected ORM config set":                    {"DetectSingletonMutation:ERROR"},
-		"injected DBAL config set":                   {"DetectSingletonMutation:ERROR"},
-		"em direct setConfiguration":                 {"DetectSingletonMutation:ERROR"},
-		"twig addGlobal":                             {"DetectSingletonMutation:ERROR"},
-		"twig addExtension":                          {"DetectSingletonMutation:ERROR"},
-		"twig addFilter":                             {"DetectSingletonMutation:ERROR"},
-		"twig addFunction":                           {"DetectSingletonMutation:ERROR"},
-		"twig addTest":                               {"DetectSingletonMutation:ERROR"},
-		"twig addTokenParser":                        {"DetectSingletonMutation:ERROR"},
-		"twig addNodeVisitor":                        {"DetectSingletonMutation:ERROR"},
-		"twig addRuntimeLoader":                      {"DetectSingletonMutation:ERROR"},
-		"twig setTimezone":                           {"DetectSingletonMutation:ERROR"},
-		"dispatcher addListener":                     {"DetectSingletonMutation:ERROR"},
-		"dispatcher addSubscriber":                   {"DetectSingletonMutation:ERROR"},
-		"dispatcher removeListener":                  {"DetectSingletonMutation:ERROR"},
-		"dispatcher removeSubscriber":                {"DetectSingletonMutation:ERROR"},
-		"concrete dispatcher addListener":            {"DetectSingletonMutation:ERROR"},
-		"contracts dispatcher addListener":           {"DetectSingletonMutation:ERROR"},
-		"requestContext setHost":                     {"DetectSingletonMutation:ERROR"},
-		"requestContext setParameter":                {"DetectSingletonMutation:ERROR"},
-		"router getContext setHost":                  {"DetectSingletonMutation:ERROR"},
-		"urlGenerator getContext setScheme":          {"DetectSingletonMutation:ERROR"},
-		"local RequestContext setBaseUrl":            {"DetectSingletonMutation:ERROR"},
-		"mismatched disable x":                       {"DetectSingletonMutation:ERROR"},
-		"mismatched enable y":                        {"DetectSingletonMutation:ERROR"},
-		"conditional finally disable":                {"DetectSingletonMutation:ERROR"},
-		"conditional finally enable":                 {"DetectSingletonMutation:ERROR"},
-		"early return before try disable":            {"DetectSingletonMutation:ERROR"},
-		"early return finally enable":                {"DetectSingletonMutation:ERROR"},
+		"injected FilterCollection disable":           {"DetectSingletonMutation:ERROR"},
+		"local FilterCollection enable":               {"DetectSingletonMutation:ERROR"},
+		"em eventManager addEventListener":            {"DetectSingletonMutation:ERROR"},
+		"em eventManager addEventSubscriber":          {"DetectSingletonMutation:ERROR"},
+		"em eventManager removeEventListener":         {"DetectSingletonMutation:ERROR"},
+		"em eventManager removeEventSubscriber":       {"DetectSingletonMutation:ERROR"},
+		"injected EventManager addEventListener":      {"DetectSingletonMutation:ERROR"},
+		"em config setSQLLogger":                      {"DetectSingletonMutation:ERROR"},
+		"em config addCustomStringFunction":           {"DetectSingletonMutation:ERROR"},
+		"dbal conn config setMiddlewares":             {"DetectSingletonMutation:ERROR"},
+		"injected ORM config set":                     {"DetectSingletonMutation:ERROR"},
+		"injected DBAL config set":                    {"DetectSingletonMutation:ERROR"},
+		"em direct setConfiguration":                  {"DetectSingletonMutation:ERROR"},
+		"twig addGlobal":                              {"DetectSingletonMutation:ERROR"},
+		"twig addExtension":                           {"DetectSingletonMutation:ERROR"},
+		"twig addFilter":                              {"DetectSingletonMutation:ERROR"},
+		"twig addFunction":                            {"DetectSingletonMutation:ERROR"},
+		"twig addTest":                                {"DetectSingletonMutation:ERROR"},
+		"twig addTokenParser":                         {"DetectSingletonMutation:ERROR"},
+		"twig addNodeVisitor":                         {"DetectSingletonMutation:ERROR"},
+		"twig addRuntimeLoader":                       {"DetectSingletonMutation:ERROR"},
+		"twig setTimezone":                            {"DetectSingletonMutation:ERROR"},
+		"dispatcher addListener":                      {"DetectSingletonMutation:ERROR"},
+		"dispatcher addSubscriber":                    {"DetectSingletonMutation:ERROR"},
+		"dispatcher removeListener":                   {"DetectSingletonMutation:ERROR"},
+		"dispatcher removeSubscriber":                 {"DetectSingletonMutation:ERROR"},
+		"concrete dispatcher addListener":             {"DetectSingletonMutation:ERROR"},
+		"contracts dispatcher addListener":            {"DetectSingletonMutation:ERROR"},
+		"requestContext setHost":                      {"DetectSingletonMutation:ERROR"},
+		"requestContext setParameter":                 {"DetectSingletonMutation:ERROR"},
+		"router getContext setHost":                   {"DetectSingletonMutation:ERROR"},
+		"urlGenerator getContext setScheme":           {"DetectSingletonMutation:ERROR"},
+		"local RequestContext setBaseUrl":             {"DetectSingletonMutation:ERROR"},
+		"mismatched disable x":                        {"DetectSingletonMutation:ERROR"},
+		"mismatched enable y":                         {"DetectSingletonMutation:ERROR"},
+		"conditional finally disable":                 {"DetectSingletonMutation:ERROR"},
+		"conditional finally enable":                  {"DetectSingletonMutation:ERROR"},
+		"early return before try disable":             {"DetectSingletonMutation:ERROR"},
+		"early return finally enable":                 {"DetectSingletonMutation:ERROR"},
+		"enable of a filter that may be on":           {"DetectSingletonMutation:ERROR"},
+		"disable of a filter that was maybe on":       {"DetectSingletonMutation:ERROR"},
+		"enable guarded by another filter":            {"DetectSingletonMutation:ERROR"},
+		"disable guarded by another filter":           {"DetectSingletonMutation:ERROR"},
+		"enable tested again in finally":              {"DetectSingletonMutation:ERROR"},
+		"disable tested again in finally":             {"DetectSingletonMutation:ERROR"},
+		"parameter set in finally":                    {"DetectSingletonMutation:ERROR"},
+		"host never restored":                         {"DetectSingletonMutation:ERROR"},
+		"host restored from the scheme":               {"DetectSingletonMutation:ERROR"},
+		"base url saved then changed":                 {"DetectSingletonMutation:ERROR"},
+		"base url restored from a changed value":      {"DetectSingletonMutation:ERROR"},
+		"filter of an undeclared getEntityManager":    {"DetectSingletonMutation:ERROR"},
 	}
 
 	for marker, expected := range want {

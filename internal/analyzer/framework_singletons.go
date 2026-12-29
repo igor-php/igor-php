@@ -187,7 +187,9 @@ var doctrineHolderGetters = map[string]string{
 
 func inferChainedFrameworkGetterType(holderType, method string) string {
 	if ret, ok := doctrineHolderGetters[method]; ok {
-		if holderType == "" || isDoctrineNamespace(holderType) {
+		// getConfiguration() or getFilters() also exist on classes that have nothing to do with
+		// Doctrine: only getEntityManager() says enough on an unknown object
+		if isDoctrineNamespace(holderType) || (holderType == "" && method == "getEntityManager") {
 			return ret
 		}
 		return ""
