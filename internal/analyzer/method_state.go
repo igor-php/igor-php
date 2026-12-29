@@ -10,8 +10,11 @@ import (
 // MethodCallRef names a method called on another object, by the class its
 // receiver is typed with. Class is empty when that type is unknown.
 type MethodCallRef struct {
-	Class  string
-	Method string
+	Class string
+	// Property names the property of $this the call is made on, so a trait method can resolve a
+	// property declared by the class using it.
+	Property string
+	Method   string
 	// Mutator is true when the method name suggests a change: it decides for a class that was not audited.
 	Mutator bool
 	// Self is true for a self:: call.
@@ -95,12 +98,25 @@ type SourceMarks struct {
 	Calls map[SourceCall]SourceMark
 }
 
-// ClassShape is what the auditor needs to know about a class to resolve a call on it.
+// TraitMethod names a method of a trait, or of any trait the class uses when Trait is "".
+type TraitMethod struct {
+	Trait, Method string
+}
+
+// ClassShape is what the auditor needs to know about a class or trait to resolve a call on it.
 type ClassShape struct {
-	Abstract   bool
-	UsesTraits bool
+	Abstract bool
+	Trait    bool
 	// Interfaces are the interfaces the class implements, as it declares them
 	Interfaces []string
+	// Traits are the traits the class or trait uses, resolved against its namespace and imports
+	Traits []string
+	// Insteadof gives the trait a method is taken from when traits conflict (B::current insteadof A)
+	Insteadof map[string]string
+	// Aliases are the methods renamed from a trait (A::current as oldCurrent)
+	Aliases map[string]TraitMethod
+	// Properties are the single-class types of the properties the class or trait declares, by name
+	Properties map[string]string
 }
 
 // stateRecorder is implemented by engines that collect method state summaries.
@@ -111,29 +127,186 @@ type stateRecorder interface {
 	RecordSourceMarks(className string, marks SourceMarks)
 }
 
-// recordClassShape reports the shape of a class_declaration to the engine.
+// recordClassShape reports the shape of a class_declaration or trait_declaration to the engine.
 func (v *PHPVisitor) recordClassShape(n *sitter.Node, fullName string) {
 	rec, ok := v.engine.(stateRecorder)
-	if !ok || n.Kind() != "class_declaration" {
+	if !ok || (n.Kind() != "class_declaration" && n.Kind() != "trait_declaration") {
 		return
 	}
-	shape := ClassShape{}
-	for i := uint(0); i < n.ChildCount(); i++ {
-		switch c := n.Child(i); c.Kind() {
-		case "abstract_modifier":
-			shape.Abstract = true
-		case "class_interface_clause":
-			shape.Interfaces = v.clauseNames(c)
+	shape := ClassShape{Trait: n.Kind() == "trait_declaration"}
+	if !shape.Trait {
+		for i := uint(0); i < n.ChildCount(); i++ {
+			switch c := n.Child(i); c.Kind() {
+			case "abstract_modifier":
+				shape.Abstract = true
+			case "class_interface_clause":
+				shape.Interfaces = v.clauseNames(c)
+			}
 		}
 	}
+	for prop := range v.declaredProps {
+		if shape.Properties == nil {
+			shape.Properties = make(map[string]string, len(v.declaredProps))
+		}
+		shape.Properties[prop] = v.typeClass(v.propertyTypes[prop])
+	}
 	if body := v.getClassBody(n); body != nil {
+		var imports map[string]string
 		for i := uint(0); i < body.ChildCount(); i++ {
-			if body.Child(i).Kind() == "use_declaration" {
-				shape.UsesTraits = true
+			if c := body.Child(i); c.Kind() == "use_declaration" {
+				if imports == nil {
+					imports = v.namespaceImportMap(n)
+				}
+				v.readShapeTraitUse(c, imports, &shape)
 			}
 		}
 	}
 	rec.RecordClassShape(fullName, shape)
+}
+
+// readShapeTraitUse reads the traits of a use declaration in a class or trait body, along with its
+// insteadof conflict resolutions and method aliases.
+func (v *PHPVisitor) readShapeTraitUse(use *sitter.Node, imports map[string]string, shape *ClassShape) {
+	traitName := func(x *sitter.Node) string { return resolveInNamespaceMap(v.getContent(x), imports, v.namespace) }
+	for j := uint(0); j < use.NamedChildCount(); j++ {
+		child := use.NamedChild(j)
+		switch child.Kind() {
+		case "name", "qualified_name":
+			shape.Traits = append(shape.Traits, traitName(child))
+		case "use_list":
+			v.readShapeTraitRules(child, traitName, shape)
+		}
+	}
+}
+
+func (v *PHPVisitor) readShapeTraitRules(list *sitter.Node, traitName func(*sitter.Node) string, shape *ClassShape) {
+	for k := uint(0); k < list.NamedChildCount(); k++ {
+		rule := list.NamedChild(k)
+		first, last := rule.NamedChild(0), rule.NamedChild(rule.NamedChildCount()-1)
+		if first == nil || last == nil {
+			continue
+		}
+		var source TraitMethod
+		if first.Kind() == "class_constant_access_expression" && first.NamedChildCount() == 2 {
+			source = TraitMethod{Trait: traitName(first.NamedChild(0)), Method: strings.ToLower(v.getContent(first.NamedChild(1)))}
+		} else {
+			source.Method = strings.ToLower(v.getContent(first))
+		}
+		switch {
+		case rule.Kind() == "use_instead_of_clause" && source.Trait != "":
+			if shape.Insteadof == nil {
+				shape.Insteadof = map[string]string{}
+			}
+			shape.Insteadof[source.Method] = source.Trait
+		case rule.Kind() == "use_as_clause" && last.Kind() == "name" && last != first:
+			// "as protected" alone changes the visibility, not the name
+			if shape.Aliases == nil {
+				shape.Aliases = map[string]TraitMethod{}
+			}
+			shape.Aliases[strings.ToLower(v.getContent(last))] = source
+		}
+	}
+}
+
+// namespaceImportMap returns the class/trait imports (alias -> FQCN) of decl's namespace written
+// before decl, ignoring use declarations inside class bodies and function/const imports.
+func (v *PHPVisitor) namespaceImportMap(decl *sitter.Node) map[string]string {
+	start := v.namespaceStartByte(decl)
+	root := decl
+	for root.Parent() != nil {
+		root = root.Parent()
+	}
+	imports := map[string]string{}
+	var walk func(*sitter.Node)
+	walk = func(n *sitter.Node) {
+		for i := uint(0); i < n.ChildCount(); i++ {
+			c := n.Child(i)
+			if c.StartByte() >= decl.StartByte() {
+				return
+			}
+			if c.EndByte() <= start {
+				continue
+			}
+			switch c.Kind() {
+			case "namespace_use_declaration":
+				collectUseImports(v.getContent(c), imports)
+			case "namespace_definition", "compound_statement":
+				walk(c)
+			}
+		}
+	}
+	walk(root)
+	return imports
+}
+
+func (v *PHPVisitor) namespaceStartByte(decl *sitter.Node) uint {
+	start := uint(0)
+	for p := decl.Parent(); p != nil; p = p.Parent() {
+		if p.Kind() == "namespace_definition" && p.ChildByFieldName("body") != nil {
+			return p.StartByte()
+		}
+		if p.Parent() == nil {
+			for i := uint(0); i < p.ChildCount(); i++ {
+				c := p.Child(i)
+				if c.Kind() == "namespace_definition" && c.StartByte() <= decl.StartByte() {
+					start = c.StartByte()
+				}
+			}
+		}
+	}
+	return start
+}
+
+func collectUseImports(stmt string, imports map[string]string) {
+	stmt = strings.Join(strings.Fields(stmt), " ")
+	body := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(stmt, "use "), ";"))
+	if strings.HasPrefix(body, "function ") || strings.HasPrefix(body, "const ") {
+		return
+	}
+	prefix := ""
+	if open := strings.Index(body, "{"); open >= 0 {
+		prefix = strings.TrimPrefix(strings.TrimSpace(body[:open]), "\\")
+		body = strings.TrimSuffix(strings.TrimSpace(body[open+1:]), "}")
+	}
+	for _, item := range strings.Split(body, ",") {
+		item = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(item), "\\"))
+		if item == "" || strings.HasPrefix(item, "function ") || strings.HasPrefix(item, "const ") {
+			continue
+		}
+		target, alias, hasAlias := strings.Cut(item, " as ")
+		target = prefix + strings.TrimSpace(target)
+		if !hasAlias {
+			alias = target[strings.LastIndex(target, "\\")+1:]
+		} else {
+			alias = strings.TrimSpace(alias)
+		}
+		if alias != "" {
+			imports[alias] = target
+		}
+	}
+}
+
+func resolveInNamespaceMap(raw string, imports map[string]string, namespace string) string {
+	raw = strings.TrimSpace(raw)
+	if strings.HasPrefix(raw, "\\") {
+		return strings.TrimPrefix(raw, "\\")
+	}
+	if first, rest, qualified := strings.Cut(raw, "\\"); qualified {
+		if imported, ok := imports[first]; ok {
+			return imported + "\\" + rest
+		}
+		if namespace != "" {
+			return namespace + "\\" + raw
+		}
+		return raw
+	}
+	if imported, ok := imports[raw]; ok {
+		return imported
+	}
+	if namespace != "" {
+		return namespace + "\\" + raw
+	}
+	return raw
 }
 
 // recordInterface reports an interface_declaration and the interfaces it extends to the engine.
@@ -156,16 +329,21 @@ func (v *PHPVisitor) recordInterface(n *sitter.Node) {
 	rec.RecordInterface(fullName, extends)
 }
 
-// recordMethodState summarizes a method of a class_declaration and reports it to the engine.
-// Methods without a body (abstract) and methods of traits, interfaces and enums are not recorded,
-// so a call that resolves to them stays unresolved.
+// recordMethodState summarizes a method of a class_declaration or trait_declaration and reports it
+// to the engine. Methods without a body (abstract) and methods of interfaces and enums are not
+// recorded, so a call that resolves to them stays unresolved.
 func (v *PHPVisitor) recordMethodState(n *sitter.Node) {
 	rec, ok := v.engine.(stateRecorder)
 	if !ok || v.curClass == "" || v.curMethod == "" {
 		return
 	}
 	list := n.Parent()
-	if list == nil || list.Parent() == nil || list.Parent().Kind() != "class_declaration" {
+	if list == nil || list.Parent() == nil {
+		return
+	}
+	switch list.Parent().Kind() {
+	case "class_declaration", "trait_declaration":
+	default:
 		return
 	}
 	body := n.ChildByFieldName("body")
@@ -1091,11 +1269,12 @@ func (s *stateSummarizer) memberCall(n *sitter.Node) {
 	// method name tells whether it changes the object ($this->queue->insert())
 	for _, propName := range props {
 		st.DepCalls = append(st.DepCalls, MethodCallRef{
-			Class:   v.propertyClass(propName),
-			Method:  method,
-			Mutator: mutator,
-			Args:    args,
-			Start:   start,
+			Class:    v.propertyClass(propName),
+			Property: propName,
+			Method:   method,
+			Mutator:  mutator,
+			Args:     args,
+			Start:    start,
 		})
 	}
 	if mutator && (len(props) == 0 || opaque) {
@@ -1815,10 +1994,10 @@ func (v *PHPVisitor) markSourceCall(n *sitter.Node, method string, mark SourceMa
 	}
 }
 
-// recordSourceMarks hands the engine the marks of a class, once it is walked.
+// recordSourceMarks hands the engine the marks of a class or trait, once it is walked.
 func (v *PHPVisitor) recordSourceMarks(class *sitter.Node) {
 	rec, ok := v.engine.(stateRecorder)
-	if !ok || class.Kind() != "class_declaration" || v.curClass == "" {
+	if !ok || (class.Kind() != "class_declaration" && class.Kind() != "trait_declaration") || v.curClass == "" {
 		return
 	}
 	from, to := int(class.StartByte()), int(class.EndByte())

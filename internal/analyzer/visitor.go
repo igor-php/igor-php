@@ -419,9 +419,6 @@ func (v *PHPVisitor) handleClass(n *sitter.Node) {
 
 	if n.Kind() == "class_declaration" {
 		v.recordClassParent(n, fullName)
-		if v.engine != nil {
-			v.recordClassShape(n, fullName)
-		}
 	}
 
 	classText := strings.ToLower(string(v.content[n.StartByte():n.EndByte()]))
@@ -453,6 +450,9 @@ func (v *PHPVisitor) handleClass(n *sitter.Node) {
 
 	v.scanReadonlyProps(n)
 	v.scanPropertyTypes(n)
+	if v.engine != nil && (n.Kind() == "class_declaration" || n.Kind() == "trait_declaration") {
+		v.recordClassShape(n, fullName)
+	}
 	// Not traits: whether their properties persist depends on the classes using them,
 	// which can be controllers or other per-request services
 	if n.Kind() == "class_declaration" {

@@ -34,7 +34,7 @@ $entityManager->getFilters()->disable('softdeleteable');
 
 The method name is only a first guess. Igor reads the called method and the methods it calls in turn, and keeps the error only for a change that nothing else reports.
 
-Igor reads the method on the class the container injects into the caller, so a property typed with an interface is read through the service behind it. Without a container map, or when the container has no service for that type, igor reads every audited class of the declared type (the class itself, its subclasses, the implementations of an interface) and keeps the worst answer.
+Igor reads the method on the class the container injects into the caller (including methods declared on audited traits, with `insteadof` and `as` aliases), so a property typed with an interface is read through the service behind it. Without a container map, or when the container has no service for that type, igor reads every audited class of the declared type (the class itself, its subclasses, the implementations of an interface) and keeps the worst answer.
 
 | What the method does | Finding |
 | :--- | :--- |
@@ -47,7 +47,7 @@ Igor checks each write on its own: a finding that sits next to it for something 
 
 A local bound to a property by reference is a change that nothing reports where it happens. That covers `$first = &$this->rows[0]` and a destructuring by reference: `[&$first] = $this->rows`, `list()`, keyed and nested forms, on a static property too. The binding alone counts: whatever is written to `$first` afterwards is written to the property. A call to that method from another service stays an error.
 
-A method cannot be read when its class is not audited: a vendor class outside the safe namespaces, an excluded file, or the other files of the project when igor [audits a single file](usage.md). The same goes for an interface or an abstract class with no audited implementation, for a method that comes from a trait or from a parent igor does not read, and for a caller that receives several services of the same type.
+A method cannot be read when its class is not audited: a vendor class outside the safe namespaces, an excluded file, or the other files of the project when igor [audits a single file](usage.md). The same goes for an interface or an abstract class with no audited implementation, for a method that comes from an unaudited trait or parent, and for a caller that receives several services of the same type.
 
 A subclass that overrides the method is read like any other class. The warning only remains when igor cannot read that subclass, and its advice says so.
 
