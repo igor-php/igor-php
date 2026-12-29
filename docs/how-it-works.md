@@ -15,7 +15,7 @@ The `IgorPhpBundle` includes a `CompilerPass` that runs every time you clear you
 
 > ⚠️ **Important**: You must run `php bin/console cache:clear` whenever you add or modify services in your Symfony project to ensure the Igor Agent map is up-to-date.
 
-- **What it does**: It iterates through the `ContainerBuilder` (including inlined definitions) and extracts, for each service, its class, its `public`/`shared` flags, whether it is resettable (tagged `kernel.reset`: `services_resetter` only resets those, so a bundle service that implements `ResetInterface` without the tag is not resettable) and its injected service dependencies, plus the container aliases (including private ones).
+- **What it does**: It iterates through the `ContainerBuilder` (including inlined definitions) and extracts, for each service, its class, its `public`/`shared` flags, whether it is resettable (tagged `kernel.reset`: `services_resetter` only resets those, so a bundle service that implements `ResetInterface` without the tag is not resettable), the method that tag names, and its injected service dependencies, plus the container aliases (including private ones).
 - **The Cache**: It writes this information into a small JSON file: `var/cache/<env>/igor_service_map.json`.
 - **The Benefit**: The Go binary reads this file instead of executing the heavy `debug:container` command. This makes the audit launch near-instant, and the map reflects the compiled container, including services added by complex compiler passes or decorators.
 

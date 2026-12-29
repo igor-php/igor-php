@@ -2,6 +2,7 @@ package auditor
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -570,5 +571,40 @@ spl_autoload_register(function (string $class): void {
 	}
 	if !sb.IsSharedService(`App\Service\Mailer`) {
 		t.Error("a real service stays shared")
+	}
+}
+
+func TestAuditor_ResetMethods(t *testing.T) {
+	tag := func(methods ...string) []any {
+		var tags []any
+		for _, m := range methods {
+			tags = append(tags, map[string]any{"name": "kernel.reset", "parameters": map[string]any{"method": m}})
+		}
+		return tags
+	}
+	a := NewAuditor(config.Config{})
+	if got := a.ResetMethods(`App\Tagged`); got != nil {
+		t.Errorf("ResetMethods without a container = %v, want nil", got)
+	}
+	a.Symfony = &SymfonyBridge{Framework: FrameworkSymfony, Container: &symbol.SymfonyContainer{Definitions: map[string]symbol.SymfonyService{
+		"app.tagged":  {Class: `App\Tagged`, Shared: true, Resettable: true, Tags: tag("onClear")},
+		"app.twice.a": {Class: `App\Twice`, Shared: true, Resettable: true, Tags: tag("reset", "clear")},
+		"app.twice.b": {Class: `App\Twice`, Shared: true, Resettable: true, Tags: tag("clear")},
+		"app.same.a":  {Class: `App\Same`, Shared: true, Resettable: true, Tags: tag("clear")},
+		"app.same.b":  {Class: `App\Same`, Shared: true, Resettable: true, Tags: tag("clear")},
+		// A map written before the method was exported
+		"app.old": {Class: `App\Old`, Shared: true, Resettable: true, Tags: []any{map[string]any{"name": "kernel.reset"}}},
+	}}}
+	for class, want := range map[string]string{
+		`App\Tagged`:  "[[onClear]]",
+		`\App\Tagged`: "[[onClear]]",
+		`App\Twice`:   "[[clear] [clear reset]]",
+		`App\Same`:    "[[clear]]",
+		`App\Old`:     "[[]]",
+		`App\Unknown`: "[]",
+	} {
+		if got := fmt.Sprint(a.ResetMethods(class)); got != want {
+			t.Errorf("ResetMethods(%q) = %s, want %s", class, got, want)
+		}
 	}
 }

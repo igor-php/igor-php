@@ -142,10 +142,11 @@ per-request properties cleared in `reset()` on a resettable service (`ResetInter
 ## IncompleteReset
 
 **Message**: `Property '<prop>' of <Class> is mutated but not reset in reset().`
+(or the method named by the `kernel.reset` tag, e.g. `onClear()`)
 
-**Fix**: clear that property in `reset()` too (to its initial value). If it is a bounded cache that
+**Fix**: clear that property in that method too (to its initial value). If it is a bounded cache that
 must survive, mark the property `#[WorkerSafe(reason: ...)]`. For a call on a dependency, igor first reads the
-called method, and reports a `readonly` dependency as `DetectSingletonMutation`: `reset()` cannot replace it.
+called method, and reports a `readonly` dependency as `DetectSingletonMutation`: that method cannot replace it.
 
 ## MissingResetTag (Symfony)
 

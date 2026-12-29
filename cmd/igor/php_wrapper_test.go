@@ -280,6 +280,10 @@ namespace {
         fwrite(STDERR, "A service tagged kernel.reset must be resettable\n");
         exit(1);
     }
+    if (($data['definitions']['app.tagged_collector']['tags'] ?? null) !== [['name' => 'kernel.reset', 'parameters' => ['method' => 'reset']]]) {
+        fwrite(STDERR, "The kernel.reset tag must carry the method it calls, got " . json_encode($data['definitions']['app.tagged_collector']['tags'] ?? null) . "\n");
+        exit(1);
+    }
     if (($data['definitions']['app.collector']['decorates'] ?? null) !== 'app.original') {
         fwrite(STDERR, "A decorator must export the id of the service it decorates\n");
         exit(1);
@@ -501,6 +505,12 @@ $handler->setPublic(true);
 $handler->addTag('messenger.message_handler', ['handles' => 'App\\Message', 'method' => 'handle']);
 $container->setDefinition('app.handler', $handler);
 
+// 10. A service reset by a method that is not reset()
+$resettable = new Definition('SplMaxHeap');
+$resettable->setPublic(true);
+$resettable->addTag('kernel.reset', ['method' => 'onClear', 'on_invalid' => 'ignore']);
+$container->setDefinition('app.resettable', $resettable);
+
 // Register bundle
 $bundle = new IgorPhpBundle();
 $bundle->build($container);
@@ -557,10 +567,11 @@ $expectedTags = [
         ]]],
     ],
     'app.handler' => [['name' => 'messenger.message_handler', 'parameters' => ['method' => 'handle']]],
+    'app.resettable' => [['name' => 'kernel.reset', 'parameters' => ['method' => 'onClear']]],
 ];
 foreach ($expectedTags as $id => $expected) {
     if (($data['definitions'][$id]['tags'] ?? null) !== $expected) {
-        fwrite(STDERR, "The tags of the entry point $id must carry their parameters: " . json_encode($data['definitions'][$id] ?? null) . "\n");
+        fwrite(STDERR, "The tags of $id must carry their parameters: " . json_encode($data['definitions'][$id] ?? null) . "\n");
         exit(1);
     }
 }

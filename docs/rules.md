@@ -151,7 +151,7 @@ Igor also reports constructor assignments (`$this->prop = ...` in `__construct()
 
 Without a container map, igor cannot tell a service from a value object, so an event or a DTO that carries the user (`new UserLoggedIn($user)`) is reported too.
 
-A non-promoted, non-`readonly` property of a resettable service (`ResetInterface` / `kernel.reset`) that is not written in `__construct()` and is unconditionally cleared (`null`, `[]`, `''`) in `reset()` is not reported.
+A non-promoted, non-`readonly` property of a resettable service (`ResetInterface` / `kernel.reset`) that is not written in `__construct()` and is unconditionally cleared (`null`, `[]`, `''`) in `reset()`, or in the method the tag names, is not reported.
 
 ```php
 public function __construct(private Request $request) {}
@@ -166,7 +166,9 @@ public function __construct(RequestStack $requestStack)
 
 **Impact:** 🟡 Warning
 
-Class implements `ResetInterface` but some of its mutated properties are not cleared inside `reset()`.
+Class implements `ResetInterface` (or its service is tagged `kernel.reset`) but some of its mutated properties are not cleared inside `reset()`.
+
+*(Symfony)* When the `kernel.reset` tag names another method (`method: onClear`), igor checks that method instead, and the message names it. This needs the service map: with the Igor bundle, run `cache:clear` after updating igor, so that the map carries the method. `reset()` then only counts when a tagged method calls `$this->reset()`.
 
 A call such as `$this->manager->setStatus($order)` on an injected dependency is judged as in any other class (see [Dependency Mutation](#dependency-mutation-detectsingletonmutation)): nothing is reported when the called method changes nothing. An argument that `reset()` clears on every path (`null`, `[]`, `''`) is not state the service keeps. When the call does change the dependency, the finding is an `IncompleteReset` if `reset()` could replace the property, and a `DetectSingletonMutation` if it is `readonly`.
 
