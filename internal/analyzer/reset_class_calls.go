@@ -82,22 +82,23 @@ func (v *PHPVisitor) dependencyCallee(n *sitter.Node, prop, method string) *symb
 	return callee
 }
 
-// dropResetArguments takes the properties reset() clears out of the shared arguments of the calls:
-// what they hold lasts one request, so changing it leaks nothing.
-func (v *PHPVisitor) dropResetArguments() {
+// dropResetArguments takes the properties reset() clears on every path out of the shared arguments of
+// the calls: what they hold lasts one request, so changing it leaks nothing.
+func (v *PHPVisitor) dropResetArguments(cleared map[string]bool) {
 	for _, a := range v.resetClassArgs {
 		a.callee.SharedArgs = slices.DeleteFunc(a.callee.SharedArgs, func(pos int) bool {
 			prop, ok := a.props[pos]
-			return ok && v.resetted[prop]
+			return ok && cleared[prop]
 		})
 	}
 }
 
 // reportResetClassCalls reports each call on a dependency that reset() does not replace. The
-// auditor drops those that change nothing and merges the others (one finding per property).
+// auditor drops those that change nothing and merges the others into one finding per property, the
+// one of its assignments included.
 func (v *PHPVisitor) reportResetClassCalls(fullName string) {
 	for _, call := range v.resetClassCalls {
-		if _, written := v.mutated[call.prop]; written || v.resetted[call.prop] {
+		if v.resetted[call.prop] {
 			continue
 		}
 		f := v.notResetFinding(fullName, call.prop, call.info)

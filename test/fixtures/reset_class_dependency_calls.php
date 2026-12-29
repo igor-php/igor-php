@@ -151,3 +151,78 @@ final class ReplaceableFacade implements ResetInterface
         $this->replaced->setValue('a');
     }
 }
+
+final class ConditionalFacade implements ResetInterface
+{
+    private ?Order $order = null;
+    private bool $enabled = false;
+
+    public function __construct(private readonly OrderManager $manager)
+    {
+    }
+
+    public function reset(): void
+    {
+        if ($this->enabled) {
+            $this->order = null;
+        }
+    }
+
+    public function handle(Order $order): void
+    {
+        $this->order = $order;
+        $this->manager->setStatus($this->order, 'a');
+    }
+}
+
+final class AssignedFacade implements ResetInterface
+{
+    private Unread $assigned;
+    private OrderManager $manager;
+
+    public function reset(): void
+    {
+    }
+
+    public function replace(Unread $unread, OrderManager $manager): void
+    {
+        $this->assigned = $unread;
+        $this->manager = $manager;
+    }
+
+    public function handle(Order $order): void
+    {
+        $this->assigned->setValue('a');
+        $this->manager->setStatus($order, 'a');
+    }
+}
+
+final class NestingFacade implements ResetInterface
+{
+    private Unread $outer;
+
+    public function before(): void
+    {
+        $this->outer->setValue('a');
+    }
+
+    public function build(): object
+    {
+        return new class implements ResetInterface {
+            private Unread $inner;
+
+            public function reset(): void
+            {
+            }
+
+            public function handle(): void
+            {
+                $this->inner->setValue('a');
+            }
+        };
+    }
+
+    public function reset(): void
+    {
+    }
+}

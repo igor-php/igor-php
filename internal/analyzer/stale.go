@@ -213,6 +213,9 @@ func (v *PHPVisitor) checkStaleDependencies(classNode *sitter.Node, fullName str
 
 // scanResetMethodClears returns the properties unconditionally cleared to null, [] or '' in reset().
 func (v *PHPVisitor) scanResetMethodClears(body *sitter.Node) map[string]bool {
+	if body == nil {
+		return nil
+	}
 	for i := uint(0); i < body.NamedChildCount(); i++ {
 		member := body.NamedChild(i)
 		if member.Kind() != "method_declaration" {

@@ -183,6 +183,7 @@ func (v *PHPVisitor) walk(n *sitter.Node) {
 	oldSaveRestore, oldEndOfRequest, oldCleared, oldLocalVarTypes := v.saveRestore, v.inEndOfRequestListener, v.endOfRequestCleared, v.localVarTypes
 	oldDoctrineEntityProps, oldDoctrineEntityOrder := v.doctrineEntityProps, v.doctrineEntityOrder
 	v.leaveListenerForCallback(nodeType)
+	oldMutated, oldResetted, oldResetClassCalls, oldResetClassArgs := v.mutated, v.resetted, v.resetClassCalls, v.resetClassArgs
 	leaveGlobalScope := v.enterGlobalScope(n)
 
 	switch nodeType {
@@ -229,10 +230,11 @@ func (v *PHPVisitor) walk(n *sitter.Node) {
 		v.reportUnwrittenEntityProps()
 		v.recordSourceMarks(n)
 		if v.isReset {
-			v.performResetCheck()
+			v.performResetCheck(n)
 		}
 		v.curClass, v.isReset, v.isReadonlyClass, v.readonlyProps, v.declaredProps, v.isWorkerSafeClass = oldClass, oldIsRes, oldIsReadonly, oldReadonlyProps, oldDeclaredProps, oldIsWorkerSafeClass
 		v.endOfRequestCleared, v.doctrineEntityProps, v.doctrineEntityOrder = oldCleared, oldDoctrineEntityProps, oldDoctrineEntityOrder
+		v.mutated, v.resetted, v.resetClassCalls, v.resetClassArgs = oldMutated, oldResetted, oldResetClassCalls, oldResetClassArgs
 	case "method_declaration", "function_definition":
 		v.curMethod, v.isWorkerSafeMethod, v.finallyCleaned = oldMethod, oldIsWorkerSafeMethod, oldFinallyCleaned
 		v.saveRestore, v.localVarTypes = oldSaveRestore, oldLocalVarTypes
@@ -1770,13 +1772,13 @@ func (v *PHPVisitor) recordMutation(prop string, info mutationInfo) {
 	v.mutated[prop] = info
 }
 
-func (v *PHPVisitor) performResetCheck() {
+func (v *PHPVisitor) performResetCheck(class *sitter.Node) {
 	fullName := v.curClass
 	if v.namespace != "" {
 		fullName = v.namespace + "\\" + v.curClass
 	}
 
-	v.dropResetArguments()
+	v.dropResetArguments(v.scanResetMethodClears(v.getClassBody(class)))
 
 	for prop, info := range v.mutated {
 		if v.workerSafeProps[prop] {

@@ -168,7 +168,7 @@ public function __construct(RequestStack $requestStack)
 
 Class implements `ResetInterface` but some of its mutated properties are not cleared inside `reset()`.
 
-A call such as `$this->manager->setStatus($order)` on an injected dependency is judged as in any other class (see [Dependency Mutation](#dependency-mutation-detectsingletonmutation)): nothing is reported when the called method changes nothing. An argument that `reset()` clears is not state the service keeps. When the call does change the dependency, the finding is an `IncompleteReset` if `reset()` could replace the property, and a `DetectSingletonMutation` if it is `readonly`.
+A call such as `$this->manager->setStatus($order)` on an injected dependency is judged as in any other class (see [Dependency Mutation](#dependency-mutation-detectsingletonmutation)): nothing is reported when the called method changes nothing. An argument that `reset()` clears on every path (`null`, `[]`, `''`) is not state the service keeps. When the call does change the dependency, the finding is an `IncompleteReset` if `reset()` could replace the property, and a `DetectSingletonMutation` if it is `readonly`.
 
 ```php
 public function reset() {
