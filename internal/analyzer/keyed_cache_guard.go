@@ -106,7 +106,7 @@ func (v *PHPVisitor) collectWrites(method *sitter.Node) map[string][]byteRange {
 			if name := v.writtenRoot(target); name != "" {
 				at := byteRange{c.StartByte(), c.EndByte()}
 				writes[name] = append(writes[name], at)
-				if writesThroughObject(target) {
+				if writesInside(target) {
 					writes[name+"->"] = append(writes[name+"->"], at)
 				}
 			}
@@ -115,19 +115,11 @@ func (v *PHPVisitor) collectWrites(method *sitter.Node) map[string][]byteRange {
 	return writes
 }
 
-// writesThroughObject reports a write to a property of an object ($hit->count, $hit->tags['a']): it
-// changes the object everywhere it is held, whereas $hit = ... and unset($hit) only change the local.
-func writesThroughObject(target *sitter.Node) bool {
-	for n := unwrapParens(target); n != nil; n = unwrapParens(n.NamedChild(0)) {
-		switch n.Kind() {
-		case "member_access_expression":
-			return true
-		case "subscript_expression":
-		default:
-			return false
-		}
-	}
-	return false
+// writesInside reports a write to what a variable holds ($hit->count, $hit[] on an ArrayAccess): it may
+// change an object held elsewhere, whereas $hit = ... and unset($hit) only change the variable.
+func writesInside(target *sitter.Node) bool {
+	target = unwrapParens(target)
+	return target != nil && target.Kind() != "variable_name"
 }
 
 // writtenTargets returns the expressions a node writes: the targets of an assignment, a

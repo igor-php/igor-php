@@ -175,6 +175,17 @@ class Caches
         return $hit;
     }
 
+    public function growingObject(string $k, string $value): \ArrayObject
+    {
+        $hit = $this->items[$k] ?? null;
+        if ($hit === null) {
+            $this->items[$k] = $hit = new \ArrayObject(); // mutation
+        }
+        $hit[] = $value;
+
+        return $this->items[$k];
+    }
+
     public function objectCounter(string $k): object
     {
         $hit = $this->items[$k] ?? null;
