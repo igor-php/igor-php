@@ -471,10 +471,10 @@ func (v *PHPVisitor) sameInEveryCall(body *sitter.Node, scan staticVarScan, varN
 	if guarded {
 		branches = guard
 	}
-	same := true
+	same, last := true, compactCode(v.getContent(after))
 	walkSameScope(branches, func(n *sitter.Node) {
-		if n.Kind() == "return_statement" {
-			same = same && compactCode(v.getContent(n)) == compactCode(v.getContent(after))
+		if same && n.Kind() == "return_statement" {
+			same = compactCode(v.getContent(n)) == last
 		}
 	})
 	return same
