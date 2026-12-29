@@ -42,6 +42,7 @@ Igor reads the method on the class the container injects into the caller (includ
 | :--- | :--- |
 | Changes nothing that outlives the request: a `setRating()` that only writes to the database, a `setTheme()` that writes to the session | Dropped |
 | Writes state that igor already reports where it is written (a `StateMutation` in the dependency), or deliberately leaves alone there (`#[WorkerSafe]`, `@igor-ignore`, a lazy initialization, a value the method puts back in `finally`, a property of a resettable service) | Dropped: each write is reported once, in the class that makes it |
+| Is marked `#[WorkerSafe]` (or its class is) | Dropped, whatever it does to its own object. Changing an object the caller handed over from its own state still counts |
 | Makes a change that nothing reports where it happens, or changes an object the caller handed over from its own state | 🔴 Error |
 | Cannot be read | 🟡 Warning |
 
@@ -166,6 +167,8 @@ public function __construct(RequestStack $requestStack)
 **Impact:** 🟡 Warning
 
 Class implements `ResetInterface` but some of its mutated properties are not cleared inside `reset()`.
+
+A call such as `$this->manager->setStatus($order)` on an injected dependency is judged as in any other class (see [Dependency Mutation](#dependency-mutation-detectsingletonmutation)): nothing is reported when the called method changes nothing. An argument that `reset()` clears is not state the service keeps. When the call does change the dependency, the finding is an `IncompleteReset` if `reset()` could replace the property, and a `DetectSingletonMutation` if it is `readonly`.
 
 ```php
 public function reset() {

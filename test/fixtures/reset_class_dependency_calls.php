@@ -1,0 +1,153 @@
+<?php
+
+namespace App\ResetCalls;
+
+use IgorPhp\IgorBundle\Attribute\WorkerSafe;
+use Symfony\Contracts\Service\ResetInterface;
+
+final class Order
+{
+    public string $status = 'new';
+}
+
+abstract class OrderManager
+{
+    private array $rows = [''];
+
+    // Changes only the order it is given
+    public function setStatus(Order $order, string $status): void
+    {
+        $order->status = $status;
+    }
+
+    #[WorkerSafe(reason: 'Holds one row')]
+    public function setRow(string $status): void
+    {
+        $first = &$this->rows[0];
+        $first = $status;
+    }
+
+    // The same without the attribute
+    public function setUnvouched(string $status): void
+    {
+        $first = &$this->rows[0];
+        $first = $status;
+    }
+
+    #[WorkerSafe(reason: 'Changes only the order it is given')]
+    public function setVouched(Order $order, string $status): void
+    {
+        $order->status = $status;
+    }
+}
+
+final class SalesOrderManager extends OrderManager
+{
+}
+
+interface Unread
+{
+    public function setValue(string $value): void;
+}
+
+final class FixedFacade implements ResetInterface
+{
+    private ?Order $order = null;
+
+    public function __construct(
+        private readonly OrderManager $clean,
+        private readonly OrderManager $freshArgument,
+        private readonly OrderManager $keptArgument,
+        private readonly OrderManager $keptVouched,
+        private readonly OrderManager $vouched,
+        private readonly OrderManager $unvouched,
+        private readonly Unread $unread,
+        #[WorkerSafe] private readonly Unread $vouchedProperty,
+        private readonly Order $kept,
+    ) {
+    }
+
+    public function reset(): void
+    {
+        $this->order = null;
+    }
+
+    public function clean(Order $order): void
+    {
+        $this->clean->setStatus($order, 'a');
+    }
+
+    public function freshArgument(Order $order): void
+    {
+        $this->order = $order;
+        $this->freshArgument->setStatus($this->order, 'a');
+    }
+
+    public function keptArgument(): void
+    {
+        $this->keptArgument->setStatus($this->kept, 'a');
+    }
+
+    public function keptVouched(): void
+    {
+        $this->keptVouched->setVouched($this->kept, 'a');
+    }
+
+    public function vouched(): void
+    {
+        $this->vouched->setRow('a');
+    }
+
+    public function unvouched(): void
+    {
+        $this->unvouched->setUnvouched('a');
+    }
+
+    public function unread(): void
+    {
+        $this->unread->setValue('a');
+    }
+
+    public function vouchedProperty(): void
+    {
+        $this->vouchedProperty->setValue('a');
+    }
+
+    #[WorkerSafe]
+    public function vouchedCaller(): void
+    {
+        $this->unread->setValue('a');
+    }
+}
+
+final class ReplaceableFacade implements ResetInterface
+{
+    private OrderManager $clean;
+    private Unread $unread;
+    private ?Unread $replaced = null;
+
+    public function reset(): void
+    {
+        $this->replaced = null;
+    }
+
+    public function clean(Order $order): void
+    {
+        $this->clean->setStatus($order, 'a');
+    }
+
+    public function first(): void
+    {
+        $this->unread->setValue('a');
+    }
+
+    public function second(): void
+    {
+        $this->unread->setValue('b');
+    }
+
+    public function replaced(): void
+    {
+        $this->replaced->setValue('a');
+    }
+}

@@ -60,7 +60,7 @@ the value per call (`$translator->trans($id, [], null, $locale)`), or build a de
 
 **Severity**: the method name is only a first guess. Igor reads the called method and the methods it calls in turn, on the class the container injects into the caller (an interface is read through the service behind it). Without a container map, or when the container has no service for that type, igor reads every audited class of the declared type and keeps the worst answer.
 
-Igor reports nothing when the method changes nothing that outlives the request (it only writes to the database, the session or the current request), or when its writes are already reported, or left alone on purpose, in the class that makes them. Fix the `StateMutation` of the dependency, not its callers. A baseline entry, `@igor-ignore` or `#[WorkerSafe]` on that write silences its callers too.
+Igor reports nothing when the method changes nothing that outlives the request (it only writes to the database, the session or the current request), or when its writes are already reported, or left alone on purpose, in the class that makes them. Marking the called method `#[WorkerSafe]` silences its callers too, except for what it does to an object the caller keeps and hands over. Fix the `StateMutation` of the dependency, not its callers. A baseline entry, `@igor-ignore` or `#[WorkerSafe]` on that write silences its callers too.
 
 An ERROR means igor read the method and found a change that nothing else reports. It also means igor could not name a method to read (untyped property, receiver returned by a getter, local reference).
 
@@ -144,7 +144,8 @@ per-request properties cleared in `reset()` on a resettable service (`ResetInter
 **Message**: `Property '<prop>' of <Class> is mutated but not reset in reset().`
 
 **Fix**: clear that property in `reset()` too (to its initial value). If it is a bounded cache that
-must survive, mark the property `#[WorkerSafe(reason: ...)]`.
+must survive, mark the property `#[WorkerSafe(reason: ...)]`. For a call on a dependency, igor first reads the
+called method, and reports a `readonly` dependency as `DetectSingletonMutation`: `reset()` cannot replace it.
 
 ## MissingResetTag (Symfony)
 
