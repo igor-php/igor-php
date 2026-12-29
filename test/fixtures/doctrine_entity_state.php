@@ -210,8 +210,13 @@ namespace App\Service {
     {
         private ?Organization $current = null;
 
-        public function __construct(Organization $default, callable $warmUp)
+        public function __construct(Organization $default, callable $warmUp, bool $skip)
         {
+            if ($skip) {
+                return;
+            }
+            $this->current = $default;
+            $this->current = null;
             $this->current = $default;
             try {
                 $warmUp();

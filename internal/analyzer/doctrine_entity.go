@@ -177,6 +177,11 @@ func inUnconditionalFinally(stmt *sitter.Node) bool {
 	return finally != nil && finally.Kind() == "finally_clause" && runsOnEveryPath(finally.Parent())
 }
 
+func (v *PHPVisitor) keptOnReturn(prop string) bool {
+	held := v.doctrineEntityProps[prop]
+	return held != nil && held.kept
+}
+
 // markConstructedEntities marks the entity properties the constructor fills, promoted or assigned,
 // and does not clear before it returns.
 func (v *PHPVisitor) markConstructedEntities(constructor *sitter.Node) {
@@ -192,9 +197,12 @@ func (v *PHPVisitor) markConstructedEntities(constructor *sitter.Node) {
 			}
 		}
 	}
-	returned := false
 	walkSameScope(constructor.ChildByFieldName("body"), func(n *sitter.Node) {
-		returned = returned || n.Kind() == "return_statement"
+		if n.Kind() == "return_statement" {
+			for _, held := range v.doctrineEntityProps {
+				held.kept = held.kept || held.constructed
+			}
+		}
 		if n.Kind() != "assignment_expression" && n.Kind() != "augmented_assignment_expression" {
 			return
 		}
@@ -205,7 +213,7 @@ func (v *PHPVisitor) markConstructedEntities(constructor *sitter.Node) {
 				fill(prop, true)
 			case n.Kind() != "assignment_expression" || n.ChildByFieldName("left").Kind() != "member_access_expression":
 				// $this->orgs[0] = null and $this->orgs += [] leave the other entities
-			case (runsOnEveryPath(stmt) && !returned) || inUnconditionalFinally(stmt):
+			case (runsOnEveryPath(stmt) && !v.keptOnReturn(prop)) || inUnconditionalFinally(stmt):
 				fill(prop, false)
 			}
 		}
@@ -286,6 +294,8 @@ type entityProp struct {
 	// borrowed is set when a method writes the property and puts it back in a finally block: only the
 	// entity of the constructor, if it stores one, outlives the call
 	borrowed, constructed bool
+	// kept is set when the constructor may return early with the entity in the property
+	kept bool
 }
 
 func (v *PHPVisitor) recordDoctrineEntityProp(node *sitter.Node, prop, entityClass string, static, docIgnored bool) {
