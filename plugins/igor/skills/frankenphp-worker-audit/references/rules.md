@@ -157,6 +157,24 @@ try {
 **Fix**: clear the property at the start of the collecting event (`onFlush`, `preFlush`), or also
 in `onClear`, or make the listener resettable (`ResetInterface` + `kernel.reset`).
 
+## DoctrineEntityState (Symfony / Doctrine)
+
+**Message**: `Property '<prop>' of <Class> keeps a Doctrine entity (<EntityClass>) across requests, which becomes detached after EntityManager::clear().`
+
+**Why**: `DoctrineBundle` calls `EntityManager::clear()` after every request in worker mode. Any
+`#[ORM\Entity]` / `@ORM\Entity` instance retained in a shared service property (directly, via
+constructor promotion, or inside a `@var` typed array/collection) becomes detached on the next
+request: lazy-loaded associations fail on uninitialized proxies, and associating the cached entity
+with a newly persisted entity triggers `ORMInvalidArgumentException: A new entity was found through
+the relationship...`.
+
+**Fix**: store the scalar entity identifier (`int`, `string`, `Uuid`) instead of the entity
+instance, and call `$em->find()` or `$em->getReference()` per request when needed; or implement
+`ResetInterface` (tagged `kernel.reset`) and clear the property in `reset()`.
+
+**False positive**: an intentionally detached, read-only lookup object with no lazy proxies and
+never passed back to Doctrine (`#[WorkerSafe(reason: ...)]` on the property).
+
 ## ProcessStateMutation
 
 **Messages**: `Function '<fn>' modifies the global PHP process ...` (`date_default_timezone_set`,

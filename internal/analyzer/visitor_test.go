@@ -23,6 +23,7 @@ type mockEngine struct {
 	declaredMethods   map[string][]string
 	definedServices   map[string]bool
 	unresetServices   map[string]bool
+	doctrineEntities  map[string]bool
 }
 
 func (m *mockEngine) RecordMethodCall(callerClass, callerMethod, calleeClass, calleeMethod string) {
@@ -83,6 +84,16 @@ func (m *mockEngine) HasServiceDefinition(className string) bool {
 
 func (m *mockEngine) MissingResetTag(className string) bool {
 	return m.unresetServices[className]
+}
+
+func (m *mockEngine) IsDoctrineEntity(className string) bool {
+	norm := strings.TrimPrefix(className, "\\")
+	for entity, active := range m.doctrineEntities {
+		if active && strings.EqualFold(strings.TrimPrefix(entity, "\\"), norm) {
+			return true
+		}
+	}
+	return false
 }
 
 func (m *mockEngine) IsResettable(className string) bool {

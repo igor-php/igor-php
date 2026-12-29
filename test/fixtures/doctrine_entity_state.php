@@ -1,0 +1,165 @@
+<?php
+
+namespace App\Entity {
+    use Doctrine\ORM\Mapping as ORM;
+    use Doctrine\ORM\Mapping\Entity;
+
+    #[ORM\Entity]
+    class Organization
+    {
+        private ?int $id = null;
+
+        // Entity-to-entity association on an entity itself is not a shared service leak
+        private ?Organization $parent = null;
+    }
+
+    /**
+     * @ORM\Entity(repositoryClass="App\Repository\AccountRepository")
+     */
+    class LegacyAccount
+    {
+        private ?int $id = null;
+    }
+
+    #[Entity]
+    class DirectImportedEntity
+    {
+        private ?int $id = null;
+    }
+
+    #[\Doctrine\ORM\Mapping\Entity]
+    class FullyQualifiedEntity
+    {
+        private ?int $id = null;
+    }
+
+    /**
+     * @Entity
+     */
+    class ShortAnnotatedEntity
+    {
+        private ?int $id = null;
+    }
+}
+
+namespace App\Dto {
+    class OrganizationSummary
+    {
+        public function __construct(public readonly int $id) {}
+    }
+}
+
+namespace App\Service {
+    use App\Dto\OrganizationSummary;
+    use App\Entity\DirectImportedEntity;
+    use App\Entity\FullyQualifiedEntity;
+    use App\Entity\LegacyAccount;
+    use App\Entity\Organization;
+    use App\Entity\ShortAnnotatedEntity;
+    use Doctrine\Common\Collections\Collection;
+    use Doctrine\ORM\EntityManagerInterface;
+    use Doctrine\ORM\EntityRepository;
+    use Igor\WorkerSafe;
+    use Symfony\Contracts\Service\ResetInterface;
+
+    // Reported: lazy-initialized #[ORM\Entity] cached on a shared service
+    class LazyOrganizationContext
+    {
+        private ?Organization $defaultOrg = null;
+
+        public function __construct(private EntityManagerInterface $em) {}
+
+        public function getDefaultOrg(): ?Organization
+        {
+            return $this->defaultOrg ??= $this->em->find(Organization::class, 1);
+        }
+    }
+
+    // Reported: @ORM\Entity cached on a shared service
+    class LegacyAccountContext
+    {
+        private ?LegacyAccount $defaultAccount = null;
+
+        public function __construct(private EntityManagerInterface $em) {}
+
+        public function getDefaultAccount(): ?LegacyAccount
+        {
+            return $this->defaultAccount ??= $this->em->find(LegacyAccount::class, 1);
+        }
+    }
+
+    // Reported: promoted readonly constructor property holding an entity
+    class PromotedOrganizationService
+    {
+        public function __construct(
+            private readonly Organization $org,
+        ) {}
+    }
+
+    // Reported: @var array<string, Organization> and @var DirectImportedEntity[] caches
+    class OrganizationDirectory
+    {
+        /** @var array<string, Organization> */
+        private array $bySlug = [];
+
+        /** @var DirectImportedEntity[] */
+        private array $directList = [];
+
+        /** @var Collection<int, FullyQualifiedEntity> */
+        private Collection $collection;
+
+        private ShortAnnotatedEntity|null $shortEntity = null;
+
+        public function remember(string $slug, Organization $org): void
+        {
+            $this->bySlug[$slug] = $org;
+        }
+    }
+
+    // Not reported: implements ResetInterface and resets $this->defaultOrg = null
+    class ResettableOrganizationContext implements ResetInterface
+    {
+        private ?Organization $defaultOrg = null;
+
+        public function __construct(private EntityManagerInterface $em) {}
+
+        public function getDefaultOrg(): ?Organization
+        {
+            return $this->defaultOrg ??= $this->em->find(Organization::class, 1);
+        }
+
+        public function reset(): void
+        {
+            $this->defaultOrg = null;
+        }
+    }
+
+    // Not reported: stores only the scalar identifier and fetches per request
+    class ScalarOrganizationIdService
+    {
+        private ?int $defaultOrgId = 1;
+
+        /** @var class-string<Organization> */
+        private string $entityClass = Organization::class;
+
+        /** @var EntityRepository<Organization> */
+        private EntityRepository $repository;
+
+        private ?OrganizationSummary $summary = null;
+
+        public function __construct(EntityRepository $repository)
+        {
+            $this->repository = $repository;
+        }
+    }
+
+    // Not reported: #[WorkerSafe] and @igor-ignore exclusions
+    class ExcludedEntityService
+    {
+        #[WorkerSafe]
+        private ?Organization $safeOrg = null;
+
+        // @igor-ignore
+        private ?Organization $ignoredOrg = null;
+    }
+}

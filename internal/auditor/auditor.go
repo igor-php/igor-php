@@ -1034,6 +1034,8 @@ type classDecl struct {
 	privateProps map[string]bool
 	// abstract is true for an interface or an abstract class: no object has exactly this type.
 	abstract bool
+	// doctrineEntity is true when the class carries a Doctrine ORM #[ORM\Entity] or @ORM\Entity marker.
+	doctrineEntity bool
 	// supertypes are the interfaces it implements, and the interfaces an interface extends.
 	supertypes []string
 	// nonPublic are its private and protected methods, which a template cannot call.
@@ -1047,6 +1049,12 @@ type classDecl struct {
 // traitMethod is a method of a trait, or of any trait the class uses when trait is "".
 type traitMethod struct {
 	trait, method string
+}
+
+// IsDoctrineEntity reports whether className is declared as a Doctrine ORM entity.
+func (a *Auditor) IsDoctrineEntity(className string) bool {
+	decl, ok := a.classDeclaration(normalizeClassName(className))
+	return ok && decl.doctrineEntity
 }
 
 func (a *Auditor) parseClassDecl(className, filePath string) (classDecl, error) {
@@ -1090,10 +1098,11 @@ func (a *Auditor) parseClassDecl(className, filePath string) (classDecl, error) 
 				fqcn = namespace + "\\" + declName
 			}
 
-			if normalizeClassName(fqcn) == normalizeClassName(className) {
+			if strings.EqualFold(normalizeClassName(fqcn), normalizeClassName(className)) {
 				// Only the imports of the namespace declaring the class apply to it, and they come
 				// before it: "use SomeTrait;" in its body is not an import
 				lines := importLines(n, content)
+				decl.doctrineEntity = analyzer.IsDoctrineEntityClass(n, content, namespace)
 				decl.parent = resolveParentClassFromNode(n, content, lines, namespace)
 				readSupertypes(n, content, lines, namespace, &decl)
 				readClassMembers(n, content, lines, namespace, className, &decl)

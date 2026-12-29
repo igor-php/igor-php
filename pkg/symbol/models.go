@@ -95,6 +95,7 @@ const (
 	RuleMissingResetTag      = "MissingResetTag"
 	RuleUnsafeStateRestore   = "UnsafeStateRestore"
 	RuleDoctrineFlushState   = "DoctrineFlushState"
+	RuleDoctrineEntityState  = "DoctrineEntityState"
 	RuleProcessStateMutation = "ProcessStateMutation"
 	RuleLocalStaticVariable  = "LocalStaticVariable"
 	RuleSuperglobalsUsage    = "SuperglobalsUsage"
@@ -106,6 +107,7 @@ const (
 var Rules = []string{
 	RuleSingletonMutation, RuleClosureStateLeak, RuleStateMutation, RuleStaleDependency,
 	RuleIncompleteReset, RuleMissingResetTag, RuleUnsafeStateRestore, RuleDoctrineFlushState,
+	RuleDoctrineEntityState,
 	RuleProcessStateMutation, RuleLocalStaticVariable, RuleSuperglobalsUsage, RuleExecutionTerminator,
 	RuleMagicMethodDestruct,
 }

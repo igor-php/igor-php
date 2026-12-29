@@ -11,6 +11,7 @@ During its static analysis of shared/singleton services, Igor recursively scans 
 | [Missing Reset Tag](#missing-reset-tag-missingresettag) | `MissingResetTag` | 🔴 Critical |
 | [Unsafe State Restore](#unsafe-state-restore-unsafestaterestore) | `UnsafeStateRestore` | 🔴 Critical |
 | [Doctrine Flush State](#doctrine-flush-state-doctrineflushstate) | `DoctrineFlushState` | 🔴 Critical |
+| [Doctrine Entity State](#doctrine-entity-state-doctrineentitystate) | `DoctrineEntityState` | 🔴 Critical |
 | [Process State Mutation](#process-state-mutation-processstatemutation) | `ProcessStateMutation` | 🟡 Warning |
 | [Local Static Variable](#local-static-variable-localstaticvariable) | `LocalStaticVariable` | 🔴 Critical |
 | [PHP Superglobals](#php-superglobals-superglobalsusage) | `SuperglobalsUsage` | 🟡 Warning |
@@ -180,6 +181,16 @@ A Doctrine listener (it declares `postFlush()`) collects objects in `onFlush`, `
 ```php
 public function onFlush($args) { $this->pending[] = $entity; }
 public function postFlush() { $this->pending = []; }
+```
+
+### Doctrine Entity State (`DoctrineEntityState`)
+
+**Impact:** 🔴 Critical
+
+A shared service keeps a Doctrine ORM entity (`#[ORM\Entity]` or `@ORM\Entity`) across requests in a typed property, a promoted constructor parameter, or an array/collection typed via PHPDoc (`@var Organization[]`, `@var array<string, Organization>`), even when lazy-initialized with `$this->defaultOrg ??= $this->em->find(...)`. `DoctrineBundle` calls `EntityManager::clear()` between requests, which detaches every cached entity, breaks lazy-loading proxies, and causes `ORMInvalidArgumentException: A new entity was found through the relationship...` on subsequent flushes. Not reported when the service is resettable (`ResetInterface` tagged `kernel.reset`), non-shared, or when the property is marked `#[WorkerSafe]` or `@igor-ignore`.
+
+```php
+private ?Organization $defaultOrg = null;
 ```
 
 ### Process State Mutation (`ProcessStateMutation`)
