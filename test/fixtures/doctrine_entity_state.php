@@ -172,6 +172,32 @@ namespace App\Service {
         }
     }
 
+    // Not reported: the constructor lets go of the entity too
+    class WarmedUpOrganizationContext
+    {
+        private ?Organization $current = null;
+
+        public function __construct(Organization $default, callable $warmUp)
+        {
+            $this->current = $default;
+            try {
+                $warmUp();
+            } finally {
+                $this->current = null;
+            }
+        }
+
+        public function runAs(Organization $org, callable $task): void
+        {
+            $this->current = $org;
+            try {
+                $task();
+            } finally {
+                $this->current = null;
+            }
+        }
+    }
+
     // Not reported: implements ResetInterface and resets $this->defaultOrg = null
     class ResettableOrganizationContext implements ResetInterface
     {

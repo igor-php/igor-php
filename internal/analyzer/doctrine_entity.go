@@ -168,17 +168,27 @@ func (v *PHPVisitor) checkDoctrineEntityState(classNode *sitter.Node, fullName s
 	}
 }
 
-// markConstructedEntities marks the entity properties the constructor fills, promoted or assigned.
+// inUnconditionalFinally reports a statement of the finally block of a try that always runs.
+func inUnconditionalFinally(stmt *sitter.Node) bool {
+	if stmt == nil || stmt.Parent() == nil {
+		return false
+	}
+	finally := stmt.Parent().Parent()
+	return finally != nil && finally.Kind() == "finally_clause" && runsOnEveryPath(finally.Parent())
+}
+
+// markConstructedEntities marks the entity properties the constructor fills, promoted or assigned,
+// and does not clear before it returns.
 func (v *PHPVisitor) markConstructedEntities(constructor *sitter.Node) {
-	fill := func(prop string, value *sitter.Node) {
-		if held := v.doctrineEntityProps[prop]; held != nil && (value == nil || !v.isClearedValue(value)) {
-			held.constructed = true
+	fill := func(prop string, holds bool) {
+		if held := v.doctrineEntityProps[prop]; held != nil {
+			held.constructed = holds
 		}
 	}
 	if params := constructor.ChildByFieldName("parameters"); params != nil {
 		for i := uint(0); i < params.NamedChildCount(); i++ {
 			if param := params.NamedChild(i); param.Kind() == "property_promotion_parameter" {
-				fill(promotedParamName(param, v.content), nil)
+				fill(promotedParamName(param, v.content), true)
 			}
 		}
 	}
@@ -187,7 +197,11 @@ func (v *PHPVisitor) markConstructedEntities(constructor *sitter.Node) {
 			return
 		}
 		if prop, ok := v.thisWriteTarget(n.ChildByFieldName("left")); ok {
-			fill(prop, n.ChildByFieldName("right"))
+			if !v.isClearedValue(n.ChildByFieldName("right")) {
+				fill(prop, true)
+			} else if stmt := n.Parent(); runsOnEveryPath(stmt) || inUnconditionalFinally(stmt) {
+				fill(prop, false)
+			}
 		}
 	})
 }
