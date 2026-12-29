@@ -133,6 +133,8 @@ A persistent service keeps, in a typed property or a promoted constructor parame
 
 Igor also reports constructor assignments (`$this->prop = ...` in `__construct()`) that extract per-request values from `RequestStack` (`getCurrentRequest()`, `getMainRequest()`, `getParentRequest()`, `getSession()`), `Security` (`getUser()`, `getToken()`), `TokenStorageInterface` (`getToken()`), or Laravel's `request()`, `session()`, `auth()->user()`, and `auth()->id()` helpers — including values chained from them (`$requestStack->getCurrentRequest()?->getLocale()`). Depending on when the container builds the service, the property stays `null` (built at worker boot) or keeps the first request's value for every following request.
 
+A non-promoted, non-`readonly` property of a resettable service (`ResetInterface` / `kernel.reset`) that is not written in `__construct()` and is unconditionally cleared (`null`, `[]`, `''`) in `reset()` is not reported.
+
 ```php
 public function __construct(private Request $request) {}
 

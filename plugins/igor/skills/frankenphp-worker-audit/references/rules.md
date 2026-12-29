@@ -135,7 +135,9 @@ value for every subsequent request.
 
 **False positive**: the class is transient (`shared: false` in Symfony, `bind()` in Laravel) and
 scanned without the container map, or the value read at construction is intentionally fixed for the
-worker's lifetime (`#[WorkerSafe(reason: ...)]` on the property or constructor).
+worker's lifetime (`#[WorkerSafe(reason: ...)]` on the property or constructor). Non-promoted
+per-request properties cleared in `reset()` on a resettable service (`ResetInterface` /
+`kernel.reset`) and never written in `__construct()` are already exempted.
 
 ## IncompleteReset
 

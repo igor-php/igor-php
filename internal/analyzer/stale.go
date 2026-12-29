@@ -165,11 +165,28 @@ func (v *PHPVisitor) checkStaleDependencies(classNode *sitter.Node, fullName str
 
 	for i := uint(0); i < body.ChildCount(); i++ {
 		member := body.Child(i)
+		if member.Kind() != "method_declaration" {
+			continue
+		}
+		nameNode := member.ChildByFieldName("name")
+		if nameNode != nil && strings.EqualFold(v.getContent(nameNode), "__construct") {
+			constructors = append(constructors, member)
+		}
+	}
+
+	var resetCleared map[string]bool
+	if v.isReset && !v.isReadonlyClass {
+		resetCleared = v.scanResetMethodClears(body)
+	}
+	ctorAssigned := v.scanConstructorAssignedProps(constructors)
+
+	for i := uint(0); i < body.ChildCount(); i++ {
+		member := body.Child(i)
 		switch member.Kind() {
 		case "property_declaration":
 			v.curMethod, v.isWorkerSafeMethod = "", false
 			v.recordPropertyExtractor(member, propExtractors)
-			v.checkStaleProperty(member, member, "property_element", reportedProps)
+			v.checkStaleProperty(member, member, "property_element", resetCleared, ctorAssigned, reportedProps)
 		case "method_declaration":
 			nameNode := member.ChildByFieldName("name")
 			if nameNode == nil || !strings.EqualFold(v.getContent(nameNode), "__construct") {
@@ -177,7 +194,6 @@ func (v *PHPVisitor) checkStaleDependencies(classNode *sitter.Node, fullName str
 			}
 			v.curMethod, v.isWorkerSafeMethod = v.getContent(nameNode), v.hasAttribute(member, "WorkerSafe")
 			v.checkStalePromotions(member, reportedProps, propExtractors)
-			constructors = append(constructors, member)
 		}
 	}
 
@@ -186,6 +202,59 @@ func (v *PHPVisitor) checkStaleDependencies(classNode *sitter.Node, fullName str
 		v.curMethod, v.isWorkerSafeMethod = v.getContent(nameNode), v.hasAttribute(ctor, "WorkerSafe")
 		v.checkStaleConstructorBody(ctor, fullName, propExtractors, reportedProps)
 	}
+}
+
+// scanResetMethodClears returns the properties unconditionally cleared to null, [] or '' in reset().
+func (v *PHPVisitor) scanResetMethodClears(body *sitter.Node) map[string]bool {
+	for i := uint(0); i < body.NamedChildCount(); i++ {
+		member := body.NamedChild(i)
+		if member.Kind() != "method_declaration" {
+			continue
+		}
+		nameNode := member.ChildByFieldName("name")
+		methodBody := member.ChildByFieldName("body")
+		if nameNode != nil && methodBody != nil && strings.EqualFold(v.getContent(nameNode), "reset") {
+			return v.clearedOnEveryPath(methodBody)
+		}
+	}
+	return nil
+}
+
+// scanConstructorAssignedProps lists the properties of $this written anywhere in __construct()
+// (outside nested closures/classes). A property initialized in __construct() is not per-request
+// scratch state, even on a ResetInterface service.
+func (v *PHPVisitor) scanConstructorAssignedProps(constructors []*sitter.Node) map[string]bool {
+	assigned := make(map[string]bool)
+	for _, ctor := range constructors {
+		body := ctor.ChildByFieldName("body")
+		if body == nil {
+			continue
+		}
+		walkSameScope(body, func(n *sitter.Node) {
+			if n.Kind() != "assignment_expression" && n.Kind() != "augmented_assignment_expression" {
+				return
+			}
+			left := n.ChildByFieldName("left")
+			for _, prop := range v.collectThisPropertyTargets(left) {
+				assigned[prop] = true
+			}
+		})
+	}
+	return assigned
+}
+
+func (v *PHPVisitor) collectThisPropertyTargets(left *sitter.Node) []string {
+	if prop, ok := v.directThisProperty(left); ok {
+		return []string{prop}
+	}
+	if left == nil || left.Kind() != "list_literal" {
+		return nil
+	}
+	var props []string
+	for _, target := range destructuringTargets(left) {
+		props = append(props, v.collectThisPropertyTargets(target)...)
+	}
+	return props
 }
 
 func (v *PHPVisitor) recordPropertyExtractor(member *sitter.Node, propExtractors map[string]string) {
@@ -218,7 +287,7 @@ func (v *PHPVisitor) checkStalePromotions(constructor *sitter.Node, reportedProp
 		if param.Kind() != "property_promotion_parameter" {
 			continue
 		}
-		v.checkStaleProperty(param, param, "variable_name", reportedProps)
+		v.checkStaleProperty(param, param, "variable_name", nil, nil, reportedProps)
 		if typeNode := param.ChildByFieldName("type"); typeNode != nil {
 			if cls := v.staleExtractorClass(v.getContent(typeNode)); cls != "" {
 				if varName := v.parameterVarName(param); varName != "" {
@@ -229,8 +298,9 @@ func (v *PHPVisitor) checkStalePromotions(constructor *sitter.Node, reportedProp
 	}
 }
 
-// checkStaleProperty reports each property declared by n whose type names a stale dependency.
-func (v *PHPVisitor) checkStaleProperty(n, typed *sitter.Node, nameKind string, reportedProps map[string]bool) {
+// checkStaleProperty reports each property declared by n whose type names a stale dependency,
+// unless it is non-promoted, non-readonly per-request state cleared in reset() on a resettable service.
+func (v *PHPVisitor) checkStaleProperty(n, typed *sitter.Node, nameKind string, resetCleared, ctorAssigned, reportedProps map[string]bool) {
 	typeNode := typed.ChildByFieldName("type")
 	if typeNode == nil {
 		return
@@ -253,6 +323,9 @@ func (v *PHPVisitor) checkStaleProperty(n, typed *sitter.Node, nameKind string, 
 		}
 		prop := strings.TrimPrefix(v.getContent(nameNode), "$")
 		if v.workerSafeProps[prop] {
+			continue
+		}
+		if nameKind == "property_element" && !v.readonlyProps[prop] && resetCleared[prop] && !ctorAssigned[prop] {
 			continue
 		}
 		reportedProps[prop] = true
@@ -298,13 +371,12 @@ func (v *PHPVisitor) constructorParamExtractors(constructor *sitter.Node) map[st
 	for j := uint(0); j < params.ChildCount(); j++ {
 		param := params.Child(j)
 		typeNode := param.ChildByFieldName("type")
-		if typeNode == nil {
+		varName := v.parameterVarName(param)
+		if typeNode == nil || varName == "" {
 			continue
 		}
 		if cls := v.staleExtractorClass(v.getContent(typeNode)); cls != "" {
-			if varName := v.parameterVarName(param); varName != "" {
-				extractors[varName] = cls
-			}
+			extractors[varName] = cls
 		}
 	}
 	return extractors
@@ -320,6 +392,10 @@ func (v *PHPVisitor) parameterVarName(param *sitter.Node) string {
 }
 
 func (s *staleConstructorScan) visitNode(n *sitter.Node) {
+	if n.Kind() == "foreach_statement" {
+		s.trackForeach(n)
+		return
+	}
 	if n.Kind() != "assignment_expression" && n.Kind() != "augmented_assignment_expression" {
 		return
 	}
@@ -342,7 +418,7 @@ func (s *staleConstructorScan) visitNode(n *sitter.Node) {
 		}
 	}
 
-	targets := s.thisPropertyTargets(left)
+	targets := s.v.collectThisPropertyTargets(left)
 	if len(targets) == 0 {
 		return
 	}
@@ -362,6 +438,42 @@ func (s *staleConstructorScan) visitNode(n *sitter.Node) {
 	}
 }
 
+func (s *staleConstructorScan) trackForeach(n *sitter.Node) {
+	if n.ChildCount() <= 2 {
+		return
+	}
+	source := n.Child(2)
+	if ext, ok := s.extractedFrom(source); ok {
+		for _, target := range foreachTargets(n) {
+			if target.Kind() == "variable_name" {
+				local := s.v.getContent(target)
+				s.extractedLocals[local] = ext
+				delete(s.localExtractors, local)
+				delete(s.authLocals, local)
+			}
+		}
+		return
+	}
+	if runsOnEveryPath(n) && isNonEmptyArrayLiteral(unwrapStaleParens(source)) {
+		for _, target := range foreachTargets(n) {
+			if target.Kind() == "variable_name" {
+				local := s.v.getContent(target)
+				delete(s.localExtractors, local)
+				delete(s.authLocals, local)
+				delete(s.extractedLocals, local)
+			}
+		}
+	}
+}
+
+func isNonEmptyArrayLiteral(n *sitter.Node) bool {
+	if n == nil || n.Kind() != "array_creation_expression" || n.NamedChildCount() == 0 {
+		return false
+	}
+	first := n.NamedChild(0)
+	return first != nil && first.NamedChildCount() > 0 && first.NamedChild(0).Kind() != "variadic_unpacking"
+}
+
 func (s *staleConstructorScan) trackLocalAssignment(n *sitter.Node, local string, right *sitter.Node) {
 	if cls := s.directExtractorClass(right); cls != "" {
 		s.localExtractors[local] = cls
@@ -369,7 +481,7 @@ func (s *staleConstructorScan) trackLocalAssignment(n *sitter.Node, local string
 		delete(s.extractedLocals, local)
 		return
 	}
-	if s.isLaravelAuthCall(unwrapParens(right)) {
+	if s.isLaravelAuthReceiver(unwrapStaleParens(right)) {
 		s.authLocals[local] = true
 		delete(s.localExtractors, local)
 		delete(s.extractedLocals, local)
@@ -386,20 +498,6 @@ func (s *staleConstructorScan) trackLocalAssignment(n *sitter.Node, local string
 		delete(s.authLocals, local)
 		delete(s.extractedLocals, local)
 	}
-}
-
-func (s *staleConstructorScan) thisPropertyTargets(left *sitter.Node) []string {
-	if prop, ok := s.v.directThisProperty(left); ok {
-		return []string{prop}
-	}
-	if left == nil || left.Kind() != "list_literal" {
-		return nil
-	}
-	var props []string
-	for _, target := range destructuringTargets(left) {
-		props = append(props, s.thisPropertyTargets(target)...)
-	}
-	return props
 }
 
 func (s *staleConstructorScan) extractedFrom(expr *sitter.Node) (staleExtraction, bool) {
@@ -435,7 +533,7 @@ func (s *staleConstructorScan) extractedFrom(expr *sitter.Node) (staleExtraction
 }
 
 func (s *staleConstructorScan) matchMemberExtraction(call *sitter.Node) (staleExtraction, bool) {
-	obj := unwrapParens(call.ChildByFieldName("object"))
+	obj := unwrapStaleParens(call.ChildByFieldName("object"))
 	nameNode := call.ChildByFieldName("name")
 	if obj == nil || nameNode == nil || nameNode.Kind() != "name" {
 		return staleExtraction{}, false
@@ -467,7 +565,7 @@ func (s *staleConstructorScan) isLaravelAuthCall(n *sitter.Node) bool {
 }
 
 func (s *staleConstructorScan) directExtractorClass(n *sitter.Node) string {
-	n = unwrapParens(n)
+	n = unwrapStaleParens(n)
 	if n == nil {
 		return ""
 	}
@@ -513,7 +611,7 @@ func (v *PHPVisitor) directThisProperty(n *sitter.Node) (string, bool) {
 	return v.getContent(nameNode), true
 }
 
-func unwrapParens(n *sitter.Node) *sitter.Node {
+func unwrapStaleParens(n *sitter.Node) *sitter.Node {
 	for n != nil && n.Kind() == "parenthesized_expression" && n.NamedChildCount() == 1 {
 		n = n.NamedChild(0)
 	}

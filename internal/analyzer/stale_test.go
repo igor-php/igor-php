@@ -296,3 +296,109 @@ final class TransientRequestReader
 		t.Fatalf("expected 0 findings on safe/excluded constructors, got %+v", findings)
 	}
 }
+
+func TestStaleDependency_ResettableServices(t *testing.T) {
+	code := `<?php
+namespace App\Service;
+
+use Symfony\Bundle\SecurityBundle\Security;
+use Symfony\Component\Security\Core\Authentication\Token\TokenInterface;
+use Symfony\Component\Security\Core\User\UserInterface;
+use Symfony\Contracts\Service\ResetInterface;
+
+// Safe: per-request scratch properties cleared in reset() and never captured in __construct()
+final class CurrentUserContext implements ResetInterface
+{
+    private ?UserInterface $user = null;
+    private ?TokenInterface $token = null;
+
+    public function setContext(UserInterface $user, TokenInterface $token): void
+    {
+        $this->user = $user;
+        $this->token = $token;
+    }
+
+    public function reset(): void
+    {
+        $this->user = null;
+        $this->token = null;
+    }
+}
+
+// Unsafe: ResetInterface service that forgets to clear $user in reset()
+final class IncompleteUserContext implements ResetInterface
+{
+    private ?UserInterface $user = null;
+
+    public function reset(): void {}
+}
+
+// Unsafe: ResetInterface service that captures $user in __construct() (null on request #2)
+final class BootCapturedUserContext implements ResetInterface
+{
+    private ?UserInterface $user = null;
+
+    public function __construct(Security $security)
+    {
+        $this->user = $security->getUser();
+    }
+
+    public function reset(): void
+    {
+        $this->user = null;
+    }
+}
+`
+	want := []string{
+		`31: Property 'user' of IncompleteUserContext keeps the authenticated user (Symfony\Component\Security\Core\User\UserInterface) across requests.`,
+		`39: Property 'user' of BootCapturedUserContext keeps the authenticated user (Symfony\Component\Security\Core\User\UserInterface) across requests.`,
+	}
+	sort.Strings(want)
+	if got := staleFindingMessages(t, code, ""); !reflect.DeepEqual(got, want) {
+		t.Errorf("got  %q\nwant %q", got, want)
+	}
+}
+
+func TestStaleDependency_LaravelCopiedAuthAndLoopOverwrite(t *testing.T) {
+	code := `<?php
+namespace App\Services;
+
+final class CopiedAuthAndLoopService
+{
+    private mixed $copiedUserId;
+    private string $overwrittenByFixedLoop;
+    private ?string $keptAcrossPossiblyEmptyLoop;
+    private ?string $extractedFromRequestLoop;
+
+    public function __construct(array $maybeEmpty)
+    {
+        $auth = auth();
+        $guard = $auth;
+        $this->copiedUserId = $guard->id();
+
+        $val = request('tenant');
+        foreach (['fixed'] as $val) {
+        }
+        $this->overwrittenByFixedLoop = $val;
+
+        $maybe = request('tenant');
+        foreach ($maybeEmpty as $maybe) {
+        }
+        $this->keptAcrossPossiblyEmptyLoop = $maybe;
+
+        foreach (request()->headers->all() as $headerVal) {
+            $this->extractedFromRequestLoop = $headerVal[0] ?? null;
+        }
+    }
+}
+`
+	want := []string{
+		`15: Property 'copiedUserId' of CopiedAuthAndLoopService keeps a value from the authenticated user (auth()->id()) across requests.`,
+		`25: Property 'keptAcrossPossiblyEmptyLoop' of CopiedAuthAndLoopService keeps a value from the HTTP request (request()) across requests.`,
+		`28: Property 'extractedFromRequestLoop' of CopiedAuthAndLoopService keeps a value from the HTTP request (request()) across requests.`,
+	}
+	sort.Strings(want)
+	if got := staleFindingMessages(t, code, FrameworkLaravel); !reflect.DeepEqual(got, want) {
+		t.Errorf("got  %q\nwant %q", got, want)
+	}
+}
