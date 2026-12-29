@@ -563,7 +563,7 @@ func (v *PHPVisitor) exemptLibxmlNextTo(save localCallSave, calls []*sitter.Node
 }
 
 func (v *PHPVisitor) checkLibxmlRestore(w, fin, tryStmt *sitter.Node, saves []localCallSave, calls []*sitter.Node, sr *saveRestore) {
-	if !v.isLibxmlCall(w) || !v.restoreRunsWhenNeeded(w, fin, nil, false) {
+	if !v.isLibxmlCall(w) || !v.restoreIsReached(sr.method, w, fin) {
 		return
 	}
 	arg := singleCallArg(w)
@@ -612,7 +612,7 @@ func (v *PHPVisitor) scanTestNowRestores(body *sitter.Node, sr *saveRestore) {
 
 func (v *PHPVisitor) checkTestNowRestore(w, fin, tryStmt *sitter.Node, saves []localCallSave, calls []*sitter.Node, sr *saveRestore) {
 	target := v.testNowTarget(w)
-	if target == "" || !v.restoreRunsWhenNeeded(w, fin, nil, false) {
+	if target == "" || !v.restoreIsReached(sr.method, w, fin) {
 		return
 	}
 	if v.isTestNowResetCall(w) {
@@ -667,7 +667,8 @@ func (v *PHPVisitor) scanOutputBufferCleanups(body *sitter.Node, sr *saveRestore
 				levelSaves = append(levelSaves, localCallSave{local: v.getContent(left), assign: n, call: right, end: n.EndByte()})
 			}
 		case "function_call_expression":
-			if v.builtinName(n) == "ob_start" && !hasVariadicPlaceholder(n) && enclosingFinally(n, sr.method) == nil {
+			if v.builtinName(n) == "ob_start" && !hasVariadicPlaceholder(n) && enclosingFinally(n, sr.method) == nil && countArguments(n) < 3 {
+				// The third argument of ob_start() may forbid closing the buffer
 				starts = append(starts, n)
 			}
 		}
@@ -676,7 +677,8 @@ func (v *PHPVisitor) scanOutputBufferCleanups(body *sitter.Node, sr *saveRestore
 		return
 	}
 	balancing := map[uint]bool{} // the closing calls that end a buffer the method opened
-	for _, start := range starts {
+	paired := make([]bool, len(starts))
+	for i, start := range starts {
 		var closing *sitter.Node
 		closed := v.closedNextTo(sr.method, start, func(c *sitter.Node) bool {
 			if !v.isObCloseCall(c) {
@@ -687,12 +689,12 @@ func (v *PHPVisitor) scanOutputBufferCleanups(body *sitter.Node, sr *saveRestore
 		})
 		if closed {
 			balancing[closing.StartByte()] = true
+			paired[i] = true
 		}
 		if closed || v.reopensBuffer(start, balancing) {
 			sr.exemptCalls[start.StartByte()] = true
 		}
 	}
-	paired := make([]bool, len(starts))
 	isRestore := func(w *sitter.Node) bool { return w.Kind() == "while_statement" || v.isObCloseCall(w) }
 	walkFinallyRestores(body, isRestore, func(w, fin, tryStmt *sitter.Node) {
 		v.checkObCleanupNode(w, fin, tryStmt, starts, paired, levelSaves, sr)
@@ -717,7 +719,7 @@ func (v *PHPVisitor) reopensBuffer(start *sitter.Node, balancing map[uint]bool) 
 func (v *PHPVisitor) checkObCleanupNode(w, fin, tryStmt *sitter.Node, starts []*sitter.Node, paired []bool, levelSaves []localCallSave, sr *saveRestore) {
 	switch w.Kind() {
 	case "function_call_expression":
-		if !v.isObCloseCall(w) || !v.restoreRunsWhenNeeded(w, fin, nil, false) {
+		if !v.isObCloseCall(w) || !v.restoreIsReached(sr.method, w, fin) {
 			return
 		}
 		for i := len(starts) - 1; i >= 0; i-- {
@@ -743,7 +745,7 @@ func (v *PHPVisitor) checkObCleanupNode(w, fin, tryStmt *sitter.Node, starts []*
 }
 
 func (v *PHPVisitor) obLevelCleanupSave(ws, fin, tryStmt *sitter.Node, saves []localCallSave, assigns map[string][]uint, method *sitter.Node) (localCallSave, bool) {
-	local := v.obLevelConditionLocal(ws, fin)
+	local := v.obLevelConditionLocal(method, ws, fin)
 	if local == "" || !v.loopBodyClosesBuffer(ws.ChildByFieldName("body")) {
 		return localCallSave{}, false
 	}
@@ -754,8 +756,8 @@ func (v *PHPVisitor) obLevelCleanupSave(ws, fin, tryStmt *sitter.Node, saves []l
 	return save, true
 }
 
-func (v *PHPVisitor) obLevelConditionLocal(ws, fin *sitter.Node) string {
-	if !v.restoreRunsWhenNeeded(ws, fin, nil, false) {
+func (v *PHPVisitor) obLevelConditionLocal(method, ws, fin *sitter.Node) string {
+	if !v.restoreIsReached(method, ws, fin) {
 		return ""
 	}
 	cond := unwrapExpr(ws.ChildByFieldName("condition"))

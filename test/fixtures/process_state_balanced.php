@@ -182,6 +182,111 @@ class BalancedState
         }
     }
 
+    public function cleanupMayThrow(): void
+    {
+        ob_start(); // reported: render() may throw before the close
+        try {
+            $this->render();
+        } finally {
+            $this->render();
+            ob_end_clean();
+        }
+    }
+
+    public function clockCleanupMayThrow(): void
+    {
+        Carbon::setTestNow('2025-01-01'); // reported: render() may throw before the reset
+        try {
+            $this->render();
+        } finally {
+            $this->render();
+            Carbon::setTestNow(); // reported with it
+        }
+    }
+
+    public function libxmlCleanupMayThrow(): void
+    {
+        $previous = libxml_use_internal_errors(true); // reported: render() may throw before the restore
+        try {
+            $this->render();
+        } finally {
+            $this->render();
+            libxml_use_internal_errors($previous); // reported with it
+        }
+    }
+
+    public function loopCleanupMayThrow(): void
+    {
+        $level = ob_get_level();
+        ob_start(); // reported: render() may throw before the loop
+        try {
+            $this->render();
+        } finally {
+            $this->render();
+            while (ob_get_level() > $level) {
+                ob_end_clean();
+            }
+        }
+    }
+
+    public function quietCleanup(): void
+    {
+        ob_start();
+        try {
+            $this->render();
+        } finally {
+            libxml_clear_errors();
+            restore_error_handler();
+            try {
+                $this->render();
+            } catch (\Throwable) {
+            }
+            $this->keep(ob_get_clean());
+        }
+    }
+
+    public function divisionMayThrow(int $count): string
+    {
+        ob_start(); // reported: DivisionByZeroError
+        echo 100 / $count;
+
+        return ob_get_clean();
+    }
+
+    public function divisionByANumber(int $count): string
+    {
+        ob_start();
+        echo $count / 100;
+
+        return ob_get_clean();
+    }
+
+    public function notRemovable(): void
+    {
+        ob_start(null, 0, 0); // reported: these flags forbid closing the buffer
+        try {
+            $this->render();
+        } finally {
+            ob_end_clean();
+        }
+    }
+
+    public function innerBufferClosedBeforeTheTry(): void
+    {
+        ob_start();
+        ob_start();
+        ob_end_clean();
+        try {
+            $this->render();
+        } finally {
+            ob_end_clean();
+        }
+    }
+
+    private function keep(string $output): void
+    {
+    }
+
     private function render(): void
     {
     }

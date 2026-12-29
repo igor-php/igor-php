@@ -12,6 +12,7 @@ import (
 const maxProcessStateCalls = 32
 
 // quietFunctions neither throw nor run other code of the application: what follows them is reached.
+// The values they read are taken as plain ones: count() and echo may call a method of an object.
 var quietFunctions = map[string]bool{
 	// Output buffers, and what prints into them
 	"ob_start": true, "ob_get_level": true, "ob_get_contents": true, "ob_get_length": true, "ob_end_clean": true,
@@ -24,6 +25,8 @@ var quietFunctions = map[string]bool{
 	"libxml_get_last_error": true, "simplexml_load_string": true, "simplexml_load_file": true,
 	// Settings read or saved next to the change
 	"ini_set": true, "ini_get": true, "error_reporting": true, "set_error_handler": true, "error_get_last": true,
+	"setlocale": true, "date_default_timezone_set": true, "mb_internal_encoding": true, "putenv": true, "chdir": true,
+	"restore_error_handler": true, "restore_exception_handler": true, "fclose": true, "unlink": true,
 	"error_clear_last": true, "microtime": true, "hrtime": true, "time": true, "memory_get_usage": true,
 	// Plain values
 	"count": true, "strlen": true, "trim": true, "htmlspecialchars": true, "implode": true, "is_array": true,
@@ -77,11 +80,58 @@ func (v *PHPVisitor) isQuietNode(c *sitter.Node) bool {
 		return quietFunctions[v.builtinName(c)]
 	case "scoped_call_expression":
 		return v.testNowTarget(c) != "" || v.testNowGetterTarget(c) != ""
+	case "binary_expression", "augmented_assignment_expression":
+		return !v.mayDivideByZero(c)
 	case "member_call_expression", "nullsafe_member_call_expression", "object_creation_expression", "clone_expression",
 		"include_expression", "include_once_expression", "require_expression", "require_once_expression", "yield_expression":
 		return false
 	}
 	return !isExit(c)
+}
+
+// mayDivideByZero reports a division or a modulo by anything but a number written in the code.
+func (v *PHPVisitor) mayDivideByZero(n *sitter.Node) bool {
+	op, right := n.ChildByFieldName("operator"), unwrapExpr(n.ChildByFieldName("right"))
+	if op == nil || right == nil {
+		return false
+	}
+	switch v.getContent(op) {
+	case "/", "%", "/=", "%=":
+		return (right.Kind() != "integer" && right.Kind() != "float") || strings.Trim(v.getContent(right), "0._") == ""
+	}
+	return false
+}
+
+// restoreIsReached reports a restore that its finally block always reaches: it depends on no
+// condition, and nothing before it in the block can throw.
+func (v *PHPVisitor) restoreIsReached(method, restore, fin *sitter.Node) bool {
+	if !v.restoreRunsWhenNeeded(restore, fin, nil, false) {
+		return false
+	}
+	stmt := restore
+	for p := stmt.Parent(); p != nil && !sameNode(stmt, fin); stmt, p = p, p.Parent() {
+		if p.Kind() != "compound_statement" {
+			continue
+		}
+		if !v.isQuietBefore(stmt, restore) {
+			return false
+		}
+		for prev := stmt.PrevNamedSibling(); prev != nil; prev = prev.PrevNamedSibling() {
+			if !v.cannotThrow(method, prev) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// cannotThrow reports a statement that is quiet, or a try that catches \Throwable quietly.
+func (v *PHPVisitor) cannotThrow(method, stmt *sitter.Node) bool {
+	from := stmt.StartByte()
+	if stmt.Kind() == "try_statement" && v.catchesAllIn(stmt) {
+		from = stmt.ChildByFieldName("body").EndByte()
+	}
+	return v.isQuiet(method, from, stmt.EndByte())
 }
 
 // closedNextTo reports whether the statements that follow a call in its block bring the state back,
