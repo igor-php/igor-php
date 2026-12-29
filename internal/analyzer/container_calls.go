@@ -21,6 +21,8 @@ type laravelHelper struct {
 	method string
 	// arrayMethod is what it calls instead when that argument is an array: cache(['key' => 1], 60).
 	arrayMethod string
+	// param is the name of the first parameter, for named arguments (view(view: 'home')).
+	param string
 	// always is set when the helper calls method even without argument.
 	always bool
 }
@@ -28,29 +30,29 @@ type laravelHelper struct {
 // laravelHelpers are the helpers of Illuminate/Foundation/helpers.php backed by a service. app()
 // and resolve() are read apart: their argument names the service.
 var laravelHelpers = map[string]laravelHelper{
-	"__":           {service: "translator", method: "get"},
-	"action":       {service: "url", method: "action", always: true},
-	"asset":        {service: "url", method: "asset", always: true},
-	"auth":         {service: "auth", method: "guard"},
-	"cache":        {service: "cache", method: "get", arrayMethod: "put"},
-	"config":       {service: "config", method: "get", arrayMethod: "set"},
-	"cookie":       {service: "cookie", method: "make"},
-	"decrypt":      {service: "encrypter", method: "decrypt", always: true},
-	"encrypt":      {service: "encrypter", method: "encrypt", always: true},
+	"__":           {service: "translator", method: "get", param: "key"},
+	"action":       {service: "url", method: "action", param: "name", always: true},
+	"asset":        {service: "url", method: "asset", param: "path", always: true},
+	"auth":         {service: "auth", method: "guard", param: "guard"},
+	"cache":        {service: "cache", method: "get", arrayMethod: "put", param: "key"},
+	"config":       {service: "config", method: "get", arrayMethod: "set", param: "key"},
+	"cookie":       {service: "cookie", method: "make", param: "name"},
+	"decrypt":      {service: "encrypter", method: "decrypt", param: "value", always: true},
+	"encrypt":      {service: "encrypter", method: "encrypt", param: "value", always: true},
 	"event":        {service: "events", method: "dispatch", always: true},
-	"logger":       {service: "log", method: "debug"},
-	"redirect":     {service: "redirect", method: "to"},
-	"request":      {service: "request", method: "input", arrayMethod: "only"},
-	"response":     {service: `Illuminate\Contracts\Routing\ResponseFactory`, method: "make"},
-	"route":        {service: "url", method: "route", always: true},
-	"secure_url":   {service: "url", method: "secure", always: true},
-	"session":      {service: "session", method: "get", arrayMethod: "put"},
-	"to_route":     {service: "redirect", method: "route", always: true},
-	"trans":        {service: "translator", method: "get"},
-	"trans_choice": {service: "translator", method: "choice", always: true},
-	"url":          {service: "url", method: "to"},
-	"validator":    {service: `Illuminate\Contracts\Validation\Factory`, method: "make"},
-	"view":         {service: "view", method: "make"},
+	"logger":       {service: "log", method: "debug", param: "message"},
+	"redirect":     {service: "redirect", method: "to", param: "to"},
+	"request":      {service: "request", method: "input", arrayMethod: "only", param: "key"},
+	"response":     {service: `Illuminate\Contracts\Routing\ResponseFactory`, method: "make", param: "content"},
+	"route":        {service: "url", method: "route", param: "name", always: true},
+	"secure_url":   {service: "url", method: "secure", param: "path", always: true},
+	"session":      {service: "session", method: "get", arrayMethod: "put", param: "key"},
+	"to_route":     {service: "redirect", method: "route", param: "route", always: true},
+	"trans":        {service: "translator", method: "get", param: "key"},
+	"trans_choice": {service: "translator", method: "choice", param: "key", always: true},
+	"url":          {service: "url", method: "to", param: "path"},
+	"validator":    {service: `Illuminate\Contracts\Validation\Factory`, method: "make", param: "data"},
+	"view":         {service: "view", method: "make", param: "view"},
 }
 
 // laravelContainerTypes are the types whose make() and get() return the service their argument names.
@@ -133,7 +135,7 @@ func (v *PHPVisitor) helperOf(n *sitter.Node) (string, laravelHelper) {
 // service, as view() does.
 func (v *PHPVisitor) helperCall(n *sitter.Node) (class, method string) {
 	name, helper := v.helperOf(n)
-	arg := v.firstArgument(n)
+	arg := v.firstArgument(n, helper.param)
 	if name == "" || helper.service == "" || (arg == nil && !helper.always) {
 		return "", ""
 	}
@@ -180,13 +182,16 @@ func (v *PHPVisitor) containerType(n *sitter.Node) string {
 // Illuminate\View\Factory, auth('api') what AuthManager::guard() declares.
 func (v *PHPVisitor) helperType(n *sitter.Node) string {
 	name, helper := v.helperOf(n)
-	switch {
-	case name == "":
+	switch name {
+	case "":
 		return ""
-	case name == "app" && v.firstArgument(n) == nil:
-		return `Illuminate\Contracts\Foundation\Application`
-	case name == "app", name == "resolve":
-		return v.serviceArgument(n)
+	case "app":
+		if v.firstArgument(n, "abstract") == nil {
+			return `Illuminate\Contracts\Foundation\Application`
+		}
+		return v.serviceArgument(n, "abstract")
+	case "resolve":
+		return v.serviceArgument(n, "name")
 	}
 	if class, method := v.helperCall(n); method != "" {
 		return v.returnedType(class, method)
@@ -201,8 +206,11 @@ func (v *PHPVisitor) madeService(n *sitter.Node) string {
 	if name == nil {
 		return ""
 	}
+	param := "abstract"
 	switch v.getContent(name) {
-	case "make", "makeWith", "get":
+	case "make", "makeWith":
+	case "get":
+		param = "id"
 	default:
 		return ""
 	}
@@ -216,7 +224,7 @@ func (v *PHPVisitor) madeService(n *sitter.Node) string {
 	if class == "" || (!laravelContainerTypes[class] && class != v.engine.ServiceClass("app")) {
 		return ""
 	}
-	return v.serviceArgument(n)
+	return v.serviceArgument(n, param)
 }
 
 // returnedType returns the class a method declares to return.
@@ -229,8 +237,8 @@ func (v *PHPVisitor) returnedType(class, method string) string {
 
 // serviceArgument returns the class of the service the first argument of a call names: 'view' or
 // Factory::class. It is empty when the argument is not a constant.
-func (v *PHPVisitor) serviceArgument(call *sitter.Node) string {
-	arg := v.firstArgument(call)
+func (v *PHPVisitor) serviceArgument(call *sitter.Node, param string) string {
+	arg := v.firstArgument(call, param)
 	if arg == nil {
 		return ""
 	}
@@ -265,32 +273,27 @@ func (v *PHPVisitor) serviceType(id string) string {
 	return ""
 }
 
-// firstParameters are the names Laravel gives to the first parameter of app() and make(), resolve(),
-// get(), and the helpers reading a key.
-var firstParameters = map[string]bool{"abstract": true, "name": true, "id": true, "key": true}
-
-// firstArgument returns the value a call gives to its first parameter, or nil when it has no
-// argument. Named arguments may come in any order: app(parameters: [], abstract: 'view').
-func (v *PHPVisitor) firstArgument(call *sitter.Node) *sitter.Node {
+// firstArgument returns the value a call gives to its first parameter, or nil when that parameter
+// is omitted. Named arguments may come in any order: app(parameters: [], abstract: 'view').
+func (v *PHPVisitor) firstArgument(call *sitter.Node, param string) *sitter.Node {
 	args := call.ChildByFieldName("arguments")
-	var first *sitter.Node
 	for i := uint(0); args != nil && i < args.NamedChildCount(); i++ {
 		arg := args.NamedChild(i)
 		if arg.Kind() != "argument" || arg.NamedChildCount() == 0 {
 			continue
 		}
 		value, name := arg.NamedChild(arg.NamedChildCount()-1), arg.ChildByFieldName("name")
-		if first == nil {
-			first = value
-			if name == nil {
-				return first
+		if name == nil {
+			if i == 0 && value.Kind() != "variadic_unpacking" {
+				return value
 			}
+			continue
 		}
-		if name != nil && firstParameters[v.getContent(name)] {
+		if param != "" && v.getContent(name) == param {
 			return value
 		}
 	}
-	return first
+	return nil
 }
 
 // deferContainerVar reads the service an assignment puts in a local variable ($view = app('view'))
@@ -327,7 +330,7 @@ func (v *PHPVisitor) forgetRebound(n *sitter.Node, nodeType string) {
 		if loop == nil || loop.Kind() != "foreach_statement" {
 			return
 		}
-		if target := n.NextNamedSibling(); target != nil {
+		for _, target := range foreachTargets(loop) {
 			v.forgetContainerVars(target)
 		}
 	case "reference_assignment_expression":
@@ -341,17 +344,27 @@ func (v *PHPVisitor) forgetRebound(n *sitter.Node, nodeType string) {
 	}
 }
 
-// forgetContainerVars drops the service of every local variable in an assignment target.
+// forgetContainerVars drops the service of every local variable rebound by an assignment target,
+// leaving untouched variables whose properties or array entries are written ([$v->theme] = ['dark']).
 func (v *PHPVisitor) forgetContainerVars(target *sitter.Node) {
 	if target == nil || len(v.containerVars) == 0 {
 		return
 	}
-	if target.Kind() == "variable_name" {
+	switch target.Kind() {
+	case "variable_name":
 		delete(v.containerVars, v.getContent(target))
-		return
-	}
-	for i := uint(0); i < target.NamedChildCount(); i++ {
-		v.forgetContainerVars(target.NamedChild(i))
+	case "by_ref":
+		v.forgetContainerVars(lastNamedChild(target))
+	case "list_literal":
+		for _, elem := range destructuringTargets(target) {
+			v.forgetContainerVars(elem)
+		}
+	case "array_creation_expression":
+		for i := uint(0); i < target.NamedChildCount(); i++ {
+			v.forgetContainerVars(target.NamedChild(i))
+		}
+	case "array_element_initializer":
+		v.forgetContainerVars(lastNamedChild(target))
 	}
 }
 

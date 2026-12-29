@@ -42,7 +42,9 @@ func TestContainerCalls(t *testing.T) {
 		{`(app('view'))->share('a', 1);`, []string{"Factory::share"}},
 		{`app(abstract: 'view')->share('a', 1);`, []string{"Factory::share"}},
 		{`app(parameters: [], abstract: 'view')->share('a', 1);`, []string{"Factory::share"}},
+		{`app(parameters: [])->make('view')->share('a', 1);`, []string{"Factory::share", `Illuminate\Contracts\Foundation\Application::make`}},
 		{`resolve(parameters: [], name: 'view')->share('a', 1);`, []string{"Factory::share"}},
+		{`view(data: [], view: 'a')->with('b');`, []string{"ViewPage::with", "Factory::make"}},
 		{`config(default: [], key: 'a');`, []string{"Config::get"}},
 		{`app()->make('view')?->share('a', 1);`, []string{"Factory::share", `Illuminate\Contracts\Foundation\Application::make`}},
 		{`app(\Lib\Tool::class)->run();`, []string{`Lib\Tool::run`}},
@@ -60,11 +62,15 @@ func TestContainerCalls(t *testing.T) {
 		// A first-class callable calls nothing
 		{`$f = View::share(...);`, nil},
 		{`$f = View::make(...); $f->with('b');`, nil},
-		// The iterated expression still reads the service, and an entry removed from it does not free it
+		// The iterated expression still reads the service, and writing a property or entry of it does not rebind the variable
 		{`$v = app('view'); foreach ($v->getShared() as $v) {}`, []string{"Factory::getShared"}},
 		{`$v = app('view'); unset($v['a']); $v->share('a', 1);`, []string{"Factory::share"}},
+		{`$v = app('view'); [$v->theme] = ['dark']; $v->share('a', 1);`, []string{"Factory::share"}},
+		{`$v = app('view'); $v->theme = &$id; $v->share('a', 1);`, []string{"Factory::share"}},
+		{`$v = app('view'); [$v => $w] = $id; $v->share('a', 1);`, []string{"Factory::share"}},
 		// Nothing tells the service, or the variable no longer holds it
 		{`cache();`, nil},
+		{`cache(default: ['a' => 1]);`, nil},
 		{`app($id)->run();`, nil},
 		{`app($id::class)->run();`, nil},
 		{`app('unknown')->run();`, nil},
