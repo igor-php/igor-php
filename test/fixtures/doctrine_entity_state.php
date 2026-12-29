@@ -172,6 +172,39 @@ namespace App\Service {
         }
     }
 
+    // Reported: the constructor may return with $current, and only lets go of one entry of $all
+    class PartlyClearedOrganizationContext
+    {
+        private ?Organization $current = null;
+
+        /** @var Organization[] */
+        private array $all = [];
+
+        public function __construct(Organization $a, Organization $b, bool $keep)
+        {
+            $this->all = [$a, $b];
+            $this->all[0] = null;
+            $this->current = $a;
+            if ($keep) {
+                return;
+            }
+            $this->current = null;
+        }
+
+        public function runAs(Organization $org, callable $task): void
+        {
+            [$current, $all] = [$this->current, $this->all];
+            $this->current = $org;
+            $this->all = [$org];
+            try {
+                $task();
+            } finally {
+                $this->current = $current;
+                $this->all = $all;
+            }
+        }
+    }
+
     // Not reported: the constructor lets go of the entity too
     class WarmedUpOrganizationContext
     {

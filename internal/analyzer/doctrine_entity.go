@@ -192,14 +192,20 @@ func (v *PHPVisitor) markConstructedEntities(constructor *sitter.Node) {
 			}
 		}
 	}
+	returned := false
 	walkSameScope(constructor.ChildByFieldName("body"), func(n *sitter.Node) {
+		returned = returned || n.Kind() == "return_statement"
 		if n.Kind() != "assignment_expression" && n.Kind() != "augmented_assignment_expression" {
 			return
 		}
 		if prop, ok := v.thisWriteTarget(n.ChildByFieldName("left")); ok {
-			if !v.isClearedValue(n.ChildByFieldName("right")) {
+			stmt := n.Parent()
+			switch {
+			case !v.isClearedValue(n.ChildByFieldName("right")):
 				fill(prop, true)
-			} else if stmt := n.Parent(); runsOnEveryPath(stmt) || inUnconditionalFinally(stmt) {
+			case n.Kind() != "assignment_expression" || n.ChildByFieldName("left").Kind() != "member_access_expression":
+				// $this->orgs[0] = null and $this->orgs += [] leave the other entities
+			case (runsOnEveryPath(stmt) && !returned) || inUnconditionalFinally(stmt):
 				fill(prop, false)
 			}
 		}
