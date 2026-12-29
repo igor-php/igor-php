@@ -442,7 +442,7 @@ func TestStaleDependency_ConstructorExtractsFixture(t *testing.T) {
 		reported[f.Line] = true
 	}
 	for i, line := range strings.Split(string(content), "\n") {
-		if want := strings.HasSuffix(line, "// reported"); reported[i+1] != want {
+		if want := strings.HasSuffix(strings.TrimSpace(line), "// reported"); reported[i+1] != want {
 			t.Errorf("line %d: reported = %v, want %v: %s", i+1, reported[i+1], want, strings.TrimSpace(line))
 		}
 	}
