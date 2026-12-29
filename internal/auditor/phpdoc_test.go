@@ -310,6 +310,13 @@ class Holder
     public function template() { return $this->template; }
     /** @return Row */
     public function row() {}
+    /**
+     * @template Q
+     * @return Q
+     */
+    public function own() {}
+    /** @return Query */
+    public function query() {}
     /** @return OtherLine */
     public function line() {}
     /** @return mixed */
@@ -328,15 +335,30 @@ class Holder
     /** @return Mutable */
     public function native(): int { return 1; }
 }
+
+class Child extends Holder
+{
+    public function nullable() { return $this->current; }
+}
+
+/** @phpstan-type Query array{sql: string} */
+class Unrelated {}
 `
 	if err := os.WriteFile(path, []byte(code), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	aud := NewAuditor(config.Config{})
-	aud.Symfony = &SymfonyBridge{ClassToFile: map[string]string{`App\Holder`: path}}
+	aud.Symfony = &SymfonyBridge{ClassToFile: map[string]string{`App\Holder`: path, `App\Child`: path}}
+	if got := aud.GetMethodReturnType(`App\Child`, "nullable"); got != "" {
+		t.Errorf("an override without a type returns %q, the type its parent's PHPDoc gives", got)
+	}
+	if got := aud.GetMethodReturnType(`App\Child`, "native"); got != "int" {
+		t.Errorf("an inherited method returns %q, want int", got)
+	}
 	for method, want := range map[string]string{
 		"spaced": "", "nullable": `App\Mutable`, "template": "", "row": "", "line": "", "any": "",
 		"precise": `App\Mutable`, "multiline": "", "native": "int",
+		"own": "", "query": `App\Query`,
 	} {
 		if got := aud.GetMethodReturnType(`App\Holder`, method); got != want {
 			t.Errorf("%s() returns %q, want %q", method, got, want)
@@ -346,5 +368,55 @@ class Holder
 		if got := aud.GetPropertyType(`App\Holder`, prop); got != want {
 			t.Errorf("$%s is %q, want %q", prop, got, want)
 		}
+	}
+}
+
+// Compatibility code declares a class once per version of a library: the types are those of the
+// branch that runs, and unknown when nothing says which one does.
+func TestConditionalClassDeclarations(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "Compat.php")
+	code := `<?php
+namespace App;
+class Lib { public $old; public function legacy() {} }
+class First { public function current(): int {} }
+class Second { public function current(): Mutable {} }
+
+if (property_exists(Lib::class, 'old')) { class PropertyThere extends First {} } else { class PropertyThere extends Second {} }
+if (property_exists(Lib::class, 'new')) { class PropertyGone extends First {} } else { class PropertyGone extends Second {} }
+if (!method_exists(Lib::class, 'Legacy')) { class Negated extends First {} } else { class Negated extends Second {} }
+if (\PHP_VERSION_ID < 80000) { class Unknown extends First {} } else { class Unknown extends Second {} }
+if (\PHP_VERSION_ID < 80000) {
+    class Members { public function same(): int {} public function other(): int {} }
+} else {
+    class Members { public function same(): int {} public function other(): Mutable {} public function added(): int {} }
+}
+if (property_exists(Mutual::class, 'x')) { class Mutual extends First {} } else { class Mutual extends Second {} }
+`
+	if err := os.WriteFile(path, []byte(code), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	aud := NewAuditor(config.Config{})
+	files := map[string]string{}
+	for _, class := range []string{"Lib", "First", "Second", "PropertyThere", "PropertyGone", "Negated", "Unknown", "Members", "Mutual"} {
+		files[`App\`+class] = path
+	}
+	aud.Symfony = &SymfonyBridge{ClassToFile: files}
+	for _, c := range []struct{ class, method, want string }{
+		{"PropertyThere", "current", "int"},
+		{"PropertyGone", "current", `App\Mutable`},
+		{"Negated", "current", `App\Mutable`},
+		{"Unknown", "current", ""},
+		{"Members", "same", "int"},
+		{"Members", "other", ""},
+		{"Members", "added", ""},
+		{"Mutual", "current", ""},
+	} {
+		if got := aud.GetMethodReturnType(`App\`+c.class, c.method); got != c.want {
+			t.Errorf("%s::%s() returns %q, want %q", c.class, c.method, got, c.want)
+		}
+	}
+	if aud.IsStatelessClass(`App\Unknown`) {
+		t.Error("a class whose parent is unknown passes for one without state")
 	}
 }

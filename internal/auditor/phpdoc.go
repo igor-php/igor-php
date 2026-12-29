@@ -24,23 +24,26 @@ func docblockBefore(node *sitter.Node, content []byte) string {
 // docblockReturnType resolves a @return (or @phpstan-return / @psalm-return) type from node's
 // PHPDoc when a method declaration has no native PHP return type.
 func (decl *classDecl) docblockReturnType(node *sitter.Node, content []byte, lines []string, namespace, className string) string {
-	return decl.resolveDocblockType(docblockReturnTypes(docblockBefore(node, content)), content, lines, namespace, className)
+	doc := docblockBefore(node, content)
+	return decl.resolveDocblockType(doc, docblockReturnTypes(doc), lines, namespace, className)
 }
 
 // docblockPropType resolves a @var (or @phpstan-var / @psalm-var) type from member's PHPDoc
 // when a property or promoted parameter has no native PHP type.
 func (decl *classDecl) docblockPropType(member *sitter.Node, propName string, content []byte, lines []string, namespace, className string) string {
-	return decl.resolveDocblockType(docblockVarTypes(docblockBefore(member, content), propName), content, lines, namespace, className)
+	doc := docblockBefore(member, content)
+	return decl.resolveDocblockType(doc, docblockVarTypes(doc, propName), lines, namespace, className)
 }
 
 // resolveDocblockType resolves the first of the types a PHPDoc gives that names one class or only
 // scalars. Any other one tells nothing the analysis can rely on, and the type stays unknown.
-func (decl *classDecl) resolveDocblockType(types []string, content []byte, lines []string, namespace, className string) string {
-	if len(types) > 0 && decl.docblockNames == nil {
-		decl.docblockNames = declaredDocblockNames(content)
+func (decl *classDecl) resolveDocblockType(doc string, types []string, lines []string, namespace, className string) string {
+	if len(types) == 0 {
+		return ""
 	}
+	own := declaredDocblockNames(doc)
 	for _, raw := range types {
-		if t := normalizeDocblockType(raw); t != "" && !decl.docblockNames[t] {
+		if t := normalizeDocblockType(raw); t != "" && !decl.docblockNames[t] && !own[t] {
 			return resolveDeclaredType(t, lines, namespace, className)
 		}
 	}
@@ -51,11 +54,11 @@ func (decl *classDecl) resolveDocblockType(types []string, content []byte, lines
 // @phpstan-import-type Row from Other as OtherRow.
 var docblockTypeName = regexp.MustCompile(`@(?:phpstan-|psalm-)?(?:template(?:-covariant|-contravariant)?|type|import-type)[ \t]+(\w+)(?:[ \t]+from[ \t]+[\w\\]+[ \t]+as[ \t]+(\w+))?`)
 
-// declaredDocblockNames returns the names the PHPDocs of a file declare: T is not a class.
-func declaredDocblockNames(content []byte) map[string]bool {
+// declaredDocblockNames returns the names a PHPDoc declares: T is not a class.
+func declaredDocblockNames(doc string) map[string]bool {
 	names := map[string]bool{}
-	for _, m := range docblockTypeName.FindAllSubmatch(content, -1) {
-		names[string(m[1])], names[string(m[2])] = true, true
+	for _, m := range docblockTypeName.FindAllStringSubmatch(doc, -1) {
+		names[m[1]], names[m[2]] = true, true
 	}
 	return names
 }

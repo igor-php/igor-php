@@ -866,7 +866,8 @@ func (a *Auditor) getMethodReturnTypeWithDepth(className, methodName string, vis
 	if !ok {
 		return ""
 	}
-	if retType := decl.methods[methodName]; retType != "" {
+	if retType, declared := decl.methods[methodName]; declared {
+		// Declared here, typed or not: an override may not return what its parent's PHPDoc says
 		return retType
 	}
 	// A trait method takes precedence over the parent's
@@ -1081,7 +1082,7 @@ type classDecl struct {
 	insteadof map[string]string
 	// aliases are the methods renamed from a trait (A::current as oldCurrent).
 	aliases map[string]traitMethod
-	// docblockNames are the templates and type aliases the PHPDocs of its file declare, read on first use.
+	// docblockNames are the templates and type aliases its PHPDoc declares.
 	docblockNames map[string]bool
 }
 
@@ -1097,10 +1098,24 @@ func (a *Auditor) IsDoctrineEntity(className string) bool {
 }
 
 func (a *Auditor) parseClassDecl(className, filePath string) (classDecl, error) {
-	decl := classDecl{methods: map[string]string{}, props: map[string]string{}, nonPublic: map[string]bool{}}
+	decls, err := a.parseClassDecls(className, filePath, true)
+	if err != nil || len(decls) == 0 {
+		return newClassDecl(), err
+	}
+	return mergeClassDecls(decls), nil
+}
+
+func newClassDecl() classDecl {
+	return classDecl{methods: map[string]string{}, props: map[string]string{}, nonPublic: map[string]bool{}}
+}
+
+// parseClassDecls reads the declarations of a class in its file. Compatibility code may hold several
+// (if (property_exists(...)) { class Foo extends A {} } else { class Foo extends B {} }): with
+// conditions, only those of the branches that may run are returned.
+func (a *Auditor) parseClassDecls(className, filePath string, conditions bool) ([]classDecl, error) {
 	content, err := a.getFileContent(filePath)
 	if err != nil {
-		return decl, err
+		return nil, err
 	}
 
 	p := sitter.NewParser()
@@ -1109,15 +1124,16 @@ func (a *Auditor) parseClassDecl(className, filePath string) (classDecl, error) 
 
 	tree := p.Parse(content, nil)
 	if tree == nil {
-		return decl, fmt.Errorf("failed to parse %s", filePath)
+		return nil, fmt.Errorf("failed to parse %s", filePath)
 	}
 	defer tree.Close()
 
 	var namespace string
-	var matched bool
+	var decls []classDecl
+	var branches []branchState
 	var walk func(*sitter.Node)
 	walk = func(n *sitter.Node) {
-		if n == nil || matched {
+		if n == nil {
 			return
 		}
 		kind := n.Kind()
@@ -1139,14 +1155,21 @@ func (a *Auditor) parseClassDecl(className, filePath string) (classDecl, error) 
 			}
 
 			if strings.EqualFold(normalizeClassName(fqcn), normalizeClassName(className)) {
-				matched = true
 				// Only the imports of the namespace declaring the class apply to it, and they come
 				// before it: "use SomeTrait;" in its body is not an import
 				lines := importLines(n, content)
+				decl := newClassDecl()
+				decl.docblockNames = declaredDocblockNames(docblockBefore(n, content))
 				decl.parent = resolveParentClassFromNode(n, content, lines, namespace)
 				decl.doctrineEntity = analyzer.IsDoctrineEntityClass(n, content, namespace)
 				readSupertypes(n, content, lines, namespace, &decl)
 				readClassMembers(n, content, lines, namespace, className, &decl)
+				decls = append(decls, decl)
+				branch := branchUnknown
+				if conditions {
+					branch = a.branchOf(n, content, lines, namespace)
+				}
+				branches = append(branches, branch)
 				return
 			}
 		}
@@ -1157,7 +1180,7 @@ func (a *Auditor) parseClassDecl(className, filePath string) (classDecl, error) 
 	}
 	walk(tree.RootNode())
 
-	return decl, nil
+	return activeDecls(decls, branches), nil
 }
 
 // readClassMembers reads the methods, properties and used traits of a class-like declaration.
