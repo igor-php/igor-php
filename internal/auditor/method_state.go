@@ -3,6 +3,7 @@ package auditor
 import (
 	"fmt"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -164,6 +165,16 @@ func (a *Auditor) ResolveDependencyMutations(results []symbol.AuditStatus) bool 
 					f.Remediation = fmt.Sprintf(hint, normalizeClassName(f.Callee.Class)+"::"+f.Callee.Method+"()")
 				}
 			}
+			if f.Rule == symbol.RuleIncompleteReset {
+				// One finding per property, whatever the number of calls that change it
+				key := f.ContextClass + ":" + f.Message
+				if at, seen := chains[key]; seen {
+					changed = true
+					kept[at] = mergeNotReset(kept[at], f)
+					continue
+				}
+				chains[key] = len(kept)
+			}
 			if f.Rule == symbol.RuleSingletonMutation {
 				key := f.ContextClass + "::" + f.ContextMethod + ":" + strconv.Itoa(f.Line) + ":" + f.Message
 				if at, linked := chains[key]; linked {
@@ -179,6 +190,16 @@ func (a *Auditor) ResolveDependencyMutations(results []symbol.AuditStatus) bool 
 		results[i].Findings = kept
 	}
 	return changed
+}
+
+// mergeNotReset keeps the first of two findings on the same property, with the methods of both.
+func mergeNotReset(kept, other symbol.Finding) symbol.Finding {
+	for _, method := range append([]string{other.ContextMethod}, other.AlsoMethods...) {
+		if method != "" && method != kept.ContextMethod && !slices.Contains(kept.AlsoMethods, method) {
+			kept.AlsoMethods = append(slices.Clone(kept.AlsoMethods), method)
+		}
+	}
+	return kept
 }
 
 // dependencyBinding names a dependency: the type its property declares, in the class holding it.
@@ -458,10 +479,7 @@ func (a *Auditor) readOn(receiver string, callee *symbol.CallRef, sources map[st
 		shared := parseShared(node.shared)
 		// Only the called method itself may go unread. Further down, igor read a method that
 		// leads where it cannot follow: that is something it found, not a name it goes by
-		unread := callChanges
-		if node == called {
-			unread = callUnread
-		}
+		unread := unreadVerdict(node == called)
 
 		if shape, ok := a.classShapes[node.receiver]; !ok || shape.Abstract || shape.Trait {
 			// An unaudited class, an interface, a trait or an abstract class: the instance may be a
@@ -481,6 +499,8 @@ func (a *Auditor) readOn(receiver string, callee *symbol.CallRef, sources map[st
 			return unread
 		}
 		marks := sources[declaring]
+		// Below #[WorkerSafe], only the caller's own state handed down as an argument still matters
+		node.argsOnly = node.argsOnly || state.WorkerSafe
 		if shared.hits(state) || (!node.argsOnly && !settled(marks, state)) {
 			return callChanges
 		}
@@ -489,6 +509,13 @@ func (a *Auditor) readOn(receiver string, callee *symbol.CallRef, sources map[st
 		}
 	}
 	return callSettled
+}
+
+func unreadVerdict(called bool) callVerdict {
+	if called {
+		return callUnread
+	}
+	return callChanges
 }
 
 // settled reports whether each change the method makes to its object or to global state is dealt

@@ -60,6 +60,9 @@ type MethodState struct {
 	MutatedParams []int
 	// VariadicFrom is the index of a variadic parameter, or -1: it receives every later argument.
 	VariadicFrom int
+	// WorkerSafe is true for a method marked #[WorkerSafe], or whose class is: its author vouches
+	// for what it does to its object, not for what it does to the arguments.
+	WorkerSafe bool
 	// SelfCalls are the methods called on $this, self:: or static:: (Class is empty; Self marks
 	// self::, which resolves from the class declaring the method, not from the instance).
 	SelfCalls []MethodCallRef
@@ -415,7 +418,9 @@ func (v *PHPVisitor) recordMethodState(n *sitter.Node) {
 	if v.namespace != "" {
 		fullName = v.namespace + "\\" + v.curClass
 	}
-	rec.RecordMethodState(fullName, v.curMethod, v.summarizeMethodState(n))
+	state := v.summarizeMethodState(n)
+	state.WorkerSafe = v.isWorkerSafeClass || v.isWorkerSafeMethod
+	rec.RecordMethodState(fullName, v.curMethod, state)
 }
 
 // stateSummarizer walks one method body to build its MethodState.

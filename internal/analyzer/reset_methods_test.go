@@ -3,6 +3,7 @@ package analyzer
 import (
 	"os"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/igor-php/igor-php/pkg/symbol"
@@ -75,5 +76,45 @@ final class Holder {
 	engine := &mockEngine{resetMethods: map[string][][]string{`App\Holder`: {{"onClear"}}}}
 	if findings := parseAndVisitWithEngine(t, code, engine, nil); len(findings) != 0 {
 		t.Errorf("expected no finding, got %+v", findings)
+	}
+
+	unsetCode := []byte(`<?php
+namespace App;
+use Symfony\Component\HttpFoundation\Request;
+final class UnsetHolder {
+    private Request $request;
+    public function onClear(): void { unset($this->request); }
+    public function on(Request $r): void { $this->request = $r; }
+}`)
+	unsetEngine := &mockEngine{resetMethods: map[string][][]string{`App\UnsetHolder`: {{"onClear"}}}}
+	if findings := parseAndVisitWithEngine(t, unsetCode, unsetEngine, nil); len(findings) != 0 {
+		t.Errorf("expected no finding when non-nullable property is unset, got %+v", findings)
+	}
+}
+
+// The calls on a dependency are judged against the tagged method too (#186).
+func TestResetMethods_DependencyCalls(t *testing.T) {
+	code := []byte(`<?php
+namespace App;
+final class Facade {
+    private ?Order $order = null;
+    private Manager $manager;
+    public function onClear(): void { $this->order = null; }
+    public function handle(Order $order): void {
+        $this->order = $order;
+        $this->manager->setStatus($this->order);
+    }
+}`)
+	engine := &mockEngine{resetMethods: map[string][][]string{`App\Facade`: {{"onClear"}}}}
+	findings := parseAndVisitWithEngine(t, code, engine, nil)
+	if len(findings) != 1 {
+		t.Fatalf("expected one finding, got %+v", findings)
+	}
+	f := findings[0]
+	if f.Property != "manager" || f.ResetMethod != "onClear" || !strings.Contains(f.Message, "not reset in onClear()") {
+		t.Errorf("unexpected finding: %+v", f)
+	}
+	if f.Callee == nil || len(f.Callee.SharedArgs) != 0 {
+		t.Errorf("onClear() clears the order: it is not shared, got %+v", f.Callee)
 	}
 }

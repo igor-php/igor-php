@@ -32,6 +32,8 @@ var unmarkedChanges = map[string][]string{
 		`destructuring_by_reference.php App\Seating\SeatingPlan::setHouseRule`,
 	},
 	"a property, static or not, bound to a local by =& or by a destructuring by reference": {
+		`reset_class_dependency_calls.php App\ResetCalls\OrderManager::setRow`,
+		`reset_class_dependency_calls.php App\ResetCalls\OrderManager::setUnvouched`,
 		`destructuring_by_reference.php App\Seating\SeatingPlan::setFrontRow`,
 		`destructuring_by_reference.php App\Seating\SeatingPlan::setFirstRow`,
 		`destructuring_by_reference.php App\Seating\SeatingPlan::addToSection`,
@@ -54,6 +56,7 @@ var unmarkedChanges = map[string][]string{
 	},
 	"a property unset by reset()": {
 		`inheritance_reset_test.php App\Service\AbstractParentAdapter::reset`,
+		`reset_class_dependency_calls.php App\ResetCalls\FixedFacade::reset`,
 		`unset_test.php UnsetService::reset`,
 	},
 	"an inherited property written by a class that resets itself": {

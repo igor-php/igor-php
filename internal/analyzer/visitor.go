@@ -76,6 +76,10 @@ type PHPVisitor struct {
 	statics staticsOf
 	// inEndOfRequestListener is set in a kernel.response, kernel.finish_request or kernel.terminate listener
 	inEndOfRequestListener bool
+	// resetClassCalls are the calls on the dependencies of the current resettable class, and
+	// resetClassArgs what their arguments pass (see reset_class_calls.go)
+	resetClassCalls []resetClassCall
+	resetClassArgs  []calleeArgs
 	// doctrineEntityProps are the properties of the class that hold a Doctrine entity, by the name
 	// the state rule gives them, and doctrineEntityOrder the order they are declared in
 	doctrineEntityProps   map[string]*entityProp
@@ -185,8 +189,9 @@ func (v *PHPVisitor) walk(n *sitter.Node) {
 	oldClass, oldMethod, oldIsRes, oldIsReadonly, oldReadonlyProps, oldDeclaredProps, oldIsWorkerSafeClass, oldIsWorkerSafeMethod, oldFinallyCleaned := v.curClass, v.curMethod, v.isReset, v.isReadonlyClass, v.readonlyProps, v.declaredProps, v.isWorkerSafeClass, v.isWorkerSafeMethod, v.finallyCleaned
 	oldSaveRestore, oldEndOfRequest, oldCleared, oldLocalVarTypes := v.saveRestore, v.inEndOfRequestListener, v.endOfRequestCleared, v.localVarTypes
 	oldDoctrineEntityProps, oldDoctrineEntityOrder := v.doctrineEntityProps, v.doctrineEntityOrder
-	oldResetMethods := v.resetMethods
+	oldResetMethods, oldResetBy := v.resetMethods, v.resetBy
 	v.leaveListenerForCallback(nodeType)
+	oldMutated, oldResetted, oldResetClassCalls, oldResetClassArgs := v.mutated, v.resetted, v.resetClassCalls, v.resetClassArgs
 	leaveGlobalScope := v.enterGlobalScope(n)
 
 	switch nodeType {
@@ -233,11 +238,12 @@ func (v *PHPVisitor) walk(n *sitter.Node) {
 		v.reportUnwrittenEntityProps()
 		v.recordSourceMarks(n)
 		if v.isReset {
-			v.performResetCheck()
+			v.performResetCheck(n)
 		}
 		v.curClass, v.isReset, v.isReadonlyClass, v.readonlyProps, v.declaredProps, v.isWorkerSafeClass = oldClass, oldIsRes, oldIsReadonly, oldReadonlyProps, oldDeclaredProps, oldIsWorkerSafeClass
-		v.resetMethods = oldResetMethods
+		v.resetMethods, v.resetBy = oldResetMethods, oldResetBy
 		v.endOfRequestCleared, v.doctrineEntityProps, v.doctrineEntityOrder = oldCleared, oldDoctrineEntityProps, oldDoctrineEntityOrder
+		v.mutated, v.resetted, v.resetClassCalls, v.resetClassArgs = oldMutated, oldResetted, oldResetClassCalls, oldResetClassArgs
 	case "method_declaration", "function_definition":
 		v.curMethod, v.isWorkerSafeMethod, v.finallyCleaned = oldMethod, oldIsWorkerSafeMethod, oldFinallyCleaned
 		v.saveRestore, v.localVarTypes = oldSaveRestore, oldLocalVarTypes
@@ -488,6 +494,7 @@ func (v *PHPVisitor) handleClass(n *sitter.Node) {
 	v.isReadonlyClass = strings.Contains(classHeader, "readonly")
 
 	v.mutated = make(map[string]mutationInfo)
+	v.resetClassCalls, v.resetClassArgs = nil, nil
 	v.resetted, v.resetBy = make(map[string]bool), make(map[string][]string)
 	v.readonlyProps = make(map[string]bool)
 	v.workerSafeProps = make(map[string]bool)
@@ -1775,11 +1782,13 @@ func (v *PHPVisitor) recordMutation(prop string, info mutationInfo) {
 	v.mutated[prop] = info
 }
 
-func (v *PHPVisitor) performResetCheck() {
+func (v *PHPVisitor) performResetCheck(class *sitter.Node) {
 	fullName := v.curClass
 	if v.namespace != "" {
 		fullName = v.namespace + "\\" + v.curClass
 	}
+
+	v.dropResetArguments(v.scanResetMethodClears(v.getClassBody(class)))
 
 	for prop, info := range v.mutated {
 		if v.workerSafeProps[prop] {
@@ -1791,24 +1800,30 @@ func (v *PHPVisitor) performResetCheck() {
 			continue
 		}
 		if !v.resetted[prop] {
-			v.findings = append(v.findings, symbol.Finding{
-				Rule:          symbol.RuleIncompleteReset,
-				Message:       fmt.Sprintf("Property '%s' of %s is mutated but not reset in %s().", prop, v.curClass, v.resetMethodFor(prop)),
-				Severity:      "WARNING",
-				Line:          info.line,
-				Code:          info.code,
-				Snippet:       info.snippet,
-				ASTDetails:    info.astDetails,
-				Dependencies:  v.dependencies,
-				Remediation:   fmt.Sprintf("Add '$this->%s = ...' in the %s() method.", prop, v.resetMethodFor(prop)),
-				ContextClass:  fullName,
-				ContextMethod: info.method,
-				AlsoMethods:   otherMethods(info.methods, info.method),
-				Category:      symbol.CategoryNotReset,
-				Property:      prop,
-				ResetMethod:   v.resetMethodFor(prop),
-			})
+			v.findings = append(v.findings, v.notResetFinding(fullName, prop, info))
 		}
+	}
+	v.reportResetClassCalls(fullName)
+}
+
+func (v *PHPVisitor) notResetFinding(fullName, prop string, info mutationInfo) symbol.Finding {
+	resetMethod := v.resetMethodFor(prop)
+	return symbol.Finding{
+		Rule:          symbol.RuleIncompleteReset,
+		Message:       fmt.Sprintf("Property '%s' of %s is mutated but not reset in %s().", prop, v.curClass, resetMethod),
+		Severity:      "WARNING",
+		Line:          info.line,
+		Code:          info.code,
+		Snippet:       info.snippet,
+		ASTDetails:    info.astDetails,
+		Dependencies:  v.dependencies,
+		Remediation:   fmt.Sprintf("Add '$this->%s = ...' in the %s() method.", prop, resetMethod),
+		ContextClass:  fullName,
+		ContextMethod: info.method,
+		AlsoMethods:   otherMethods(info.methods, info.method),
+		Category:      symbol.CategoryNotReset,
+		Property:      prop,
+		ResetMethod:   resetMethod,
 	}
 }
 
@@ -2004,22 +2019,10 @@ func (v *PHPVisitor) detectSingletonMutation(n *sitter.Node, propName, methodNam
 		return
 	}
 
-	// If the current class implements ResetInterface, we treat this as a standard property mutation.
-	// It is allowed as long as the property itself is cleared/reset in the reset() method.
-	if v.isReset {
-		if isDirectProp {
-			// The reset check answers for the dependencies the class declares
-			if v.declaredProps[propName] {
-				v.markSourceCall(n, methodName, SourceExempt)
-			}
-			v.recordMutation(propName, mutationInfo{
-				method:     v.curMethod,
-				line:       int(n.StartPosition().Row) + 1,
-				code:       v.lines[n.StartPosition().Row],
-				snippet:    v.getContent(n),
-				astDetails: n.ToSexp(),
-			})
-		}
+	// A resettable class may also replace the dependency in its reset() method: the reset check
+	// answers for it. A readonly property cannot be replaced: the call is judged as in any class.
+	checkedOnReset := v.isReset && !v.isReadonlyDependency(propName)
+	if v.isReset && !v.judgesResetClassCall(n, propName, methodName, isDirectProp) {
 		return
 	}
 
@@ -2038,6 +2041,11 @@ func (v *PHPVisitor) detectSingletonMutation(n *sitter.Node, propName, methodNam
 	if isResettable {
 		v.markSourceCall(n, methodName, SourceExempt)
 	}
+	if !isResettable && checkedOnReset {
+		v.markSourceCall(n, methodName, SourceExempt)
+		v.recordResetClassCall(n, propName, methodName, !knownFrameworkLeak)
+		return
+	}
 	if !isResettable {
 		msg := v.dependencyMutationMessage(propName)
 		before := len(v.findings)
@@ -2045,10 +2053,7 @@ func (v *PHPVisitor) detectSingletonMutation(n *sitter.Node, propName, methodNam
 		v.markSourceCall(n, methodName, mark)
 		// The method name is only a guess: let the auditor drop the finding once it has read that method
 		if len(v.findings) > before && isDirectProp && !v.localSharedVars["$"+propName] && !knownFrameworkLeak {
-			if class := v.propertyClass(propName); class != "" {
-				shared, unknown := v.sharedArgPositions(n)
-				v.findings[before].Callee = &symbol.CallRef{Class: class, Method: methodName, SharedArgs: shared, UnknownArgs: unknown}
-			}
+			v.findings[before].Callee = v.dependencyCallee(n, propName, methodName)
 		}
 	}
 }
