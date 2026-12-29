@@ -63,6 +63,8 @@ type PHPVisitor struct {
 	saveRestore saveRestore
 	// methodStops are the offsets of the last method read by stopsOf
 	methodStops *methodStops
+	// firstExits is where each block read so far may first be left (see exitsBefore)
+	firstExits map[blockKey]uint
 	// methodGuards indexes the cache guards of the method last looked at
 	methodGuards *methodGuards
 	// inEndOfRequestListener is set in a kernel.response, kernel.finish_request or kernel.terminate listener

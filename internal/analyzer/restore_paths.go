@@ -50,7 +50,7 @@ func guardsOf(n, boundary *sitter.Node) ([]guard, bool) {
 // restore that already ran.
 func (v *PHPVisitor) restoreRunsWhenNeeded(n, fin *sitter.Node, saved map[string]bool, testsSaved bool) bool {
 	guards, ok := guardsOf(n, fin)
-	if !ok || exitsBetween(fin, fin.StartByte(), n.StartByte()) {
+	if !ok || v.exitsBefore(fin, n.StartByte()) {
 		return false
 	}
 	for _, g := range guards {
@@ -69,6 +69,32 @@ func exitsBetween(n *sitter.Node, from, to uint) bool {
 		found = found || (c.StartByte() >= from && c.StartByte() < to && isExit(c))
 	})
 	return found
+}
+
+// blockKey names a block of the file.
+type blockKey struct {
+	from, to uint
+	kind     uint16
+}
+
+// exitsBefore tells whether block holds a statement that can leave it before an offset. A block is
+// read once: each restore it holds asks what lies before it.
+func (v *PHPVisitor) exitsBefore(block *sitter.Node, to uint) bool {
+	key := blockKey{from: block.StartByte(), to: block.EndByte(), kind: block.KindId()}
+	first, ok := v.firstExits[key]
+	if !ok {
+		first = block.EndByte()
+		walkSameScope(block, func(c *sitter.Node) {
+			if isExit(c) {
+				first = min(first, c.StartByte())
+			}
+		})
+		if v.firstExits == nil {
+			v.firstExits = map[blockKey]uint{}
+		}
+		v.firstExits[key] = first
+	}
+	return first < to
 }
 
 func isExit(n *sitter.Node) bool {

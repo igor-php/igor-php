@@ -5,6 +5,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/igor-php/igor-php/pkg/symbol"
 	sitter "github.com/tree-sitter/go-tree-sitter"
@@ -873,4 +874,29 @@ func processStateLines(t *testing.T, content []byte) map[int]bool {
 		}
 	}
 	return lines
+}
+
+// A cleanup loop is read once, however many calls that close a buffer it holds.
+func TestCleanupLoopWithManyClosesIsBounded(t *testing.T) {
+	const calls = 4000
+	loop := func(body string) string {
+		return "<?php\nclass Generated {\npublic function run($c): void {\n$level = ob_get_level();\nob_start();\n" +
+			"try { $this->render(); } finally { while (ob_get_level() > $level) {\n" + body + "} }\n}\n}\n"
+	}
+	for name, c := range map[string]struct {
+		body string
+		want int
+	}{
+		"guarded":        {strings.Repeat("if ($c) { ob_end_clean(); }\n", calls), 1},
+		"after a call":   {"$this->log();\n" + strings.Repeat("ob_end_clean();\n", calls), 1},
+		"closes at once": {strings.Repeat("ob_end_clean();\n", calls), 0},
+	} {
+		start := time.Now()
+		if got := len(processStateLines(t, []byte(loop(c.body)))); got != c.want {
+			t.Errorf("%s: %d buffers reported, want %d", name, got, c.want)
+		}
+		if took := time.Since(start); took > 20*time.Second {
+			t.Errorf("%s: read in %s", name, took)
+		}
+	}
 }

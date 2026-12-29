@@ -1,6 +1,7 @@
 package analyzer
 
 import (
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -105,6 +106,10 @@ func (v *PHPVisitor) mayDivideByZero(n *sitter.Node) bool {
 		}
 	case "%", "%=":
 		// 10 % 0.5 divides by zero too: the operands are read as integers
+		if right.Kind() == "float" {
+			f, err := strconv.ParseFloat(number, 64)
+			return err != nil || f < 1 || f > math.MaxInt32
+		}
 	default:
 		return false
 	}

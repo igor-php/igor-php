@@ -321,6 +321,14 @@ class BalancedState
         return ob_get_clean();
     }
 
+    public function moduloByAWholeFloat(): string
+    {
+        ob_start();
+        echo 100 % 2.0;
+
+        return ob_get_clean();
+    }
+
     public function divisionByAFraction(int $count): string
     {
         ob_start();

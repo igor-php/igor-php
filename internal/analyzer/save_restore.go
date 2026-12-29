@@ -795,15 +795,21 @@ func (v *PHPVisitor) obLevelConditionLocal(method, ws, fin *sitter.Node) string 
 	return ""
 }
 
+// maxLoopCloses is how many calls that close a buffer are read in a cleanup loop: each one looks at
+// the statements before it, and real loops hold one or two.
+const maxLoopCloses = 32
+
 func (v *PHPVisitor) loopBodyClosesBuffer(method, loopBody *sitter.Node) bool {
 	if loopBody == nil || exitsBetween(loopBody, loopBody.StartByte(), loopBody.EndByte()) {
 		return false
 	}
-	closes := false
+	closes, read := false, 0
 	walkSameScope(loopBody, func(c *sitter.Node) {
-		if !closes && v.isObCloseCall(c) && v.restoreIsReached(method, c, loopBody) {
-			closes = true
+		if closes || read == maxLoopCloses || !v.isObCloseCall(c) {
+			return
 		}
+		read++
+		closes = v.restoreIsReached(method, c, loopBody)
 	})
 	return closes
 }
