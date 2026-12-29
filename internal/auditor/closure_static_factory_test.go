@@ -36,6 +36,7 @@ func TestResolveClosureLeaks_LocalFromAStaticFactory(t *testing.T) {
 		{"kept", "ERROR", "Registry::fromList() returns static, and keepPage() stores the closure"},
 		{"reassigned", "WARNING", "Untyped::fromList() declares no type: the previous one is forgotten"},
 		{"keptPastClosure", "ERROR", "the $rows of a closure is another variable"},
+		{"replacedByReference", "WARNING", "the closure may have replaced $rows"},
 		{"keptInAssignment", "ERROR", "the right side reads the previous $rows"},
 		{"replacedByProperty", "WARNING", "the property declares no type"},
 		{"replacedByCall", "WARNING", "untypedRows() declares no type"},

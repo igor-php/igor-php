@@ -129,6 +129,18 @@ final class ReportController
         });
     }
 
+    // Reported: the closure replaces $rows, which it takes by reference
+    public function replacedByReference(string $prefix): void
+    {
+        $rows = Rows::fromList($this->loadRows());
+        (function () use (&$rows): void {
+            $rows = $this->untypedRows;
+        })();
+        $rows->mapPage(function (array $rows) use ($prefix): array {
+            return [$prefix];
+        });
+    }
+
     // Reported: keepPage() runs on the object $rows held before the assignment
     public function keptInAssignment(string $prefix): void
     {

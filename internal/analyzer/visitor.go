@@ -261,8 +261,8 @@ func (v *PHPVisitor) handleTypeDeclaration(n *sitter.Node) {
 
 // enterGlobalScope gives each function its own set of `global` variables: `global $x;` binds $x in
 // that function only, and an arrow function captures the enclosing variables by value. A closure
-// keeps the ones it captures by reference (use (&$x)). Its local variables have their own types. The returned function restores the
-// enclosing set.
+// keeps the ones it captures by reference (use (&$x)). Its local variables have their own types.
+// The returned function restores the enclosing set and types.
 func (v *PHPVisitor) enterGlobalScope(n *sitter.Node) func() {
 	switch n.Kind() {
 	case "anonymous_function", "arrow_function", "function_definition", "method_declaration":
@@ -272,7 +272,15 @@ func (v *PHPVisitor) enterGlobalScope(n *sitter.Node) func() {
 	enclosing, enclosingTypes := v.globalVars, v.localVarTypes
 	v.globalVars = v.globalsCapturedByReference(n, enclosing)
 	v.localVarTypes = v.localTypesIn(n)
-	return func() { v.globalVars, v.localVarTypes = enclosing, enclosingTypes }
+	return func() {
+		for _, name := range v.capturedByReference(n) {
+			// The closure may have run or not: the variable has one type or the other
+			if v.localVarTypes[name] != enclosingTypes[name] {
+				delete(enclosingTypes, name)
+			}
+		}
+		v.globalVars, v.localVarTypes = enclosing, enclosingTypes
+	}
 }
 
 // localTypesIn copies the types of the local variables for a closure: what it assigns stays its
@@ -315,6 +323,17 @@ func (v *PHPVisitor) deferLocalType(assignment *sitter.Node, handle func()) func
 // globalsCapturedByReference lists the enclosing global variables in the use (&$x) of a closure.
 func (v *PHPVisitor) globalsCapturedByReference(fn *sitter.Node, enclosing map[string]bool) map[string]bool {
 	captured := make(map[string]bool)
+	for _, name := range v.capturedByReference(fn) {
+		if enclosing[name] {
+			captured[name] = true
+		}
+	}
+	return captured
+}
+
+// capturedByReference lists the variables in the use (&$x) of a closure.
+func (v *PHPVisitor) capturedByReference(fn *sitter.Node) []string {
+	var captured []string
 	for i := uint(0); i < fn.NamedChildCount(); i++ {
 		clause := fn.NamedChild(i)
 		if clause.Kind() != "anonymous_function_use_clause" {
@@ -325,8 +344,8 @@ func (v *PHPVisitor) globalsCapturedByReference(fn *sitter.Node, enclosing map[s
 			if c.Kind() != "by_ref" {
 				continue
 			}
-			if name := lastNamedChild(c); name != nil && enclosing[v.getContent(name)] {
-				captured[v.getContent(name)] = true
+			if name := lastNamedChild(c); name != nil {
+				captured = append(captured, v.getContent(name))
 			}
 		}
 	}
