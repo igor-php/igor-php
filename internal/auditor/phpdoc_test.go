@@ -392,6 +392,8 @@ if (\PHP_VERSION_ID < 80000) {
 } else {
     class Members { public function same(): int {} public function other(): Mutable {} public function added(): int {} }
 }
+if (property_exists(Lib::class, 'new')) { class ElseIf extends First {} } elseif (method_exists(Lib::class, 'legacy')) { class ElseIf extends First {} } else { class ElseIf extends Second {} }
+if (property_exists(Lib::class, 'old')) { class FirstOfThree extends First {} } elseif (\PHP_VERSION_ID < 80000) { class FirstOfThree extends Second {} } else { class FirstOfThree extends Second {} }
 if (property_exists(Mutual::class, 'x')) { class Mutual extends First {} } else { class Mutual extends Second {} }
 `
 	if err := os.WriteFile(path, []byte(code), 0o644); err != nil {
@@ -399,7 +401,7 @@ if (property_exists(Mutual::class, 'x')) { class Mutual extends First {} } else 
 	}
 	aud := NewAuditor(config.Config{})
 	files := map[string]string{}
-	for _, class := range []string{"Lib", "First", "Second", "PropertyThere", "PropertyGone", "Negated", "Unknown", "Members", "Mutual"} {
+	for _, class := range []string{"Lib", "First", "Second", "PropertyThere", "PropertyGone", "Negated", "Unknown", "Members", "Mutual", "ElseIf", "FirstOfThree"} {
 		files[`App\`+class] = path
 	}
 	aud.Symfony = &SymfonyBridge{ClassToFile: files}
@@ -412,6 +414,8 @@ if (property_exists(Mutual::class, 'x')) { class Mutual extends First {} } else 
 		{"Members", "other", ""},
 		{"Members", "added", ""},
 		{"Mutual", "current", ""},
+		{"ElseIf", "current", ""},
+		{"FirstOfThree", "current", "int"},
 	} {
 		if got := aud.GetMethodReturnType(`App\`+c.class, c.method); got != c.want {
 			t.Errorf("%s::%s() returns %q, want %q", c.class, c.method, got, c.want)

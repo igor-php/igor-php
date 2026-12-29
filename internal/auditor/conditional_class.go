@@ -49,12 +49,25 @@ func (a *Auditor) branchOf(class *sitter.Node, content []byte, lines []string, n
 			if cond == branchUnknown {
 				return branchUnknown
 			}
-			if (cond == branchActive) == (child.Kind() == "else_clause") {
+			isElse := child.Kind() == "else_clause"
+			if (cond == branchActive) == isElse {
 				state = branchInactive
+			} else if isElse && hasElseIf(p) {
+				// The elseif before it may run instead
+				return branchUnknown
 			}
 		}
 	}
 	return state
+}
+
+func hasElseIf(statement *sitter.Node) bool {
+	for i := uint(0); i < statement.NamedChildCount(); i++ {
+		if statement.NamedChild(i).Kind() == "else_if_clause" {
+			return true
+		}
+	}
+	return false
 }
 
 // existsCheck evaluates property_exists(Foo::class, 'bar') and method_exists(Foo::class, 'bar'), the
