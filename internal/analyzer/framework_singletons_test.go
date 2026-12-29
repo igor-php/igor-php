@@ -254,7 +254,9 @@ class FrameworkSingletonAuditTarget
         $context->setHost('tenant.example');
         $context->setScheme('https');
         try {
-            $this->safeRead();
+            if (count($original) > 1 && 'https' === $original['scheme']) {
+                echo $original['host'];
+            }
         } finally {
             $context->setHost($original['host']);
             $context->setScheme($original['scheme']);

@@ -216,7 +216,7 @@ func (v *PHPVisitor) dependencyHolders(body *sitter.Node, assigns map[string][]u
 				holders[v.getContent(left)] = v.isDependencyObject(right, nil)
 			}
 		case "variable_name":
-			if !isAssignedOrPassedToMethod(n) {
+			if !isAssignedOrPassedToMethod(n) && !v.isReadOnlyStaticUse(n) {
 				changed[v.getContent(n)] = true
 			}
 		}
