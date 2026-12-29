@@ -4,6 +4,7 @@ namespace App\Services;
 
 use Illuminate\Session\Store;
 use Illuminate\Support\Facades\Auth;
+use Symfony\Bundle\SecurityBundle\Security;
 use Symfony\Component\HttpFoundation\RequestStack;
 use Symfony\Component\HttpFoundation\Session\Session;
 
@@ -28,8 +29,10 @@ class ExtractsInConstructor
     private $loopedLocale;
     private $stack;
     private $firstLocale;
+    private $lastUser;
+    private $nothing;
 
-    public function __construct(RequestStack $requestStack)
+    public function __construct(RequestStack $requestStack, Security $security)
     {
         $this->locale = $requestStack->getCurrentRequest()?->getLocale(); // reported
         $this->userId = Auth::id(); // reported
@@ -59,6 +62,10 @@ class ExtractsInConstructor
         foreach ([$requestStack, null] as $maybe) {
             $this->firstLocale = $maybe?->getCurrentRequest()?->getLocale(); // reported
         }
+        $this->nothing = $maybe?->getCurrentRequest()?->getLocale(); // not reported
+        foreach ([$requestStack, $security] as $source) {
+        }
+        $this->lastUser = $source->getUser(); // reported
         $service = request('tenant');
         foreach ([$requestStack] as $service) {
         }

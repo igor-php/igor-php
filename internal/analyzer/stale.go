@@ -354,6 +354,8 @@ func (v *PHPVisitor) checkStaleProperty(n, typed *sitter.Node, nameKind string, 
 
 // staleConstructorScan tracks per-request sources and local variables across a constructor body.
 type staleConstructorScan struct {
+	// inElements is true while a loop body is read for one element of its array
+	inElements      bool
 	v               *PHPVisitor
 	fullName        string
 	localExtractors map[string]string
@@ -464,7 +466,7 @@ func (s *staleConstructorScan) trackForeach(n *sitter.Node) {
 	if !stale && (!runsOnEveryPath(n) || !isNonEmptyArrayLiteral(unwrapStaleParens(source))) {
 		return
 	}
-	class, auth := s.arrayExtractor(unwrapStaleParens(source))
+	elements := s.arrayElements(unwrapStaleParens(source))
 	for _, local := range s.foreachLocals(n) {
 		delete(s.localExtractors, local)
 		delete(s.authLocals, local)
@@ -477,29 +479,52 @@ func (s *staleConstructorScan) trackForeach(n *sitter.Node) {
 	if stale || len(targets) == 0 || targets[len(targets)-1].Kind() != "variable_name" {
 		return
 	}
-	value := s.v.getContent(targets[len(targets)-1])
-	if class != "" {
-		s.localExtractors[value] = class
-	}
-	if auth {
-		s.authLocals[value] = true
+	s.trackElements(s.v.getContent(targets[len(targets)-1]), elements, n.ChildByFieldName("body"))
+}
+
+// trackElements follows the value of a loop over an array literal. The body is read with each service
+// the array holds, then the value keeps the last element: the rest of the constructor reads that one.
+func (s *staleConstructorScan) trackElements(value string, elements []staleElement, body *sitter.Node) {
+	seen := map[staleElement]bool{}
+	for i, element := range elements {
+		delete(s.localExtractors, value)
+		delete(s.authLocals, value)
+		if element.class != "" {
+			s.localExtractors[value] = element.class
+		}
+		if element.auth {
+			s.authLocals[value] = true
+		}
+		// A loop nested in this one only reads its last element, or the work would multiply
+		if i < len(elements)-1 && !s.inElements && !seen[element] && element != (staleElement{}) {
+			seen[element] = true
+			s.inElements = true
+			walkSameScope(body, s.visitNode)
+			s.inElements = false
+		}
 	}
 }
 
-// arrayExtractor reports what the elements of an array literal give the value of a loop over it: a
-// service with per-request state, or the auth() guard. Any element counts, as the body runs on each.
-func (s *staleConstructorScan) arrayExtractor(array *sitter.Node) (class string, auth bool) {
+// staleElement is what an element of an array gives access to: a service with per-request state, or
+// the auth() guard.
+type staleElement struct {
+	class string
+	auth  bool
+}
+
+func (s *staleConstructorScan) arrayElements(array *sitter.Node) []staleElement {
 	if array == nil || array.Kind() != "array_creation_expression" {
-		return "", false
+		return nil
 	}
+	var elements []staleElement
 	for i := uint(0); i < array.NamedChildCount(); i++ {
-		element := lastNamedChild(array.NamedChild(i))
-		if class == "" {
-			class = s.directExtractorClass(element)
+		if array.NamedChild(i).Kind() == "comment" {
+			continue
 		}
-		auth = auth || s.isLaravelAuthReceiver(unwrapStaleParens(element))
+		value := lastNamedChild(array.NamedChild(i))
+		elements = append(elements, staleElement{class: s.directExtractorClass(value), auth: s.isLaravelAuthReceiver(unwrapStaleParens(value))})
 	}
-	return class, auth
+	return elements
 }
 
 // foreachLocals names the variables a foreach writes, through a destructuring or a reference too.
