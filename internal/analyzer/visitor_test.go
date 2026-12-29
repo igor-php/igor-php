@@ -1592,7 +1592,7 @@ class ProcessRisks {
 		}
 	}
 
-		gcFinding, exists := findingMap["gc_disable()"]
+	gcFinding, exists := findingMap["gc_disable()"]
 	if !exists {
 		t.Errorf("Expected finding for gc_disable()")
 	} else {
@@ -1638,7 +1638,7 @@ class ExpandedProcessRisks {
         stream_context_set_default(['http' => ['timeout' => 2]]);
         libxml_use_internal_errors(true);
         ob_start();
-        echo 'hello';
+        $this->render();
         return ob_get_clean();
     }
 

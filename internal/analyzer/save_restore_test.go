@@ -1,10 +1,12 @@
 package analyzer
 
 import (
+	"os"
 	"sort"
 	"strings"
 	"testing"
 
+	"github.com/igor-php/igor-php/pkg/symbol"
 	sitter "github.com/tree-sitter/go-tree-sitter"
 	php "github.com/tree-sitter/tree-sitter-php/bindings/go"
 )
@@ -635,7 +637,7 @@ class UnbalancedProcessState
     public function obWithoutFinally(): string
     {
         ob_start(); // ob_start without finally
-        echo 'x';
+        $this->work();
         return (string) ob_get_clean();
     }
 
@@ -822,4 +824,53 @@ class BalancedWorkerHelper {
 			}
 		}
 	}
+}
+
+// A change is balanced when nothing can skip its restore: neither an exit nor a call that may throw.
+func TestSaveRestoreProcessStateFixture(t *testing.T) {
+	content, err := os.ReadFile("../../test/fixtures/process_state_balanced.php")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reported := processStateLines(t, content)
+	for i, line := range strings.Split(string(content), "\n") {
+		if want := strings.Contains(line, "// reported"); reported[i+1] != want {
+			t.Errorf("line %d: reported %v, want %v: %s", i+1, reported[i+1], want, strings.TrimSpace(line))
+		}
+	}
+}
+
+// Matching calls with finally blocks reads the method again for each pair: past a bound, nothing is
+// exempted, and a generated method stays quick to read.
+func TestSaveRestoreProcessStateIsBounded(t *testing.T) {
+	const calls = 400
+	var code strings.Builder
+	code.WriteString("<?php\nclass Generated {\npublic function run(): void {\n")
+	for i := 0; i < calls; i++ {
+		code.WriteString("ob_start();\ntry { $this->render(); } finally { ob_end_clean(); }\n")
+	}
+	code.WriteString("}\n}\n")
+	if got := len(processStateLines(t, []byte(code.String()))); got != calls {
+		t.Errorf("%d buffers reported, want %d", got, calls)
+	}
+}
+
+func processStateLines(t *testing.T, content []byte) map[int]bool {
+	t.Helper()
+	p := sitter.NewParser()
+	defer p.Close()
+	if err := p.SetLanguage(sitter.NewLanguage(php.LanguagePHP())); err != nil {
+		t.Fatal(err)
+	}
+	tree := p.Parse(content, nil)
+	defer tree.Close()
+	v := NewVisitor(content, nil)
+	v.Walk(tree.RootNode())
+	lines := map[int]bool{}
+	for _, f := range v.Findings() {
+		if f.Rule == symbol.RuleProcessStateMutation {
+			lines[f.Line] = true
+		}
+	}
+	return lines
 }

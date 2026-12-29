@@ -666,6 +666,15 @@ var processStateStaticCalls = map[string]dangerousFuncRule{
 		hint:      "Global Carbon locale changes persist across requests in Worker mode. Pass the locale per instance (->locale($locale)) instead.",
 		needsArgs: true,
 	},
+	"illuminate\\support\\facades\\date::settestnow": {
+		msg:  "Method 'Date::setTestNow' modifies the global Carbon test clock.",
+		hint: "Mocked test time persists across requests in Worker mode. Reset it with Date::setTestNow() in a finally block or inject ClockInterface instead.",
+	},
+	"illuminate\\support\\facades\\date::setlocale": {
+		msg:       "Method 'Date::setLocale' modifies the global Carbon locale.",
+		hint:      "Global Carbon locale changes persist across requests in Worker mode. Pass the locale per instance (->locale($locale)) instead.",
+		needsArgs: true,
+	},
 	"symfony\\component\\clock\\clock::set": {
 		msg:       "Method 'Clock::set' modifies the global clock.",
 		hint:      "Replacing the global Clock instance persists across requests in Worker mode. Inject ClockInterface instead of mutating the global clock.",

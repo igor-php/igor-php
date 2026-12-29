@@ -180,20 +180,47 @@ func (v *PHPVisitor) scanDependencyRestore(w, fin *sitter.Node, candidates map[s
 	}
 }
 
-// recordAssigns records where each write to a local ends: $x = ..., $x .= ..., $x++.
+// recordAssigns records where each write to a local ends: $x = ..., $x .= ..., $x++, [$x] = ...,
+// foreach (... as $x).
 func (v *PHPVisitor) recordAssigns(body *sitter.Node, assigns map[string][]uint) {
 	walkSameScope(body, func(n *sitter.Node) {
-		var target *sitter.Node
+		var targets []*sitter.Node
+		end := n.EndByte()
 		switch n.Kind() {
 		case "assignment_expression", "augmented_assignment_expression", "reference_assignment_expression":
-			target = n.ChildByFieldName("left")
+			targets = localTargets(n.ChildByFieldName("left"))
 		case "update_expression":
-			target = n.NamedChild(0)
+			targets = localTargets(n.NamedChild(0))
+		case "foreach_statement":
+			for _, target := range foreachTargets(n) {
+				targets = append(targets, localTargets(target)...)
+				end = target.EndByte() // written before the body runs
+			}
 		}
-		if target != nil && target.Kind() == "variable_name" {
-			assigns[v.getContent(target)] = append(assigns[v.getContent(target)], n.EndByte())
+		for _, target := range targets {
+			assigns[v.getContent(target)] = append(assigns[v.getContent(target)], end)
 		}
 	})
+}
+
+// localTargets returns the locals an assignment target writes, through the destructurings it nests.
+func localTargets(target *sitter.Node) []*sitter.Node {
+	if target == nil {
+		return nil
+	}
+	switch target.Kind() {
+	case "variable_name":
+		return []*sitter.Node{target}
+	case "by_ref":
+		return localTargets(lastNamedChild(target))
+	case "list_literal":
+		var out []*sitter.Node
+		for _, t := range destructuringTargets(target) {
+			out = append(out, localTargets(t)...)
+		}
+		return out
+	}
+	return nil
 }
 
 // lastWriteBefore returns where the last of the writes that end before at ends, 0 if none.
@@ -467,8 +494,10 @@ func (v *PHPVisitor) scanProcessStateRestores(body *sitter.Node, sr *saveRestore
 }
 
 func walkFinallyClauses(body *sitter.Node, fn func(fin, tryStmt *sitter.Node)) {
+	read := 0
 	walkSameScope(body, func(n *sitter.Node) {
-		if n.Kind() == "finally_clause" && n.Parent() != nil && n.Parent().Kind() == "try_statement" {
+		if read < maxProcessStateCalls && n.Kind() == "finally_clause" && n.Parent() != nil && n.Parent().Kind() == "try_statement" {
+			read++
 			fn(n, n.Parent())
 		}
 	})
@@ -490,14 +519,41 @@ func (v *PHPVisitor) scanLibxmlRestores(body *sitter.Node, sr *saveRestore) {
 			}
 		}
 	})
-	if len(saves) == 0 {
+	if len(saves) == 0 || len(calls) > maxProcessStateCalls || len(saves) > maxProcessStateCalls {
 		return
+	}
+	for _, save := range saves {
+		v.exemptLibxmlNextTo(save, calls, sr)
 	}
 	walkFinallyClauses(body, func(fin, tryStmt *sitter.Node) {
 		walkSameScope(fin, func(w *sitter.Node) {
 			v.checkLibxmlRestore(w, fin, tryStmt, saves, calls, sr)
 		})
 	})
+}
+
+// exemptLibxmlNextTo exempts $prev = libxml_use_internal_errors(true); $xml = simplexml_load_string($text);
+// libxml_use_internal_errors($prev);: nothing in between can skip the restore.
+func (v *PHPVisitor) exemptLibxmlNextTo(save localCallSave, calls []*sitter.Node, sr *saveRestore) {
+	var restore *sitter.Node
+	if !v.closedNextTo(save.call, func(c *sitter.Node) bool {
+		if !v.isLibxmlCall(c) {
+			return false
+		}
+		arg := singleCallArg(c)
+		if arg == nil || arg.Kind() != "variable_name" || v.getContent(arg) != save.local {
+			return false
+		}
+		restore = c
+		return lastWriteBefore(sr.assigns[save.local], c.StartByte()) == save.end
+	}) {
+		return
+	}
+	for _, c := range calls {
+		if c.StartByte() >= save.call.StartByte() && c.EndByte() <= restore.EndByte() {
+			sr.exemptCalls[c.StartByte()] = true
+		}
+	}
 }
 
 func (v *PHPVisitor) checkLibxmlRestore(w, fin, tryStmt *sitter.Node, saves []localCallSave, calls []*sitter.Node, sr *saveRestore) {
@@ -509,13 +565,13 @@ func (v *PHPVisitor) checkLibxmlRestore(w, fin, tryStmt *sitter.Node, saves []lo
 		return
 	}
 	save, ok := lastCallSaveBefore(saves, v.getContent(arg), "", w.StartByte())
-	if !ok || lastWriteBefore(sr.assigns[save.local], w.StartByte()) != save.end || !v.anchoredToTry(sr.method, save.assign, tryStmt) {
+	if !ok || lastWriteBefore(sr.assigns[save.local], w.StartByte()) != save.end || !v.savedForTry(sr.method, save, tryStmt) {
 		return
 	}
 	sr.exemptCalls[w.StartByte()] = true
 	for _, c := range calls {
 		if c.StartByte() >= save.call.StartByte() && c.EndByte() <= fin.StartByte() && enclosingFinally(c, sr.method) == nil &&
-			(sameNode(c, save.call) || inTryBeforeFinally(c, tryStmt, fin) || v.beforeTryOnSamePath(sr.method, c, tryStmt)) {
+			(sameNode(c, save.call) || inTryBeforeFinally(c, tryStmt, fin) || v.changedBeforeTry(sr.method, c, tryStmt)) {
 			sr.exemptCalls[c.StartByte()] = true
 		}
 	}
@@ -539,7 +595,7 @@ func (v *PHPVisitor) scanTestNowRestores(body *sitter.Node, sr *saveRestore) {
 			}
 		}
 	})
-	if len(calls) == 0 {
+	if len(calls) == 0 || len(calls) > maxProcessStateCalls || len(saves) > maxProcessStateCalls {
 		return
 	}
 	walkFinallyClauses(body, func(fin, tryStmt *sitter.Node) {
@@ -563,13 +619,13 @@ func (v *PHPVisitor) checkTestNowRestore(w, fin, tryStmt *sitter.Node, saves []l
 		return
 	}
 	save, ok := lastCallSaveBefore(saves, v.getContent(arg), target, w.StartByte())
-	if !ok || lastWriteBefore(sr.assigns[save.local], w.StartByte()) != save.end || !v.anchoredToTry(sr.method, save.assign, tryStmt) {
+	if !ok || lastWriteBefore(sr.assigns[save.local], w.StartByte()) != save.end || !v.savedForTry(sr.method, save, tryStmt) {
 		return
 	}
 	sr.exemptCalls[w.StartByte()] = true
 	for _, c := range calls {
 		if v.testNowTarget(c) == target && c.StartByte() >= save.end && c.EndByte() <= fin.StartByte() && enclosingFinally(c, sr.method) == nil &&
-			(inTryBeforeFinally(c, tryStmt, fin) || v.beforeTryOnSamePath(sr.method, c, tryStmt)) {
+			(inTryBeforeFinally(c, tryStmt, fin) || v.changedBeforeTry(sr.method, c, tryStmt)) {
 			sr.exemptCalls[c.StartByte()] = true
 		}
 	}
@@ -611,8 +667,13 @@ func (v *PHPVisitor) scanOutputBufferCleanups(body *sitter.Node, sr *saveRestore
 			}
 		}
 	})
-	if len(starts) == 0 {
+	if len(starts) == 0 || len(starts) > maxProcessStateCalls || len(levelSaves) > maxProcessStateCalls {
 		return
+	}
+	for _, start := range starts {
+		if v.closedNextTo(start, v.isObCloseCall) || v.reopensBuffer(start) {
+			sr.exemptCalls[start.StartByte()] = true
+		}
 	}
 	paired := make([]bool, len(starts))
 	walkFinallyClauses(body, func(fin, tryStmt *sitter.Node) {
@@ -620,6 +681,16 @@ func (v *PHPVisitor) scanOutputBufferCleanups(body *sitter.Node, sr *saveRestore
 			v.checkObCleanupNode(w, fin, tryStmt, starts, paired, levelSaves, sr)
 		})
 	})
+}
+
+// reopensBuffer matches ob_end_clean(); ob_start();: as many buffers are open after as before.
+func (v *PHPVisitor) reopensBuffer(start *sitter.Node) bool {
+	stmt := start.Parent()
+	if stmt == nil || stmt.Kind() != "expression_statement" {
+		return false
+	}
+	previous := stmt.PrevNamedSibling()
+	return previous != nil && previous.Kind() == "expression_statement" && v.isObCloseCall(unwrapExpr(previous.NamedChild(0)))
 }
 
 func (v *PHPVisitor) checkObCleanupNode(w, fin, tryStmt *sitter.Node, starts []*sitter.Node, paired []bool, levelSaves []localCallSave, sr *saveRestore) {
@@ -642,7 +713,7 @@ func (v *PHPVisitor) checkObCleanupNode(w, fin, tryStmt *sitter.Node, starts []*
 		}
 		for i, start := range starts {
 			if start.StartByte() >= save.end && start.EndByte() <= fin.StartByte() &&
-				(v.beforeTryOnSamePath(sr.method, start, tryStmt) || inTryBeforeFinally(start, tryStmt, fin)) {
+				(v.changedBeforeTry(sr.method, start, tryStmt) || inTryBeforeFinally(start, tryStmt, fin)) {
 				paired[i] = true
 				sr.exemptCalls[start.StartByte()] = true
 			}
@@ -684,6 +755,9 @@ func (v *PHPVisitor) obLevelConditionLocal(ws, fin *sitter.Node) string {
 }
 
 func (v *PHPVisitor) loopBodyClosesBuffer(loopBody *sitter.Node) bool {
+	if loopBody == nil || exitsBetween(loopBody, loopBody.StartByte(), loopBody.EndByte()) {
+		return false
+	}
 	closes := false
 	walkSameScope(loopBody, func(c *sitter.Node) {
 		if v.isObCloseCall(c) && v.restoreRunsWhenNeeded(c, loopBody, nil, false) {
@@ -698,7 +772,22 @@ func (v *PHPVisitor) isObCloseCall(n *sitter.Node) bool {
 }
 
 func (v *PHPVisitor) anchoredToTry(method, n, tryStmt *sitter.Node) bool {
-	return v.beforeTryOnSamePath(method, n, tryStmt) || isFirstStatementOfTry(n, tryStmt)
+	return v.changedBeforeTry(method, n, tryStmt) || isFirstStatementOfTry(n, tryStmt)
+}
+
+// changedBeforeTry reports a change made on the way to the try, with nothing in between that could
+// throw and skip its finally.
+func (v *PHPVisitor) changedBeforeTry(method, n, tryStmt *sitter.Node) bool {
+	return v.beforeTryOnSamePath(method, n, tryStmt) && v.isQuiet(method, n.EndByte(), tryStmt.StartByte())
+}
+
+// savedForTry reports a save that the finally of the try can rely on. A getter changes nothing, so
+// what runs between it and the try may throw.
+func (v *PHPVisitor) savedForTry(method *sitter.Node, save localCallSave, tryStmt *sitter.Node) bool {
+	if countArguments(save.call) == 0 {
+		return v.beforeTryOnSamePath(method, save.assign, tryStmt) || isFirstStatementOfTry(save.assign, tryStmt)
+	}
+	return v.anchoredToTry(method, save.assign, tryStmt)
 }
 
 func (v *PHPVisitor) isLibxmlCall(n *sitter.Node) bool {
@@ -718,7 +807,7 @@ func (v *PHPVisitor) testNowTarget(n *sitter.Node) string {
 		return ""
 	}
 	switch key {
-	case "carbon\\carbon::settestnow", "illuminate\\support\\carbon::settestnow":
+	case "carbon\\carbon::settestnow", "illuminate\\support\\carbon::settestnow", "illuminate\\support\\facades\\date::settestnow":
 		return "carbon"
 	case "carbon\\carbonimmutable::settestnow":
 		return "carbonimmutable"
@@ -733,7 +822,7 @@ func (v *PHPVisitor) testNowGetterTarget(n *sitter.Node) string {
 		return ""
 	}
 	switch strings.TrimPrefix(strings.ToLower(v.resolveFQCN(v.getContent(scope))), "\\") {
-	case "carbon\\carbon", "illuminate\\support\\carbon":
+	case "carbon\\carbon", "illuminate\\support\\carbon", "illuminate\\support\\facades\\date":
 		return "carbon"
 	case "carbon\\carbonimmutable":
 		return "carbonimmutable"

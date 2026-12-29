@@ -1,0 +1,152 @@
+package analyzer
+
+import (
+	"strings"
+
+	sitter "github.com/tree-sitter/go-tree-sitter"
+)
+
+// maxProcessStateCalls bounds the calls matched with the finally blocks of a method, and those
+// blocks: each pair reads the method again. Past it, the calls are reported as if nothing restored them.
+const maxProcessStateCalls = 32
+
+// quietFunctions neither throw nor run other code of the application: what follows them is reached.
+var quietFunctions = map[string]bool{
+	// Output buffers, and what prints into them
+	"ob_start": true, "ob_get_level": true, "ob_get_contents": true, "ob_get_length": true, "ob_end_clean": true,
+	"ob_get_clean": true, "ob_end_flush": true, "ob_get_flush": true, "ob_clean": true, "ob_flush": true, "flush": true,
+	"imagejpeg": true, "imagepng": true, "imagegif": true, "imagewebp": true, "imageavif": true, "imagebmp": true,
+	"imagedestroy": true, "readfile": true, "fpassthru": true, "passthru": true, "print_r": true, "var_dump": true,
+	"var_export": true, "phpinfo": true, "debug_print_backtrace": true, "highlight_string": true, "highlight_file": true,
+	// libxml
+	"libxml_use_internal_errors": true, "libxml_clear_errors": true, "libxml_get_errors": true,
+	"libxml_get_last_error": true, "simplexml_load_string": true, "simplexml_load_file": true,
+	// Settings read or saved next to the change
+	"ini_set": true, "ini_get": true, "error_reporting": true, "set_error_handler": true, "error_get_last": true,
+	"error_clear_last": true, "microtime": true, "hrtime": true, "time": true, "memory_get_usage": true,
+	// Plain values
+	"count": true, "strlen": true, "trim": true, "htmlspecialchars": true, "implode": true, "is_array": true,
+	"is_string": true, "is_int": true, "is_null": true, "in_array": true, "array_key_exists": true, "isset": true,
+	"function_exists": true, "file_exists": true, "is_file": true,
+}
+
+// isQuiet reports whether nothing that starts in n between two offsets can throw, leave the method
+// or run other code: no call but the quiet functions and the clocks the rules pair.
+func (v *PHPVisitor) isQuiet(n *sitter.Node, from, to uint) bool {
+	quiet := true
+	walkSameScope(n, func(c *sitter.Node) {
+		if !quiet || c.StartByte() < from || c.StartByte() >= to {
+			return
+		}
+		switch c.Kind() {
+		case "function_call_expression":
+			quiet = quietFunctions[v.builtinName(c)]
+		case "scoped_call_expression":
+			quiet = v.testNowTarget(c) != "" || v.testNowGetterTarget(c) != ""
+		case "member_call_expression", "nullsafe_member_call_expression", "object_creation_expression", "clone_expression",
+			"include_expression", "include_once_expression", "require_expression", "require_once_expression",
+			"throw_expression", "exit_statement", "return_statement", "break_statement", "continue_statement",
+			"goto_statement", "yield_expression":
+			quiet = false
+		}
+	})
+	return quiet
+}
+
+// closedNextTo reports whether the statements that follow a call in its block bring the state back,
+// with only quiet code before them: ob_start(); imagejpeg($image); return ob_get_clean();. No
+// exception can skip that cleanup, so it needs no finally.
+func (v *PHPVisitor) closedNextTo(call *sitter.Node, closes func(*sitter.Node) bool) bool {
+	stmt := call.Parent()
+	for stmt != nil && stmt.Kind() != "expression_statement" {
+		switch stmt.Kind() {
+		case "assignment_expression", "error_suppression_expression", "parenthesized_expression":
+			stmt = stmt.Parent()
+		default:
+			return false
+		}
+	}
+	if stmt == nil {
+		return false
+	}
+	depth := 1
+	for next := stmt.NextNamedSibling(); next != nil; next = next.NextNamedSibling() {
+		closing := v.unconditionalCall(next, closes)
+		if closing != nil {
+			// What the statement runs before the closing call counts, what it does with the result does not
+			if !v.isQuiet(next, closing.StartByte(), closing.EndByte()) || !v.isQuiet(stmt.Parent(), stmt.EndByte(), next.StartByte()) {
+				return false
+			}
+			if depth--; depth == 0 {
+				return true
+			}
+			continue
+		}
+		if !v.isQuiet(next, next.StartByte(), next.EndByte()) {
+			return false
+		}
+		if v.opensAnother(next, call) {
+			depth++
+		}
+	}
+	return false
+}
+
+// opensAnother reports a statement that opens the same state again (a nested ob_start()).
+func (v *PHPVisitor) opensAnother(stmt, call *sitter.Node) bool {
+	return v.builtinName(call) == "ob_start" && v.unconditionalCall(stmt, func(c *sitter.Node) bool {
+		return c.Kind() == "function_call_expression" && v.builtinName(c) == "ob_start"
+	}) != nil
+}
+
+// unconditionalCall returns the first call of a statement that matches and that the statement
+// always runs, whatever its operands are worth.
+func (v *PHPVisitor) unconditionalCall(stmt *sitter.Node, matches func(*sitter.Node) bool) *sitter.Node {
+	switch stmt.Kind() {
+	case "expression_statement", "return_statement", "echo_statement":
+	default:
+		return nil
+	}
+	var found *sitter.Node
+	walkSameScope(stmt, func(c *sitter.Node) {
+		if found == nil && matches(c) && alwaysRuns(c, stmt) && v.isQuietBefore(stmt, c) {
+			found = c
+		}
+	})
+	return found
+}
+
+// isQuietBefore reports whether the operands evaluated before a call are quiet. The call may be an
+// argument of what surrounds it (trim(ob_get_clean())), which then runs after it.
+func (v *PHPVisitor) isQuietBefore(stmt, call *sitter.Node) bool {
+	quiet := true
+	walkSameScope(stmt, func(c *sitter.Node) {
+		if c.EndByte() <= call.StartByte() {
+			quiet = quiet && v.isQuiet(c, c.StartByte(), c.EndByte())
+		}
+	})
+	return quiet
+}
+
+func alwaysRuns(n, stmt *sitter.Node) bool {
+	for p := n.Parent(); p != nil && !sameNode(p, stmt); n, p = p, p.Parent() {
+		switch p.Kind() {
+		case "conditional_expression":
+			if !sameNode(p.ChildByFieldName("condition"), n) {
+				return false
+			}
+		case "match_expression", "nullsafe_member_call_expression":
+			return false
+		case "binary_expression":
+			op := p.ChildByFieldName("operator")
+			if op == nil || !sameNode(p.ChildByFieldName("right"), n) {
+				continue
+			}
+			switch strings.ToLower(op.Kind()) {
+			case "&&", "||", "and", "or", "??":
+				return false
+			}
+		}
+	}
+	return true
+}

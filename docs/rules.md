@@ -189,10 +189,10 @@ public function postFlush() { $this->pending = []; }
 Functions and static methods modifying global PHP configuration, clocks, locales, SAPI HTTP output, stream registries, libxml error buffering, or output buffers that persist across requests on a worker:
 
 - **PHP runtime & locale**: `ini_set()`, `date_default_timezone_set()`, `putenv()`, `chdir()`, `umask()`, `setlocale()`, `locale_set_default()`, `Locale::setDefault()`, `mb_internal_encoding()`, `mb_regex_encoding()`, `bcscale()`, `error_reporting()`, `gc_disable()`, `set_error_handler()`, `set_exception_handler()`, `register_shutdown_function()`, `session_start()`, `session_destroy()`, `session_id()`;
-- **Clocks & Carbon locales**: `Carbon::setTestNow()`, `CarbonImmutable::setTestNow()`, `Carbon::setLocale()`, `CarbonImmutable::setLocale()`, `Illuminate\Support\Carbon::setTestNow()`, `Illuminate\Support\Carbon::setLocale()`, `Symfony\Component\Clock\Clock::set()`;
+- **Clocks & Carbon locales**: `Carbon::setTestNow()`, `CarbonImmutable::setTestNow()`, `Carbon::setLocale()`, `CarbonImmutable::setLocale()`, `Illuminate\Support\Carbon::setTestNow()`, `Illuminate\Support\Carbon::setLocale()`, `Date::setTestNow()` and `Date::setLocale()` (Laravel facade), `Symfony\Component\Clock\Clock::set()`;
 - **Direct SAPI HTTP output**: `header()`, `header_remove()`, `http_response_code()`, `setcookie()`, `setrawcookie()`;
 - **Streams**: `stream_wrapper_register()`, `stream_wrapper_unregister()`, `stream_context_set_default()`;
-- **Libxml & output buffers**: `libxml_use_internal_errors($enable)` (the 0-argument getter `libxml_use_internal_errors()` is allowed) and `ob_start()` (unless guaranteed to close in `finally`).
+- **Libxml & output buffers**: `libxml_use_internal_errors($enable)` (the 0-argument getter `libxml_use_internal_errors()` is allowed) and `ob_start()` (unless the method always closes it, see [Patterns Igor knows are safe](#patterns-igor-knows-are-safe)).
 
 ```php
 date_default_timezone_set('UTC');
@@ -274,7 +274,9 @@ The same goes for the other balanced save/restore idioms:
 - a superglobal or `putenv()` value saved in a local and written back in `finally`: neither the save (`$prev = $_SERVER['X'] ?? null`) nor the restore (`$_SERVER['X'] = $prev`, `putenv('X='.$prev)`) is reported. The write the restore undoes still is, when it happens in another method;
 - `libxml_use_internal_errors` saved in a local and restored in `finally` (`$prev = libxml_use_internal_errors(true); try { ... } finally { libxml_clear_errors(); libxml_use_internal_errors($prev); }`);
 - `Carbon::setTestNow(...)` or `CarbonImmutable::setTestNow(...)` paired with `setTestNow()` or `setTestNow(null)` (or a `getTestNow()` value saved before) in `finally`;
-- `ob_start()` paired with `ob_end_clean()`, `ob_get_clean()`, `ob_end_flush()`, or `ob_get_flush()` in `finally` (closing outside `finally`, such as `ob_start(); ... return ob_get_clean();`, stays reported because an exception thrown beforehand leaves the buffer open).
+- `ob_start()` paired with `ob_end_clean()`, `ob_get_clean()`, `ob_end_flush()`, or `ob_get_flush()` in `finally`.
+
+For these last three, nothing that may throw runs between the change and its `try`: in `ob_start(); $this->prepare(); try { ... }`, an exception in `prepare()` leaves the buffer open. They need no `finally` when only quiet code separates the change from the restore, in the same block: `ob_start(); imagejpeg($image); return ob_get_clean();`, or `$prev = libxml_use_internal_errors(true); $xml = simplexml_load_string($text); libxml_use_internal_errors($prev);`. Quiet code is `echo` and the PHP functions that print or read without throwing. A method call, an `include` or a function igor does not know may throw, so `ob_start(); include $template; return ob_get_clean();` stays reported. `ob_end_clean(); ob_start();` opens no additional buffer and is not reported.
 
 These restores must run on every path that needs them and write back the saved value unchanged. A `++` under an `if` paired with an unconditional `--`, a restore under an `if` that does not test the saved value (`if ($restore) { ... }`, only `\function_exists()` checks are allowed), and a changed value (`putenv('X='.$prev.'-x')`) keep their findings.
 
