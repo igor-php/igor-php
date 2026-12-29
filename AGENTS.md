@@ -53,7 +53,7 @@ As an AI agent, you **must** read, understand, and strictly adhere to the standa
 ## 💡 Guidelines for Agents
 
 ### 1. Adding a New Static Analysis Rule
-- Define the node matching and analysis logic inside `internal/analyzer/visitor.go`.
+- Define the node matching and analysis logic inside `internal/analyzer/visitor.go`, or in its own file of `internal/analyzer/` when the rule needs more than a few functions (`temp_file.go`, `keyed_cache.go`), called from the visitor.
 - Create a new PHP file under `test/fixtures/` demonstrating the correct detection and ignore cases.
 - Update `internal/analyzer/visitor_test.go` or `cmd/igor/integration_test.go` with your test assertions using the new fixture.
 - Give the rule a stable identifier: a `Rule*` constant in `pkg/symbol/models.go`, added to `symbol.Rules` and passed to `addFinding` (it becomes `rule_id` in the JSON output). `TestEveryFindingHasARuleID` fails on a finding without one.

@@ -189,7 +189,7 @@ class ExpiryClock
     }
 }
 
-// Its trait may declare setLabel()
+// Its audited trait CollectsMessages does not declare setLabel()
 class FlashBadge extends PlainBadge
 {
     use CollectsMessages;

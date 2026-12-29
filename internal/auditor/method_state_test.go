@@ -131,6 +131,7 @@ func TestResolveDependencyMutations(t *testing.T) {
 		{"advanceFluentCursor", callDropped, "Cursor::advance", "setFluent() calls advance() on the moving cursor before reassigning the local"},
 		{"matchSlug", callDropped, "SlugMatcher::setLastMatch", "setLastMatch() has preg_match() fill its own property"},
 		{"countReplacements", callDropped, "SlugMatcher::setReplacedCount", "setReplacedCount() has str_replace() count into its own property"},
+		{"flash", callDropped, "CollectsMessages::addMessage", "addMessage() writes in the audited trait CollectsMessages, where it is reported"},
 
 		// An interface, an abstract class, a class with subclasses: every class the object may be is read
 		{"rateThroughInterface", callDropped, "", "RatingService, the only class implementing the interface, only writes to the database"},
@@ -138,12 +139,11 @@ func TestResolveDependencyMutations(t *testing.T) {
 		{"openAtNine", callDropped, "", "setOpeningTime() calls setTime() on a DateTimeImmutable property"},
 		{"notifyAbstract", callDropped, "BaseNotifier::setRecipient", "MailNotifier, the only subclass, calls the parent method that is reported for its write"},
 		{"setOverriddenValue", callDropped, "StoredValue::setValue", "the subclass overriding the empty setValue() is reported for its write"},
+		{"labelBadge", callDropped, "", "FlashBadge's audited trait CollectsMessages does not declare setLabel()"},
 
 		// The called method could not be read: its name is all igor has
 		{"sendThroughInterface", callWarning, "", "no class igor audits implements the interface"},
 		{"exportAbstract", callWarning, "", "no class igor audits extends the abstract class"},
-		{"labelBadge", callWarning, "", "a subclass uses a trait, which may declare setLabel()"},
-		{"flash", callWarning, "", "addMessage() comes from a trait"},
 		{"callUnknown", callWarning, "", "a class igor does not audit"},
 
 		// A change igor read, that nothing reports where it happens

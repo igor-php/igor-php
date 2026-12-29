@@ -16,6 +16,7 @@ During its static analysis of shared/singleton services, Igor recursively scans 
 | [PHP Superglobals](#php-superglobals-superglobalsusage) | `SuperglobalsUsage` | 🟡 Warning |
 | [Process Termination](#process-termination-executionterminator) | `ExecutionTerminator` | 🔴 Critical |
 | [Shared Service Lifecycle](#shared-service-lifecycle-magicmethoddestruct) | `MagicMethodDestruct` | 🔴 Critical |
+| [Temporary File Leak](#temporary-file-leak-tempfileleak) | `TempFileLeak` | 🟡 Warning |
 
 Igor also recognizes [patterns that are safe](#patterns-igor-knows-are-safe) and does not report them.
 
@@ -34,7 +35,7 @@ $entityManager->getFilters()->disable('softdeleteable');
 
 The method name is only a first guess. Igor reads the called method and the methods it calls in turn, and keeps the error only for a change that nothing else reports.
 
-Igor reads the method on the class the container injects into the caller, so a property typed with an interface is read through the service behind it. Without a container map, or when the container has no service for that type, igor reads every audited class of the declared type (the class itself, its subclasses, the implementations of an interface) and keeps the worst answer.
+Igor reads the method on the class the container injects into the caller (including methods declared on audited traits, with `insteadof` and `as` aliases), so a property typed with an interface is read through the service behind it. Without a container map, or when the container has no service for that type, igor reads every audited class of the declared type (the class itself, its subclasses, the implementations of an interface) and keeps the worst answer.
 
 | What the method does | Finding |
 | :--- | :--- |
@@ -47,7 +48,7 @@ Igor checks each write on its own: a finding that sits next to it for something 
 
 A local bound to a property by reference is a change that nothing reports where it happens. That covers `$first = &$this->rows[0]` and a destructuring by reference: `[&$first] = $this->rows`, `list()`, keyed and nested forms, on a static property too. The binding alone counts: whatever is written to `$first` afterwards is written to the property. A call to that method from another service stays an error.
 
-A method cannot be read when its class is not audited: a vendor class outside the safe namespaces, an excluded file, or the other files of the project when igor [audits a single file](usage.md). The same goes for an interface or an abstract class with no audited implementation, for a method that comes from a trait or from a parent igor does not read, and for a caller that receives several services of the same type.
+A method cannot be read when its class is not audited: a vendor class outside the safe namespaces, an excluded file, or the other files of the project when igor [audits a single file](usage.md). The same goes for an interface or an abstract class with no audited implementation, for a method that comes from an unaudited trait or parent, and for a caller that receives several services of the same type.
 
 A subclass that overrides the method is read like any other class. The warning only remains when igor cannot read that subclass, and its advice says so.
 
@@ -125,14 +126,38 @@ An entry written through the local (`$item[] = $line`) counts too, because igor 
 
 A destructuring that writes a property or an entry counts as the plain assignment does. `[$item->active, $item->label] = $row` through such a local makes the method count as changing state, like `$item->active = false`. `[$person->first, $person->last] = explode(' ', $name, 2)` is a change to the `$person` parameter. A property of an object the method built (`$fresh = new Item()`) and an entry of an array parameter passed by value (`[$options['tmp']] = [1]`) change nothing shared.
 
+Keyed memoization writes to `$this->prop[$key]` or `self::$prop[$key]` (including nested list population `$this->prop[$key][] = ...`) keep their `StateMutation` finding and carry `category: cache` with `cache_key` when the property name contains `cache` or `memo`, when the entry is computed once with `??=`, or when the method checks for the entry first and returns it. The check is an `isset()`, an `array_key_exists()`, or a comparison of `$this->prop[$key] ?? null` with `null`, on the entry or on the local that holds it:
+
+```php
+$rate = $this->rates[$currency] ?? null;
+if ($rate !== null) {
+    return $rate;
+}
+
+return $this->rates[$currency] = $this->fetch($currency); // category: cache
+```
+
+The category goes away when `$currency` (or what it is read from, `$row['currency']`) changes between the check and the write, and when the method updates the entry before returning it: that is a counter or a list, not a cache.
+
 ### Stale Request Dependency (`StaleDependency`)
 
 **Impact:** 🔴 Critical
 
-A persistent service keeps, in a typed property or a promoted constructor parameter, an object that belongs to one request: the HTTP `Request` (Laravel or Symfony), or the Laravel container or config repository that Octane clones for every request. The service keeps the first request's copy for the whole worker life.
+A persistent service keeps, in a typed property or a promoted constructor parameter, an object that belongs to one request: the HTTP request (`Symfony\Component\HttpFoundation\Request`, `Illuminate\Http\Request`), the session (`SessionInterface` and `Session` in Symfony, `Illuminate\Contracts\Session\Session` and `Illuminate\Session\Store` in Laravel), the security token or authenticated user (`TokenInterface`, `UserInterface`, `Authenticatable`), or the Laravel container or config repository that Octane clones for every request. The service keeps the first request's copy for the whole worker life.
+
+Igor also reports constructor assignments (`$this->prop = ...` in `__construct()`) that extract per-request values from `RequestStack` (`getCurrentRequest()`, `getMainRequest()`, `getParentRequest()`, `getSession()`), `Security` (`getUser()`, `getToken()`), `TokenStorageInterface` (`getToken()`), or Laravel's `request()`, `session()`, `auth()->user()`, and `auth()->id()` helpers and the `Auth` facade — including values chained from them (`$requestStack->getCurrentRequest()?->getLocale()`). Depending on when the container builds the service, the property stays `null` (built at worker boot) or keeps the first request's value for every following request.
+
+Without a container map, igor cannot tell a service from a value object, so an event or a DTO that carries the user (`new UserLoggedIn($user)`) is reported too.
+
+A non-promoted, non-`readonly` property of a resettable service (`ResetInterface` / `kernel.reset`) that is not written in `__construct()` and is unconditionally cleared (`null`, `[]`, `''`) in `reset()` is not reported.
 
 ```php
 public function __construct(private Request $request) {}
+
+public function __construct(RequestStack $requestStack)
+{
+    $this->locale = $requestStack->getCurrentRequest()?->getLocale() ?? 'en';
+}
 ```
 
 ### Reset Interface (`IncompleteReset`)
@@ -243,6 +268,34 @@ Declaring `__destruct()` magic method on shared/singleton services.
 ```php
 public function __destruct() { ... }
 ```
+
+### Temporary File Leak (`TempFileLeak`)
+
+**Impact:** 🟡 Warning
+
+Creating a temporary file via `tempnam()` or writing a file under `sys_get_temp_dir()` (`file_put_contents()`, `fopen()` in `'w'`/`'a'`/`'x'`/`'c'` mode, `copy()`, `touch()`) during a request without guaranteed cleanup. Unlike `tmpfile()`, files created with `tempnam()` or written directly into the system temporary directory remain on disk when the request ends, filling `/tmp` across thousands of worker requests.
+
+```php
+$path = sprintf('%s/export_%s.csv', sys_get_temp_dir(), $id);
+file_put_contents($path, $csv);
+
+return new File($path);
+```
+
+When `$path = tempnam(...)` is followed by writes to `$path` (`file_put_contents($path, ...)`), Igor reports the uncleaned file once on `$path = tempnam(...)`. Purely reading from `sys_get_temp_dir()` (`file_get_contents()`, `is_file()`, `file_exists()`, `fopen($path, 'r')`) does not create a file and is never reported.
+
+Igor follows the file through the method and reports it when one way out leaves it on disk: a cleanup in one branch, on one of several `return`s, or for the last file of a loop only does not cover the others. It leaves the file alone when every way out does one of these:
+
+- a `finally` block deletes `$path` with `unlink($path)` (including `@unlink($path)` and `if (file_exists($path)) { unlink($path); }`), or with `remove()` or `delete()` on a filesystem (`Filesystem::remove($path)`, `File::delete($path)`);
+- the `try` body and a `catch (\Exception)` or `catch (\Throwable)` both delete it;
+- `unlink($path)` runs after calls that cannot throw (`file_put_contents()`, `mime_content_type()`), so nothing skips it;
+- `$path` is handed to `BinaryFileResponse` (`new BinaryFileResponse($path)`, `$this->file($path)`, `response()->download($path)`) with `->deleteFileAfterSend(true)`, or to a `StreamedResponse` (`response()->stream()`, `response()->streamDownload()`) whose callback deletes it;
+- `rename($path, $target)` moves it out of the temporary directory: writing a file and renaming it into place is an atomic write;
+- a private or protected method returns the path, or an object built around it: the caller, in the same class, owns the file. A public method that does the same is reported, since nothing tells its callers to delete the file.
+
+Several files are covered through the array that holds them: `$paths[] = $path`, then a `foreach` that deletes each entry, `array_map('unlink', $paths)` or `$filesystem->remove($paths)`.
+
+A path that is the same on every request (`sys_get_temp_dir() . '/app.lock'`) is not reported: the next request writes the same file. Symfony's `Filesystem::tempnam()` and `dumpFile()` count like `tempnam()` and `file_put_contents()`. Igor does not follow `SplFileObject`, `mkdir()` and `ZipArchive::open()`, nor a path kept in a property and deleted by another method.
 
 ## Patterns Igor knows are safe
 

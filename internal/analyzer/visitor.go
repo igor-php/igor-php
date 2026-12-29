@@ -61,6 +61,8 @@ type PHPVisitor struct {
 	finallyCleaned     map[string]bool
 	// saveRestore is what the current method saves and puts back in a finally block
 	saveRestore saveRestore
+	// methodGuards indexes the cache guards of the method last looked at
+	methodGuards *methodGuards
 	// inEndOfRequestListener is set in a kernel.response, kernel.finish_request or kernel.terminate listener
 	inEndOfRequestListener bool
 	// endOfRequestCleared maps the properties an end-of-request listener of the class empties to that listener
@@ -76,6 +78,11 @@ type PHPVisitor struct {
 	finallyTakes map[int]bool
 	// takenBack are the additions a finally block takes back, by byte offset: each pairs with one cleanup
 	takenBack map[int]bool
+	// tempDirVars are the locals of the method holding a path under sys_get_temp_dir(), and
+	// fixedTempVars those holding the same path on every request
+	tempDirVars, fixedTempVars map[string]bool
+	// filesystemVars are the locals holding a Symfony Filesystem
+	filesystemVars map[string]bool
 	// settledProps are the properties, as Class::prop, whose writes the class answers for in
 	// every method; unsets are the unset() of whole properties, which no rule reports
 	settledProps      map[string]bool
@@ -93,7 +100,9 @@ type PHPVisitor struct {
 	// namespaces are the namespaces of the file and the functions it imports, read when a method
 	// first needs them
 	namespaces *namespaceIndex
-	framework  string
+	// importScopes are the classes each namespace of the file imports, read when a class first uses a trait
+	importScopes []importScope
+	framework    string
 }
 
 type namespaceScope struct {
@@ -277,6 +286,8 @@ func (v *PHPVisitor) handleGlobalStateNode(n *sitter.Node, nodeType string) {
 		v.handleStaticCall(n)
 	case "reference_assignment_expression":
 		v.handleGlobalReference(n)
+	case "anonymous_function", "arrow_function":
+		v.checkTempFileLeaks(n)
 	}
 }
 
@@ -378,6 +389,7 @@ func (v *PHPVisitor) handleMethodOrFunction(n *sitter.Node, nodeType string) {
 	v.localWrapperVars = make(map[string]bool)
 	v.preScanFinallyCleanups(n)
 	v.saveRestore = v.scanSaveRestore(n)
+	v.checkTempFileLeaks(n)
 	v.recordMethodDeclaration(nodeType)
 	if nodeType == "method_declaration" {
 		v.checkUnsafeRestores(n)
@@ -427,9 +439,6 @@ func (v *PHPVisitor) handleClass(n *sitter.Node) {
 
 	if n.Kind() == "class_declaration" {
 		v.recordClassParent(n, fullName)
-		if v.engine != nil {
-			v.recordClassShape(n, fullName)
-		}
 	}
 
 	classText := strings.ToLower(string(v.content[n.StartByte():n.EndByte()]))
@@ -461,6 +470,9 @@ func (v *PHPVisitor) handleClass(n *sitter.Node) {
 
 	v.scanReadonlyProps(n)
 	v.scanPropertyTypes(n)
+	if v.engine != nil && (n.Kind() == "class_declaration" || n.Kind() == "trait_declaration") {
+		v.recordClassShape(n, fullName)
+	}
 	// Not traits: whether their properties persist depends on the classes using them,
 	// which can be controllers or other per-request services
 	if n.Kind() == "class_declaration" {

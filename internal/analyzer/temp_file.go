@@ -1,0 +1,674 @@
+package analyzer
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/igor-php/igor-php/pkg/symbol"
+	sitter "github.com/tree-sitter/go-tree-sitter"
+)
+
+const defaultTempFileHint = "Delete temporary files in a finally block (unlink($path) or Filesystem::remove($path)), use BinaryFileResponse::deleteFileAfterSend(true) for downloads, or use tmpfile() / php://temp streams when a file path is not required."
+
+// tempPathBuilders are PHP string/path functions that preserve a sys_get_temp_dir() base path in
+// their return value. Reading functions such as file_get_contents() or is_file() are excluded so
+// file contents or booleans are never mistaken for temporary file paths.
+var tempPathBuilders = map[string]bool{
+	"sprintf": true, "vsprintf": true, "rtrim": true, "trim": true, "ltrim": true,
+	"str_replace": true, "preg_replace": true, "implode": true, "join": true,
+	"realpath": true, "dirname": true,
+}
+
+type tempFileCandidate struct {
+	key        string       // "$path", "$this->tmp", or "expr:<compact>" when deterministic
+	varName    string       // "$path" when held in a local variable
+	reportNode *sitter.Node // assignment_expression or function_call_expression
+	callNode   *sitter.Node // function_call_expression
+	fnName     string       // "tempnam", "file_put_contents", "fopen", "copy", "touch"
+}
+
+// isList reports a path only held in an array ($paths[] = tempnam(...)): its key is that array.
+func (c tempFileCandidate) isList() bool {
+	return c.varName == "" && strings.HasPrefix(c.key, "$") && !strings.HasPrefix(c.key, "$this->")
+}
+
+// checkTempFileLeaks reports temporary files created via tempnam() or written under
+// sys_get_temp_dir() in a request-time scope without guaranteed cleanup in finally or
+// BinaryFileResponse::deleteFileAfterSend(true).
+func (v *PHPVisitor) checkTempFileLeaks(scope *sitter.Node) {
+	if strings.EqualFold(v.curMethod, "__construct") || v.isWorkerSafeClass || v.isWorkerSafeMethod || v.hasAttribute(scope, "WorkerSafe") {
+		return
+	}
+	if v.curClass != "" && v.engine != nil {
+		fullName := v.curClass
+		if v.namespace != "" {
+			fullName = v.namespace + "\\" + v.curClass
+		}
+		if v.engine.IsSafeNamespace(fullName) {
+			return
+		}
+	}
+	body := scope.ChildByFieldName("body")
+	if body == nil || v.runsAtBoot(body) {
+		return
+	}
+
+	candidates, creations := v.scanTempFileCreations(scope, body)
+	for i, cand := range candidates {
+		if i == maxTempFilesPerMethod {
+			return
+		}
+		calls := creations[cand.key]
+		if cand.key == "" {
+			calls = []*sitter.Node{cand.callNode}
+		}
+		if !v.isTempFileCleaned(scope, body, cand, calls) {
+			v.reportTempFileCandidate(cand)
+		}
+	}
+}
+
+// scanTempFileCreations returns the temporary files a method creates, once per path, and the calls
+// that create a file at each path.
+func (v *PHPVisitor) scanTempFileCreations(scope, body *sitter.Node) ([]tempFileCandidate, map[string][]*sitter.Node) {
+	tempDirVars := make(map[string]bool)
+	v.tempDirVars, v.fixedTempVars, v.filesystemVars = tempDirVars, make(map[string]bool), make(map[string]bool)
+	seenKeys := make(map[string]bool)
+	creations := make(map[string][]*sitter.Node)
+	var candidates []tempFileCandidate
+
+	walkSameScope(body, func(n *sitter.Node) {
+		switch n.Kind() {
+		case "assignment_expression", "augmented_assignment_expression":
+			v.trackTempAssignment(n, tempDirVars)
+		case "function_call_expression":
+			if hasVariadicPlaceholder(n) {
+				return
+			}
+			fn := v.builtinName(n)
+			switch fn {
+			case "tempnam":
+				v.recordTempnamCandidate(n, scope, tempDirVars, seenKeys, creations, &candidates)
+			case "file_put_contents", "fopen", "copy", "touch":
+				v.recordTempWriteCandidate(n, fn, tempDirVars, seenKeys, creations, &candidates)
+			}
+		case "member_call_expression", "nullsafe_member_call_expression":
+			// Filesystem::tempnam() and Filesystem::dumpFile() of Symfony
+			name := n.ChildByFieldName("name")
+			if name == nil || hasVariadicPlaceholder(n) || !v.isFilesystemReceiver(n) {
+				return
+			}
+			switch strings.ToLower(v.getContent(name)) {
+			case "tempnam":
+				v.recordTempnamCandidate(n, scope, tempDirVars, seenKeys, creations, &candidates)
+			case "dumpfile":
+				v.recordTempWriteCandidate(n, "dumpFile", tempDirVars, seenKeys, creations, &candidates)
+			}
+		}
+	})
+
+	return candidates, creations
+}
+
+func (v *PHPVisitor) trackTempAssignment(n *sitter.Node, tempDirVars map[string]bool) {
+	left, right := n.ChildByFieldName("left"), n.ChildByFieldName("right")
+	if left == nil || right == nil || left.Kind() != "variable_name" {
+		return
+	}
+	varName := v.getContent(left)
+	v.trackFixedTempPath(n, varName, right)
+	if right.Kind() == "object_creation_expression" {
+		class, _ := v.constructedClass(right)
+		v.filesystemVars[varName] = hasShortClassName(class, "Filesystem")
+	}
+	if n.Kind() == "augmented_assignment_expression" {
+		if hasChildOfKind(n, ".=") && v.isTempPathExpr(right, tempDirVars) {
+			tempDirVars[varName] = true
+		}
+		return
+	}
+	if v.isTempPathExpr(right, tempDirVars) {
+		tempDirVars[varName] = true
+		return
+	}
+	if stmt := n.Parent(); stmt != nil && runsOnEveryPath(stmt) && !v.containsTempnamCall(right) {
+		delete(tempDirVars, varName)
+	}
+}
+
+func (v *PHPVisitor) recordTempnamCandidate(call, scope *sitter.Node, tempDirVars, seenKeys map[string]bool, creations map[string][]*sitter.Node, candidates *[]tempFileCandidate) {
+	if countArguments(call) == 0 {
+		return
+	}
+	assignNode, key, varName := v.enclosingTempTarget(call, scope)
+	if varName != "" {
+		tempDirVars[varName] = true
+	}
+	if key != "" {
+		creations[key] = append(creations[key], call)
+		if seenKeys[key] {
+			return
+		}
+		seenKeys[key] = true
+		*candidates = append(*candidates, tempFileCandidate{
+			key: key, varName: varName, reportNode: assignNode, callNode: call, fnName: "tempnam",
+		})
+		return
+	}
+	*candidates = append(*candidates, tempFileCandidate{
+		reportNode: call, callNode: call, fnName: "tempnam",
+	})
+}
+
+func (v *PHPVisitor) recordTempWriteCandidate(call *sitter.Node, fn string, tempDirVars, seenKeys map[string]bool, creations map[string][]*sitter.Node, candidates *[]tempFileCandidate) {
+	pathArg, ok := v.writtenTempPathArg(call, fn)
+	if !ok || pathArg == nil {
+		return
+	}
+	pathArg = unwrapped(pathArg)
+	key, varName := "", ""
+	if pathArg.Kind() == "assignment_expression" {
+		left, right := pathArg.ChildByFieldName("left"), pathArg.ChildByFieldName("right")
+		if left == nil || right == nil || left.Kind() != "variable_name" || !v.isTempPathExpr(right, tempDirVars) {
+			return
+		}
+		varName = v.getContent(left)
+		tempDirVars[varName] = true
+		key = varName
+	} else {
+		if !v.isTempPathExpr(pathArg, tempDirVars) {
+			return
+		}
+		switch {
+		case pathArg.Kind() == "variable_name":
+			varName = v.getContent(pathArg)
+			key = varName
+		case v.isDeterministicTempExpr(pathArg):
+			key = "expr:" + compactCode(v.getContent(pathArg))
+		}
+	}
+	if v.isFixedTempPath(pathArg) {
+		return
+	}
+	if key != "" {
+		if seenKeys[key] {
+			return
+		}
+		seenKeys[key] = true
+		creations[key] = append(creations[key], call)
+	}
+	*candidates = append(*candidates, tempFileCandidate{
+		key: key, varName: varName, reportNode: call, callNode: call, fnName: fn,
+	})
+}
+
+// enclosingTempTarget walks up from a tempnam() call through @, parentheses, realpath(), and ?:
+// or ?? fallbacks to see whether its result is stored in a local variable or $this property.
+func (v *PHPVisitor) enclosingTempTarget(call, scope *sitter.Node) (*sitter.Node, string, string) {
+	curr := call
+	for p := curr.Parent(); p != nil && !sameNode(p, scope); curr, p = p, p.Parent() {
+		if p.Kind() == "assignment_expression" {
+			return v.assignmentTempTarget(p, curr)
+		}
+		nextParent, ok := v.unwrapTempResultParent(curr, p)
+		if !ok {
+			return nil, "", ""
+		}
+		p = nextParent
+	}
+	return nil, "", ""
+}
+
+func (v *PHPVisitor) unwrapTempResultParent(curr, p *sitter.Node) (*sitter.Node, bool) {
+	switch p.Kind() {
+	case "error_suppression_expression", "parenthesized_expression":
+		return p, true
+	case "argument":
+		args := p.Parent()
+		if args != nil && args.Parent() != nil && args.Parent().Kind() == "function_call_expression" && v.builtinName(args.Parent()) == "realpath" {
+			return args.Parent(), true
+		}
+	case "conditional_expression":
+		if p.ChildByFieldName("body") == nil && sameNode(p.ChildByFieldName("condition"), curr) {
+			return p, true
+		}
+	case "binary_expression":
+		op := p.ChildByFieldName("operator")
+		if op != nil && (v.getContent(op) == "??" || v.getContent(op) == "?:") && sameNode(p.ChildByFieldName("left"), curr) {
+			return p, true
+		}
+	}
+	return nil, false
+}
+
+func (v *PHPVisitor) assignmentTempTarget(assign, rhs *sitter.Node) (*sitter.Node, string, string) {
+	if !sameNode(assign.ChildByFieldName("right"), rhs) {
+		return nil, "", ""
+	}
+	left := assign.ChildByFieldName("left")
+	if left != nil && left.Kind() == "subscript_expression" && left.NamedChild(0).Kind() == "variable_name" {
+		// $paths[] = tempnam(...): the list is what the cleanup goes through
+		return assign, v.getContent(left.NamedChild(0)), ""
+	}
+	if left != nil && left.Kind() == "variable_name" {
+		name := v.getContent(left)
+		return assign, name, name
+	}
+	if prop, ok := v.isPropertyFetchOnThis(left); ok {
+		return assign, "$this->" + prop, ""
+	}
+	return nil, "", ""
+}
+
+func (v *PHPVisitor) writtenTempPathArg(call *sitter.Node, fn string) (*sitter.Node, bool) {
+	args := call.ChildByFieldName("arguments")
+	if args == nil {
+		return nil, false
+	}
+	switch fn {
+	case "file_put_contents", "touch":
+		return v.callArgument(args, 0, "filename")
+	case "dumpFile":
+		return v.callArgument(args, 0, "filename")
+	case "copy":
+		return v.callArgument(args, 1, "to")
+	case "fopen":
+		mode, ok := v.callArgument(args, 1, "mode")
+		if !ok || !v.isFopenWriteMode(mode) {
+			return nil, false
+		}
+		return v.callArgument(args, 0, "filename")
+	}
+	return nil, false
+}
+
+// isFopenWriteMode reports fopen() modes that create or truncate/write a file ('w', 'a', 'x', 'c').
+// Read modes ('r', 'rb', 'r+') and dynamic mode variables return false to avoid false positives.
+func (v *PHPVisitor) isFopenWriteMode(mode *sitter.Node) bool {
+	if mode == nil || !isLiteral(mode) {
+		return false
+	}
+	raw := strings.ToLower(strings.TrimSpace(unquote(v.getContent(mode))))
+	if raw == "" {
+		return false
+	}
+	switch raw[0] {
+	case 'w', 'a', 'x', 'c':
+		return true
+	}
+	return false
+}
+
+// isTempPathExpr reports whether an expression builds a path rooted in sys_get_temp_dir() or in a
+// local variable already holding such a path.
+func (v *PHPVisitor) isTempPathExpr(n *sitter.Node, tempDirVars map[string]bool) bool {
+	if n == nil {
+		return false
+	}
+	switch n.Kind() {
+	case "parenthesized_expression", "argument", "array_element_initializer", "array_creation_expression":
+		return v.anyNamedChildIsTempPath(n, tempDirVars)
+	case "variable_name":
+		return tempDirVars[v.getContent(n)]
+	case "encapsed_string":
+		return len(tempDirVars) > 0 && v.mentionsLocal(n, tempDirVars)
+	case "binary_expression":
+		return v.isBinaryTempPathExpr(n, tempDirVars)
+	case "conditional_expression":
+		return v.isConditionalTempPathExpr(n, tempDirVars)
+	case "function_call_expression":
+		return v.isTempPathCall(n, tempDirVars)
+	}
+	return false
+}
+
+func (v *PHPVisitor) anyNamedChildIsTempPath(n *sitter.Node, tempDirVars map[string]bool) bool {
+	for i := uint(0); i < n.NamedChildCount(); i++ {
+		if v.isTempPathExpr(n.NamedChild(i), tempDirVars) {
+			return true
+		}
+	}
+	return false
+}
+
+func (v *PHPVisitor) isBinaryTempPathExpr(n *sitter.Node, tempDirVars map[string]bool) bool {
+	op := n.ChildByFieldName("operator")
+	if op == nil {
+		return false
+	}
+	switch v.getContent(op) {
+	case ".", "??", "?:":
+		return v.isTempPathExpr(n.ChildByFieldName("left"), tempDirVars) || v.isTempPathExpr(n.ChildByFieldName("right"), tempDirVars)
+	}
+	return false
+}
+
+func (v *PHPVisitor) isConditionalTempPathExpr(n *sitter.Node, tempDirVars map[string]bool) bool {
+	if n.ChildByFieldName("body") == nil && v.isTempPathExpr(n.ChildByFieldName("condition"), tempDirVars) {
+		return true
+	}
+	return v.isTempPathExpr(n.ChildByFieldName("body"), tempDirVars) || v.isTempPathExpr(n.ChildByFieldName("alternative"), tempDirVars)
+}
+
+func (v *PHPVisitor) isTempPathCall(n *sitter.Node, tempDirVars map[string]bool) bool {
+	if hasVariadicPlaceholder(n) {
+		return false
+	}
+	fn := v.builtinName(n)
+	if fn == "sys_get_temp_dir" {
+		return true
+	}
+	return tempPathBuilders[fn] && anyArgument(n, func(arg *sitter.Node) bool { return v.isTempPathExpr(arg, tempDirVars) })
+}
+
+func (v *PHPVisitor) containsTempnamCall(n *sitter.Node) bool {
+	found := false
+	walkSameScope(n, func(c *sitter.Node) {
+		switch c.Kind() {
+		case "function_call_expression":
+			found = found || (!hasVariadicPlaceholder(c) && v.builtinName(c) == "tempnam")
+		case "member_call_expression":
+			name := c.ChildByFieldName("name")
+			found = found || (name != nil && strings.EqualFold(v.getContent(name), "tempnam"))
+		}
+	})
+	return found
+}
+
+// trackFixedTempPath follows the locals that hold the same path on every request.
+func (v *PHPVisitor) trackFixedTempPath(assignment *sitter.Node, name string, value *sitter.Node) {
+	fixed := v.isFixedTempPath(value)
+	if before, known := v.fixedTempVars[name]; known && (!before || assignment.Kind() == "augmented_assignment_expression") {
+		fixed = fixed && before
+	}
+	v.fixedTempVars[name] = fixed
+}
+
+// isFixedTempPath reports a path made of the temporary directory, literals and constants only: the
+// next request writes the same file, so the files do not pile up.
+func (v *PHPVisitor) isFixedTempPath(n *sitter.Node) bool {
+	n = unwrapped(n)
+	if n == nil {
+		return false
+	}
+	switch n.Kind() {
+	case "variable_name":
+		return v.fixedTempVars[v.getContent(n)]
+	case "name", "qualified_name", "class_constant_access_expression", "string_content", "string_value", "escape_sequence":
+		return true
+	case "binary_expression":
+		return v.isFixedTempPath(n.ChildByFieldName("left")) && v.isFixedTempPath(n.ChildByFieldName("right"))
+	case "encapsed_string":
+		for i := uint(0); i < n.NamedChildCount(); i++ {
+			if !v.isFixedTempPath(n.NamedChild(i)) {
+				return false
+			}
+		}
+		return true
+	case "function_call_expression":
+		fn := v.builtinName(n)
+		if fn == "sys_get_temp_dir" || fn == "getmypid" {
+			return true
+		}
+		return tempPathBuilders[fn] && !anyArgument(n, func(arg *sitter.Node) bool { return !v.isFixedTempPath(arg) })
+	}
+	return isLiteral(n)
+}
+
+// isDeterministicTempExpr reports an inline sys_get_temp_dir() path expression that contains no
+// non-deterministic call (uniqid(), random_bytes(), time()...) so an identical expression in
+// finally refers to the same file.
+func (v *PHPVisitor) isDeterministicTempExpr(n *sitter.Node) bool {
+	deterministic := true
+	walkSameScope(n, func(c *sitter.Node) {
+		switch c.Kind() {
+		case "function_call_expression":
+			if v.builtinName(c) != "sys_get_temp_dir" {
+				deterministic = false
+			}
+		case "member_call_expression", "nullsafe_member_call_expression", "scoped_call_expression", "object_creation_expression":
+			deterministic = false
+		}
+	})
+	return deterministic
+}
+
+func (v *PHPVisitor) closureCapturesVar(fn *sitter.Node, varName string) bool {
+	for i := uint(0); i < fn.NamedChildCount(); i++ {
+		clause := fn.NamedChild(i)
+		if clause.Kind() != "anonymous_function_use_clause" {
+			continue
+		}
+		if v.mentionsLocal(clause, map[string]bool{varName: true}) {
+			return true
+		}
+	}
+	return false
+}
+
+func (v *PHPVisitor) callArgsMatchTarget(call *sitter.Node, cand tempFileCandidate) bool {
+	args := call.ChildByFieldName("arguments")
+	if args == nil {
+		return false
+	}
+	for i := uint(0); i < args.NamedChildCount(); i++ {
+		val := lastNamedChild(args.NamedChild(i))
+		if v.matchesTempTarget(val, cand) {
+			return true
+		}
+		if val != nil && val.Kind() == "array_creation_expression" {
+			for j := uint(0); j < val.NamedChildCount(); j++ {
+				elem := val.NamedChild(j)
+				if v.matchesTempTarget(lastNamedChild(elem), cand) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func (v *PHPVisitor) matchesTempTarget(expr *sitter.Node, cand tempFileCandidate) bool {
+	for expr != nil && expr.Kind() == "parenthesized_expression" && expr.NamedChildCount() == 1 {
+		expr = expr.NamedChild(0)
+	}
+	if expr == nil {
+		return false
+	}
+	if cand.key == "" {
+		return sameNode(expr, cand.callNode)
+	}
+	if cand.isList() {
+		return false // matched by name where a cleanup reads the list
+	}
+	if cand.varName != "" {
+		return expr.Kind() == "variable_name" && v.getContent(expr) == cand.varName
+	}
+	if prop, ok := strings.CutPrefix(cand.key, "$this->"); ok {
+		p, isProp := v.isPropertyFetchOnThis(expr)
+		return isProp && p == prop
+	}
+	if raw, ok := strings.CutPrefix(cand.key, "expr:"); ok {
+		return v.isDeterministicTempExpr(expr) && compactCode(v.getContent(expr)) == raw
+	}
+	return false
+}
+
+func isChainedReceiver(n *sitter.Node) bool {
+	p := n.Parent()
+	for p != nil && p.Kind() == "parenthesized_expression" {
+		n, p = p, p.Parent()
+	}
+	return p != nil && p.Kind() == "member_call_expression" && sameNode(p.ChildByFieldName("object"), n)
+}
+
+func inReturnOrAssignRHS(n *sitter.Node) bool {
+	for p := n.Parent(); p != nil; n, p = p, p.Parent() {
+		switch p.Kind() {
+		case "parenthesized_expression":
+			continue
+		case "return_statement":
+			return true
+		case "assignment_expression":
+			return sameNode(p.ChildByFieldName("right"), n)
+		default:
+			return false
+		}
+	}
+	return false
+}
+
+// unwrapResponseChain peels fluent method calls down to the response root (new BinaryFileResponse,
+// $this->file(), response()->download(), or $response) and reports the effective deleteFileAfterSend
+// setting across the chain.
+func (v *PHPVisitor) unwrapResponseChain(expr *sitter.Node) (root *sitter.Node, deleteAfterSend, hasDeleteCall bool) {
+	var calls []*sitter.Node
+	curr := expr
+	for curr != nil {
+		for curr != nil && curr.Kind() == "parenthesized_expression" && curr.NamedChildCount() == 1 {
+			curr = curr.NamedChild(0)
+		}
+		if curr == nil || v.isFileResponseRoot(curr) || curr.Kind() != "member_call_expression" {
+			break
+		}
+		calls = append(calls, curr)
+		curr = curr.ChildByFieldName("object")
+	}
+	for i := len(calls) - 1; i >= 0; i-- {
+		name := calls[i].ChildByFieldName("name")
+		if name != nil && strings.EqualFold(v.getContent(name), "deleteFileAfterSend") {
+			hasDeleteCall = true
+			deleteAfterSend = v.isDeleteAfterSendTrue(calls[i])
+		}
+	}
+	return curr, deleteAfterSend, hasDeleteCall
+}
+
+func (v *PHPVisitor) isFileResponseRoot(n *sitter.Node) bool {
+	if n == nil {
+		return false
+	}
+	switch n.Kind() {
+	case "object_creation_expression":
+		class, _ := v.constructedClass(n)
+		return hasShortClassName(class, "BinaryFileResponse")
+	case "member_call_expression":
+		obj, name := n.ChildByFieldName("object"), n.ChildByFieldName("name")
+		if obj == nil || name == nil {
+			return false
+		}
+		m := strings.ToLower(v.getContent(name))
+		if isThisVariable(v, obj) && m == "file" {
+			return true
+		}
+		return obj.Kind() == "function_call_expression" && v.builtinName(obj) == "response" && (m == "download" || m == "file")
+	case "scoped_call_expression":
+		scope, name := n.ChildByFieldName("scope"), n.ChildByFieldName("name")
+		if scope == nil || name == nil {
+			return false
+		}
+		m := strings.ToLower(v.getContent(name))
+		return hasShortClassName(v.getContent(scope), "Response") && (m == "download" || m == "file")
+	}
+	return false
+}
+
+func (v *PHPVisitor) isFileResponseFor(root *sitter.Node, cand tempFileCandidate) bool {
+	if !v.isFileResponseRoot(root) {
+		return false
+	}
+	args := callArgumentsNode(root)
+	if args == nil {
+		return false
+	}
+	fileArg, ok := v.callArgument(args, 0, "file")
+	if !ok || fileArg == nil {
+		return false
+	}
+	for fileArg != nil && fileArg.Kind() == "parenthesized_expression" && fileArg.NamedChildCount() == 1 {
+		fileArg = fileArg.NamedChild(0)
+	}
+	if v.matchesTempTarget(fileArg, cand) {
+		return true
+	}
+	// new BinaryFileResponse(new File($path)) / new BinaryFileResponse(new \SplFileInfo($path))
+	if fileArg != nil && fileArg.Kind() == "object_creation_expression" {
+		class, innerArgs := v.constructedClass(fileArg)
+		if innerArgs != nil && (hasShortClassName(class, "File") || hasShortClassName(class, "SplFileInfo")) {
+			innerPath, ok := v.callArgument(innerArgs, 0, "path")
+			if !ok || innerPath == nil {
+				innerPath, ok = v.callArgument(innerArgs, 0, "filename")
+			}
+			return ok && v.matchesTempTarget(innerPath, cand)
+		}
+	}
+	return false
+}
+
+func callArgumentsNode(n *sitter.Node) *sitter.Node {
+	if n == nil {
+		return nil
+	}
+	if args := n.ChildByFieldName("arguments"); args != nil {
+		return args
+	}
+	for i := uint(0); i < n.NamedChildCount(); i++ {
+		if c := n.NamedChild(i); c.Kind() == "arguments" {
+			return c
+		}
+	}
+	return nil
+}
+
+func hasShortClassName(name, want string) bool {
+	trimmed := strings.TrimPrefix(name, "\\")
+	if idx := strings.LastIndex(trimmed, "\\"); idx >= 0 {
+		trimmed = trimmed[idx+1:]
+	}
+	return strings.EqualFold(trimmed, want)
+}
+
+func (v *PHPVisitor) isDeleteAfterSendTrue(call *sitter.Node) bool {
+	args := call.ChildByFieldName("arguments")
+	if args == nil || hasVariadicPlaceholder(call) {
+		return false
+	}
+	if args.NamedChildCount() == 0 {
+		return true
+	}
+	arg, ok := v.callArgument(args, 0, "shouldDelete")
+	return ok && arg != nil && arg.Kind() == "boolean" && strings.EqualFold(v.getContent(arg), "true")
+}
+
+func (v *PHPVisitor) reportTempFileCandidate(cand tempFileCandidate) {
+	if !sameNode(cand.reportNode, cand.callNode) && v.isIgnoredLine(cand.callNode) {
+		return
+	}
+	if stmt := enclosingStatement(cand.reportNode); stmt != nil && v.isIgnoredLine(stmt) {
+		return
+	}
+	var msg string
+	switch {
+	case cand.fnName == "tempnam" && cand.varName != "":
+		msg = fmt.Sprintf("Temporary file created with 'tempnam' (%s) is not guaranteed to be deleted after the request.", cand.varName)
+	case cand.fnName == "tempnam":
+		msg = "Temporary file created with 'tempnam' is not guaranteed to be deleted after the request."
+	case cand.varName != "":
+		msg = fmt.Sprintf("Temporary file written via '%s' (%s) under sys_get_temp_dir() is not guaranteed to be deleted after the request.", cand.fnName, cand.varName)
+	default:
+		msg = fmt.Sprintf("Temporary file written via '%s' under sys_get_temp_dir() is not guaranteed to be deleted after the request.", cand.fnName)
+	}
+	v.addFinding(cand.reportNode, symbol.RuleTempFileLeak, msg, v.hint("temp_file_leak", defaultTempFileHint), "WARNING")
+}
+
+func enclosingStatement(n *sitter.Node) *sitter.Node {
+	for p := n.Parent(); p != nil; p = p.Parent() {
+		switch p.Kind() {
+		case "expression_statement", "return_statement":
+			return p
+		case "compound_statement", "method_declaration", "function_definition", "anonymous_function", "arrow_function":
+			return nil
+		}
+	}
+	return nil
+}
