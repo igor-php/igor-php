@@ -1,6 +1,7 @@
 package auditor
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/igor-php/igor-php/internal/config"
@@ -491,5 +492,81 @@ final class BusConsumer
 	}
 	if got := closureLeaks(flattenFindings(results)); len(got) != 0 {
 		t.Fatalf("expected 0 closure leak findings, got %+v", got)
+	}
+}
+
+// A trait method reads the private property of the class using the trait, even on an object of a
+// subclass that declares a property of the same name.
+func TestResolveDependencyMutations_TraitReadsThePrivatePropertyOfItsClass(t *testing.T) {
+	files := map[string]string{"Private.php": `<?php
+namespace App;
+trait Advances {
+    public function setStep(): void { $this->dep->advance(); }
+}
+class Moving {
+    private int $n = 0;
+    public function advance(): void {
+        $this->n++;
+        $n = &$this->n;
+    }
+}
+class Quiet { public function advance(): int { return 1; } }
+
+class MovingBase { use Advances; public function __construct(private Moving $dep) {} }
+class QuietChild extends MovingBase { public function __construct(private Quiet $dep) {} }
+
+class QuietBase { use Advances; public function __construct(private Quiet $dep) {} }
+class MovingChild extends QuietBase { public function __construct(private Moving $dep) {} }
+
+class OpenBase { use Advances; public function __construct(protected Moving $dep) {} }
+class OpenChild extends OpenBase { }
+
+class Caller {
+    public function __construct(private QuietChild $quietChild, private MovingChild $movingChild, private OpenChild $openChild) {}
+    public function viaPrivateParent(): void { $this->quietChild->setStep(); }
+    public function viaQuietParent(): void { $this->movingChild->setStep(); }
+    public function viaProtected(): void { $this->openChild->setStep(); }
+}
+`}
+	aud := NewAuditor(config.Config{})
+	results := auditTempFiles(t, aud, files, []string{"Private.php"})
+	aud.ResolveDependencyMutations(results)
+
+	calls := callFindings(flattenFindings(results), "Caller")
+	for method, want := range map[string]string{"viaPrivateParent": "ERROR", "viaQuietParent": "", "viaProtected": "ERROR"} {
+		if got := calls[method].Severity; got != want {
+			t.Errorf("%s: severity %q, want %q", method, got, want)
+		}
+	}
+}
+
+// Every way of importing a trait leads to the same class.
+func TestResolveDependencyMutations_TraitImports(t *testing.T) {
+	for name, use := range map[string]string{
+		"plain":         `use App\Support\Writer;|Writer`,
+		"alias":         `use App\Support\Writer as Alias;|Alias`,
+		"upper case AS": `use App\Support\Writer AS Alias;|Alias`,
+		"other case":    `use App\Support\Writer;|writer`,
+		"comment":       `use App\Support\Writer /* the writer */;|Writer`,
+		"several":       `use App\Other, App\Support\Writer;|Writer`,
+		"group":         `use App\{Other, Support\Writer as Alias};|Alias`,
+		"mixed group":   `use App\{function other, Support\Writer};|Writer`,
+		"namespace":     `use App\Support;|Support\Writer`,
+		"qualified":     `|\App\Support\Writer`,
+		"function":      `use App\Support\Writer; use function Vendor\Writer;|Writer`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			imports, trait, _ := strings.Cut(use, "|")
+			aud := NewAuditor(config.Config{})
+			results := auditTempFiles(t, aud, map[string]string{
+				"Writer.php": "<?php\nnamespace App\\Support;\ntrait Writer { public function setValue(string $v): string { return trim($v); } }\n",
+				"Caller.php": "<?php\nnamespace Elsewhere;\nuse Vendor\\Writer;\nclass Before {}\n\nnamespace App\\Service;\n" + imports +
+					"\nclass Dep { use " + trait + "; }\nclass Caller { public function __construct(private Dep $dep) {}\n public function run(): void { $this->dep->setValue('a'); } }\n",
+			}, []string{"Writer.php", "Caller.php"})
+			aud.ResolveDependencyMutations(results)
+			if found := flattenFindings(results); len(found) != 0 {
+				t.Errorf("unexpected findings: %+v", found)
+			}
+		})
 	}
 }

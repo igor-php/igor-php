@@ -1,6 +1,7 @@
 package analyzer
 
 import (
+	"sort"
 	"strings"
 
 	"github.com/igor-php/igor-php/pkg/symbol"
@@ -117,6 +118,9 @@ type ClassShape struct {
 	Aliases map[string]TraitMethod
 	// Properties are the single-class types of the properties the class or trait declares, by name
 	Properties map[string]string
+	// PrivateProperties are those only the methods of the class itself read: a subclass can declare
+	// another property of the same name
+	PrivateProperties map[string]bool
 }
 
 // stateRecorder is implemented by engines that collect method state summaries.
@@ -151,23 +155,61 @@ func (v *PHPVisitor) recordClassShape(n *sitter.Node, fullName string) {
 		shape.Properties[prop] = v.typeClass(v.propertyTypes[prop])
 	}
 	if body := v.getClassBody(n); body != nil {
-		var imports map[string]string
 		for i := uint(0); i < body.ChildCount(); i++ {
-			if c := body.Child(i); c.Kind() == "use_declaration" {
-				if imports == nil {
-					imports = v.namespaceImportMap(n)
+			switch c := body.Child(i); c.Kind() {
+			case "use_declaration":
+				v.readShapeTraitUse(c, v.importsInScopeOf(n), &shape)
+			case "property_declaration":
+				v.readPrivateProperties(c, &shape)
+			case "method_declaration":
+				if name := c.ChildByFieldName("name"); name == nil || !strings.EqualFold(v.getContent(name), "__construct") {
+					continue
 				}
-				v.readShapeTraitUse(c, imports, &shape)
+				if params := c.ChildByFieldName("parameters"); params != nil {
+					for j := uint(0); j < params.NamedChildCount(); j++ {
+						if param := params.NamedChild(j); param.Kind() == "property_promotion_parameter" {
+							v.readPrivateProperties(param, &shape)
+						}
+					}
+				}
 			}
 		}
 	}
 	rec.RecordClassShape(fullName, shape)
 }
 
+// readPrivateProperties records the names a private property declaration or promoted parameter declares.
+func (v *PHPVisitor) readPrivateProperties(member *sitter.Node, shape *ClassShape) {
+	private := false
+	var names []string
+	for i := uint(0); i < member.NamedChildCount(); i++ {
+		c := member.NamedChild(i)
+		switch c.Kind() {
+		case "visibility_modifier":
+			private = private || strings.EqualFold(v.getContent(c), "private")
+		case "variable_name":
+			names = append(names, v.getContent(c))
+		case "property_element":
+			if name := c.ChildByFieldName("name"); name != nil {
+				names = append(names, v.getContent(name))
+			}
+		}
+	}
+	if !private {
+		return
+	}
+	if shape.PrivateProperties == nil {
+		shape.PrivateProperties = map[string]bool{}
+	}
+	for _, name := range names {
+		shape.PrivateProperties[strings.TrimPrefix(name, "$")] = true
+	}
+}
+
 // readShapeTraitUse reads the traits of a use declaration in a class or trait body, along with its
 // insteadof conflict resolutions and method aliases.
 func (v *PHPVisitor) readShapeTraitUse(use *sitter.Node, imports map[string]string, shape *ClassShape) {
-	traitName := func(x *sitter.Node) string { return resolveInNamespaceMap(v.getContent(x), imports, v.namespace) }
+	traitName := func(x *sitter.Node) string { return resolveImportedName(v.getContent(x), imports, v.namespace) }
 	for j := uint(0); j < use.NamedChildCount(); j++ {
 		child := use.NamedChild(j)
 		switch child.Kind() {
@@ -208,103 +250,95 @@ func (v *PHPVisitor) readShapeTraitRules(list *sitter.Node, traitName func(*sitt
 	}
 }
 
-// namespaceImportMap returns the class/trait imports (alias -> FQCN) of decl's namespace written
-// before decl, ignoring use declarations inside class bodies and function/const imports.
-func (v *PHPVisitor) namespaceImportMap(decl *sitter.Node) map[string]string {
-	start := v.namespaceStartByte(decl)
-	root := decl
-	for root.Parent() != nil {
-		root = root.Parent()
-	}
-	imports := map[string]string{}
-	var walk func(*sitter.Node)
-	walk = func(n *sitter.Node) {
-		for i := uint(0); i < n.ChildCount(); i++ {
-			c := n.Child(i)
-			if c.StartByte() >= decl.StartByte() {
-				return
-			}
-			if c.EndByte() <= start {
-				continue
-			}
-			switch c.Kind() {
-			case "namespace_use_declaration":
-				collectUseImports(v.getContent(c), imports)
-			case "namespace_definition", "compound_statement":
-				walk(c)
-			}
-		}
-	}
-	walk(root)
-	return imports
+// importScope is a part of the file, from start to the next scope, and the classes it imports by
+// lowercased alias. Class names are case-insensitive in PHP.
+type importScope struct {
+	start   uint
+	imports map[string]string
 }
 
-func (v *PHPVisitor) namespaceStartByte(decl *sitter.Node) uint {
-	start := uint(0)
-	for p := decl.Parent(); p != nil; p = p.Parent() {
-		if p.Kind() == "namespace_definition" && p.ChildByFieldName("body") != nil {
-			return p.StartByte()
+// importsInScopeOf returns the classes imported in the namespace of decl. The imports of the file are
+// read once, however many classes it declares.
+func (v *PHPVisitor) importsInScopeOf(decl *sitter.Node) map[string]string {
+	if v.importScopes == nil {
+		root := decl
+		for root.Parent() != nil {
+			root = root.Parent()
 		}
-		if p.Parent() == nil {
-			for i := uint(0); i < p.ChildCount(); i++ {
-				c := p.Child(i)
-				if c.Kind() == "namespace_definition" && c.StartByte() <= decl.StartByte() {
-					start = c.StartByte()
-				}
+		v.importScopes = []importScope{{imports: map[string]string{}}}
+		v.readImportScopes(root)
+	}
+	after := sort.Search(len(v.importScopes), func(i int) bool { return v.importScopes[i].start > decl.StartByte() })
+	return v.importScopes[after-1].imports
+}
+
+func (v *PHPVisitor) readImportScopes(container *sitter.Node) {
+	for i := uint(0); i < container.ChildCount(); i++ {
+		switch c := container.Child(i); c.Kind() {
+		case "namespace_definition":
+			v.importScopes = append(v.importScopes, importScope{start: c.StartByte(), imports: map[string]string{}})
+			if body := c.ChildByFieldName("body"); body != nil {
+				v.readImportScopes(body)
+			}
+		case "namespace_use_declaration":
+			v.readTraitImports(c, "", v.importScopes[len(v.importScopes)-1].imports)
+		}
+	}
+}
+
+// readTraitImports reads the classes of a use declaration, or of the group of one, whose names follow
+// prefix. Functions and constants are left aside.
+func (v *PHPVisitor) readTraitImports(n *sitter.Node, prefix string, imports map[string]string) {
+	for i := uint(0); i < n.ChildCount(); i++ {
+		switch c := n.Child(i); c.Kind() {
+		case "function", "const":
+			return
+		case "namespace_name":
+			prefix = strings.TrimPrefix(v.getContent(c), `\`) + `\`
+		case "namespace_use_group":
+			v.readTraitImports(c, prefix, imports)
+		case "namespace_use_clause":
+			v.readImportClause(c, prefix, imports)
+		}
+	}
+}
+
+func (v *PHPVisitor) readImportClause(clause *sitter.Node, prefix string, imports map[string]string) {
+	var nameNode *sitter.Node
+	for i := uint(0); i < clause.ChildCount(); i++ {
+		switch c := clause.Child(i); c.Kind() {
+		case "function", "const":
+			return
+		case "name", "qualified_name":
+			if nameNode == nil {
+				nameNode = c
 			}
 		}
 	}
-	return start
-}
-
-func collectUseImports(stmt string, imports map[string]string) {
-	stmt = strings.Join(strings.Fields(stmt), " ")
-	body := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(stmt, "use "), ";"))
-	if strings.HasPrefix(body, "function ") || strings.HasPrefix(body, "const ") {
+	if nameNode == nil {
 		return
 	}
-	prefix := ""
-	if open := strings.Index(body, "{"); open >= 0 {
-		prefix = strings.TrimPrefix(strings.TrimSpace(body[:open]), "\\")
-		body = strings.TrimSuffix(strings.TrimSpace(body[open+1:]), "}")
+	class := prefix + strings.TrimPrefix(v.getContent(nameNode), `\`)
+	alias := class[strings.LastIndex(class, `\`)+1:]
+	if aliasNode := clause.ChildByFieldName("alias"); aliasNode != nil {
+		alias = v.getContent(aliasNode)
 	}
-	for _, item := range strings.Split(body, ",") {
-		item = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(item), "\\"))
-		if item == "" || strings.HasPrefix(item, "function ") || strings.HasPrefix(item, "const ") {
-			continue
-		}
-		target, alias, hasAlias := strings.Cut(item, " as ")
-		target = prefix + strings.TrimSpace(target)
-		if !hasAlias {
-			alias = target[strings.LastIndex(target, "\\")+1:]
-		} else {
-			alias = strings.TrimSpace(alias)
-		}
-		if alias != "" {
-			imports[alias] = target
-		}
-	}
+	imports[strings.ToLower(alias)] = class
 }
 
-func resolveInNamespaceMap(raw string, imports map[string]string, namespace string) string {
-	raw = strings.TrimSpace(raw)
-	if strings.HasPrefix(raw, "\\") {
-		return strings.TrimPrefix(raw, "\\")
+func resolveImportedName(raw string, imports map[string]string, namespace string) string {
+	if strings.HasPrefix(raw, `\`) {
+		return strings.TrimPrefix(raw, `\`)
 	}
-	if first, rest, qualified := strings.Cut(raw, "\\"); qualified {
-		if imported, ok := imports[first]; ok {
-			return imported + "\\" + rest
+	first, rest, qualified := strings.Cut(raw, `\`)
+	if imported, ok := imports[strings.ToLower(first)]; ok {
+		if qualified {
+			return imported + `\` + rest
 		}
-		if namespace != "" {
-			return namespace + "\\" + raw
-		}
-		return raw
-	}
-	if imported, ok := imports[raw]; ok {
 		return imported
 	}
 	if namespace != "" {
-		return namespace + "\\" + raw
+		return namespace + `\` + raw
 	}
 	return raw
 }

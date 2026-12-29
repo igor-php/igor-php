@@ -93,7 +93,9 @@ type PHPVisitor struct {
 	// namespaces are the namespaces of the file and the functions it imports, read when a method
 	// first needs them
 	namespaces *namespaceIndex
-	framework  string
+	// importScopes are the classes each namespace of the file imports, read when a class first uses a trait
+	importScopes []importScope
+	framework    string
 }
 
 type namespaceScope struct {

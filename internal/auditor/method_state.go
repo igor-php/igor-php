@@ -538,17 +538,17 @@ func (a *Auditor) pushCalls(node stateNode, owner string, state analyzer.MethodS
 		push(stateNode{node.receiver, parent, strings.ToLower(c.Method), args.key(), c.Method, node.argsOnly, node.exact})
 	}
 	for _, dep := range state.DepCalls {
-		if !a.pushDepCall(node, dep, state.Pass, shared, marks, push) {
+		if !a.pushDepCall(node, owner, dep, state.Pass, shared, marks, push) {
 			return false
 		}
 	}
 	return true
 }
 
-func (a *Auditor) pushDepCall(node stateNode, dep analyzer.MethodCallRef, pass uint64, shared sharedArgs, marks analyzer.SourceMarks, push func(stateNode)) bool {
+func (a *Auditor) pushDepCall(node stateNode, owner string, dep analyzer.MethodCallRef, pass uint64, shared sharedArgs, marks analyzer.SourceMarks, push func(stateNode)) bool {
 	c := normalizeClassName(dep.Class)
 	if c == "" && dep.Property != "" {
-		c = a.propertyClassOn(node.receiver, dep.Property)
+		c = a.propertyClassOn(node.receiver, owner, dep.Property)
 	}
 	if c != "" && a.IsSafeNamespace(c) {
 		// $this->connection->insert(): the injected dependency rule does not report a call on
@@ -576,13 +576,37 @@ func (a *Auditor) pushDepCall(node stateNode, dep analyzer.MethodCallRef, pass u
 	return true
 }
 
-// propertyClassOn resolves the single-class type of prop on class, its traits, or its parents from
-// the audited shapes.
-func (a *Auditor) propertyClassOn(class, prop string) string {
-	return a.propertyClassDepth(class, prop, map[string]bool{})
+// propertyClassOn resolves the single-class type of the property a method reads on an object of
+// class receiver, from the audited shapes. owner is the class declaring the method or using its
+// trait: when it declares the property as private, PHP reads that one, whatever a subclass declares.
+func (a *Auditor) propertyClassOn(receiver, owner, prop string) string {
+	if a.declaresPrivate(owner, prop, map[string]bool{}) {
+		receiver = owner
+	}
+	return a.propertyClassDepth(receiver, prop, map[string]bool{}, false)
 }
 
-func (a *Auditor) propertyClassDepth(class, prop string, visited map[string]bool) string {
+// declaresPrivate reports whether class, or a trait it uses, declares prop as private.
+func (a *Auditor) declaresPrivate(class, prop string, visited map[string]bool) bool {
+	if visited[class] {
+		return false
+	}
+	visited[class] = true
+	shape := a.classShapes[class]
+	if _, declared := shape.Properties[prop]; declared {
+		return shape.PrivateProperties[prop]
+	}
+	for _, trait := range shape.Traits {
+		if a.declaresPrivate(trait, prop, visited) {
+			return true
+		}
+	}
+	return false
+}
+
+// propertyClassDepth looks prop up in class, its traits, then its parents. inherited is true in the
+// parents, where a private property is not the one the object's own class reads.
+func (a *Auditor) propertyClassDepth(class, prop string, visited map[string]bool, inherited bool) string {
 	if class == "" || visited[class] {
 		return ""
 	}
@@ -591,13 +615,13 @@ func (a *Auditor) propertyClassDepth(class, prop string, visited map[string]bool
 	if !ok {
 		return ""
 	}
-	if t, declared := shape.Properties[prop]; declared {
+	if t, declared := shape.Properties[prop]; declared && !(inherited && shape.PrivateProperties[prop]) {
 		return t
 	}
 	var found string
 	hasProp := false
 	for _, trait := range shape.Traits {
-		t := a.propertyClassDepth(trait, prop, visited)
+		t := a.propertyClassDepth(trait, prop, visited, inherited)
 		if t == "" {
 			continue
 		}
@@ -609,7 +633,7 @@ func (a *Auditor) propertyClassDepth(class, prop string, visited map[string]bool
 	if hasProp {
 		return found
 	}
-	return a.propertyClassDepth(a.classParents[class], prop, visited)
+	return a.propertyClassDepth(a.classParents[class], prop, visited, true)
 }
 
 type traitMethodKey struct {
