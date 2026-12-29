@@ -133,7 +133,7 @@ func (v *PHPVisitor) helperOf(n *sitter.Node) (string, laravelHelper) {
 // service, as view() does.
 func (v *PHPVisitor) helperCall(n *sitter.Node) (class, method string) {
 	name, helper := v.helperOf(n)
-	arg := firstArgument(n)
+	arg := v.firstArgument(n)
 	if name == "" || helper.service == "" || (arg == nil && !helper.always) {
 		return "", ""
 	}
@@ -183,7 +183,7 @@ func (v *PHPVisitor) helperType(n *sitter.Node) string {
 	switch {
 	case name == "":
 		return ""
-	case name == "app" && firstArgument(n) == nil:
+	case name == "app" && v.firstArgument(n) == nil:
 		return `Illuminate\Contracts\Foundation\Application`
 	case name == "app", name == "resolve":
 		return v.serviceArgument(n)
@@ -230,7 +230,7 @@ func (v *PHPVisitor) returnedType(class, method string) string {
 // serviceArgument returns the class of the service the first argument of a call names: 'view' or
 // Factory::class. It is empty when the argument is not a constant.
 func (v *PHPVisitor) serviceArgument(call *sitter.Node) string {
-	arg := firstArgument(call)
+	arg := v.firstArgument(call)
 	if arg == nil {
 		return ""
 	}
@@ -265,15 +265,32 @@ func (v *PHPVisitor) serviceType(id string) string {
 	return ""
 }
 
-// firstArgument returns the value of the first argument of a call, or nil.
-func firstArgument(call *sitter.Node) *sitter.Node {
+// firstParameters are the names Laravel gives to the first parameter of app() and make(), resolve(),
+// get(), and the helpers reading a key.
+var firstParameters = map[string]bool{"abstract": true, "name": true, "id": true, "key": true}
+
+// firstArgument returns the value a call gives to its first parameter, or nil when it has no
+// argument. Named arguments may come in any order: app(parameters: [], abstract: 'view').
+func (v *PHPVisitor) firstArgument(call *sitter.Node) *sitter.Node {
 	args := call.ChildByFieldName("arguments")
+	var first *sitter.Node
 	for i := uint(0); args != nil && i < args.NamedChildCount(); i++ {
-		if arg := args.NamedChild(i); arg.Kind() == "argument" && arg.NamedChildCount() > 0 {
-			return arg.NamedChild(arg.NamedChildCount() - 1)
+		arg := args.NamedChild(i)
+		if arg.Kind() != "argument" || arg.NamedChildCount() == 0 {
+			continue
+		}
+		value, name := arg.NamedChild(arg.NamedChildCount()-1), arg.ChildByFieldName("name")
+		if first == nil {
+			first = value
+			if name == nil {
+				return first
+			}
+		}
+		if name != nil && firstParameters[v.getContent(name)] {
+			return value
 		}
 	}
-	return nil
+	return first
 }
 
 // deferContainerVar reads the service an assignment puts in a local variable ($view = app('view'))
@@ -281,7 +298,13 @@ func firstArgument(call *sitter.Node) *sitter.Node {
 // function records it. The type is kept apart from localVarTypes, which the rules read.
 func (v *PHPVisitor) deferContainerVar(assignment *sitter.Node) func() {
 	left, right := assignment.ChildByFieldName("left"), assignment.ChildByFieldName("right")
-	if !v.followsContainerCalls() || left == nil || right == nil || left.Kind() != "variable_name" {
+	if !v.followsContainerCalls() || left == nil || right == nil {
+		return func() {}
+	}
+	if left.Kind() == "list_literal" || left.Kind() == "array_creation_expression" {
+		return func() { v.forgetContainerVars(left) }
+	}
+	if left.Kind() != "variable_name" {
 		return func() {}
 	}
 	local, class := v.getContent(left), v.containerType(right)
@@ -291,6 +314,44 @@ func (v *PHPVisitor) deferContainerVar(assignment *sitter.Node) func() {
 		} else if assignment.Kind() == "assignment_expression" {
 			delete(v.containerVars, local)
 		}
+	}
+}
+
+// forgetRebound drops the service of the local variables a statement other than an assignment
+// gives another value: the targets of a foreach, $v = &$other and unset($v).
+func (v *PHPVisitor) forgetRebound(n *sitter.Node, nodeType string) {
+	switch nodeType {
+	case "as":
+		// Walked after the iterated expression, which still reads the old value, and before the body
+		loop := n.Parent()
+		if loop == nil || loop.Kind() != "foreach_statement" {
+			return
+		}
+		if target := n.NextNamedSibling(); target != nil {
+			v.forgetContainerVars(target)
+		}
+	case "reference_assignment_expression":
+		v.forgetContainerVars(n.ChildByFieldName("left"))
+	case "unset_statement":
+		for i := uint(0); i < n.NamedChildCount(); i++ {
+			if variable := n.NamedChild(i); variable.Kind() == "variable_name" {
+				v.forgetContainerVars(variable)
+			}
+		}
+	}
+}
+
+// forgetContainerVars drops the service of every local variable in an assignment target.
+func (v *PHPVisitor) forgetContainerVars(target *sitter.Node) {
+	if target == nil || len(v.containerVars) == 0 {
+		return
+	}
+	if target.Kind() == "variable_name" {
+		delete(v.containerVars, v.getContent(target))
+		return
+	}
+	for i := uint(0); i < target.NamedChildCount(); i++ {
+		v.forgetContainerVars(target.NamedChild(i))
 	}
 }
 

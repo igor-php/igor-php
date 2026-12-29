@@ -202,6 +202,7 @@ func (v *PHPVisitor) walk(n *sitter.Node) {
 	oldMutated, oldResetted, oldResetClassCalls, oldResetClassArgs := v.mutated, v.resetted, v.resetClassCalls, v.resetClassArgs
 	leaveGlobalScope := v.enterGlobalScope(n)
 	applyLocalType := func() {}
+	v.forgetRebound(n, nodeType)
 
 	switch nodeType {
 	case "namespace_definition":
@@ -306,6 +307,9 @@ func (v *PHPVisitor) enterGlobalScope(n *sitter.Node) func() {
 			// The closure may have run or not: the variable has one type or the other
 			if v.localVarTypes[name] != enclosingTypes[name] {
 				delete(enclosingTypes, name)
+			}
+			if v.containerVars[name] != enclosingVars[name] {
+				delete(enclosingVars, name)
 			}
 		}
 		v.globalVars, v.localVarTypes, v.containerVars = enclosing, enclosingTypes, enclosingVars

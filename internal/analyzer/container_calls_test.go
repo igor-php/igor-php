@@ -21,7 +21,7 @@ func visitContainerCalls(t *testing.T, body, framework string) ([]string, []symb
 	defer tree.Close()
 	engine := &mockEngine{
 		facades:           map[string]string{`Illuminate\Support\Facades\View`: "view"},
-		services:          map[string]string{"view": "Factory", "cache": "Cache", "auth": "Auth", "url": "Url", "app": "App"},
+		services:          map[string]string{"view": "Factory", "cache": "Cache", "config": "Config", "auth": "Auth", "url": "Url", "app": "App"},
 		methodReturnTypes: map[string]string{"Factory::make": "ViewPage", "Auth::guard": "Guard", `Psr\Container\ContainerInterface::get`: "mixed"},
 	}
 	v := NewVisitor(content, engine)
@@ -40,7 +40,10 @@ func TestContainerCalls(t *testing.T) {
 		{`view('a')->with('b');`, []string{"ViewPage::with", "Factory::make"}},
 		{`\VIEW()->share('a', 1);`, []string{"Factory::share"}},
 		{`(app('view'))->share('a', 1);`, []string{"Factory::share"}},
-		{`app(name: 'view')->share('a', 1);`, []string{"Factory::share"}},
+		{`app(abstract: 'view')->share('a', 1);`, []string{"Factory::share"}},
+		{`app(parameters: [], abstract: 'view')->share('a', 1);`, []string{"Factory::share"}},
+		{`resolve(parameters: [], name: 'view')->share('a', 1);`, []string{"Factory::share"}},
+		{`config(default: [], key: 'a');`, []string{"Config::get"}},
 		{`app()->make('view')?->share('a', 1);`, []string{"Factory::share", `Illuminate\Contracts\Foundation\Application::make`}},
 		{`app(\Lib\Tool::class)->run();`, []string{`Lib\Tool::run`}},
 		{`app(self::class)->show(1);`, []string{`App\Page::show`}},
@@ -57,6 +60,9 @@ func TestContainerCalls(t *testing.T) {
 		// A first-class callable calls nothing
 		{`$f = View::share(...);`, nil},
 		{`$f = View::make(...); $f->with('b');`, nil},
+		// The iterated expression still reads the service, and an entry removed from it does not free it
+		{`$v = app('view'); foreach ($v->getShared() as $v) {}`, []string{"Factory::getShared"}},
+		{`$v = app('view'); unset($v['a']); $v->share('a', 1);`, []string{"Factory::share"}},
 		// Nothing tells the service, or the variable no longer holds it
 		{`cache();`, nil},
 		{`app($id)->run();`, nil},
@@ -65,6 +71,15 @@ func TestContainerCalls(t *testing.T) {
 		{`$c = view(...);`, nil},
 		{`$v = app('view'); $v = other(); $v->share('a', 1);`, nil},
 		{`$v = app('view'); $f = function ($v) { $v->share('a', 1); };`, nil},
+		{`$v = app('view'); foreach ($id as $v) { $v->share('a', 1); }`, nil},
+		{`$v = app('view'); foreach ($id as $v => $row) { $v->share('a', 1); }`, nil},
+		{`$v = app('view'); foreach ($id as [$v]) { $v->share('a', 1); }`, nil},
+		{`$v = app('view'); foreach ($id as &$v) { $v->share('a', 1); }`, nil},
+		{`$v = app('view'); [$v, $w] = $id; $v->share('a', 1);`, nil},
+		{`$v = app('view'); list('k' => $v) = $id; $v->share('a', 1);`, nil},
+		{`$v = app('view'); $v = &$id; $v->share('a', 1);`, nil},
+		{`$v = app('view'); unset($v); $v->share('a', 1);`, nil},
+		{`$v = app('view'); $f = function () use (&$v) { $v = other(); }; $v->share('a', 1);`, nil},
 		{`$f = function () { $v = app('view'); }; $v->share('a', 1);`, nil},
 		{`$id::share('a', 1); Other::share('a', 1);`, nil},
 	} {
