@@ -7,6 +7,7 @@
         "DetectClosureStateLeak WARNING": 2,
         "DetectSingletonMutation ERROR": 11,
         "DetectSingletonMutation WARNING": 1,
+        "DoctrineEntityState ERROR": 4,
         "ExecutionTerminator ERROR": 1,
         "IncompleteReset WARNING": 13,
         "LocalStaticVariable ERROR": 8,
@@ -14,7 +15,7 @@
         "MissingResetTag ERROR": 2,
         "ProcessStateMutation WARNING": 7,
         "StaleDependency ERROR": 1,
-        "StateMutation ERROR": 300,
+        "StateMutation ERROR": 296,
         "StateMutation WARNING": 10,
         "SuperglobalsUsage WARNING": 31,
         "TempFileLeak WARNING": 2

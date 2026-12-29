@@ -27,6 +27,7 @@ type Engine interface {
 	// or a trait, or "" when it is unknown.
 	GetPropertyType(className, propertyName string) string
 	IsSharedService(className string) bool
+	IsDoctrineEntity(className string) bool
 	RecordMethodCall(callerClass, callerMethod, calleeClass, calleeMethod string)
 	RecordClassParent(className, parentClassName string)
 	RecordMethodDeclared(className, methodName string)
@@ -65,6 +66,12 @@ type PHPVisitor struct {
 	methodGuards *methodGuards
 	// inEndOfRequestListener is set in a kernel.response, kernel.finish_request or kernel.terminate listener
 	inEndOfRequestListener bool
+	// doctrineEntityProps are the properties of the class that hold a Doctrine entity, by the name
+	// the state rule gives them, and doctrineEntityOrder the order they are declared in
+	doctrineEntityProps   map[string]*entityProp
+	doctrineEntityOrder   []string
+	localDoctrineEntities map[string]string
+	classImports          map[uint]map[string]string
 	// endOfRequestCleared maps the properties an end-of-request listener of the class empties to that listener
 	endOfRequestCleared map[string]string
 	mutated             map[string]mutationInfo
@@ -148,6 +155,7 @@ func (v *PHPVisitor) SetNonSharedServices(m NonSharedServiceMap) {
 
 func (v *PHPVisitor) Walk(n *sitter.Node) {
 	v.collectNamespaceScopes(n)
+	v.collectFileDoctrineEntities(n)
 	v.walk(n)
 }
 
@@ -163,6 +171,7 @@ func (v *PHPVisitor) walk(n *sitter.Node) {
 
 	oldClass, oldMethod, oldIsRes, oldIsReadonly, oldReadonlyProps, oldDeclaredProps, oldIsWorkerSafeClass, oldIsWorkerSafeMethod, oldFinallyCleaned := v.curClass, v.curMethod, v.isReset, v.isReadonlyClass, v.readonlyProps, v.declaredProps, v.isWorkerSafeClass, v.isWorkerSafeMethod, v.finallyCleaned
 	oldSaveRestore, oldEndOfRequest, oldCleared := v.saveRestore, v.inEndOfRequestListener, v.endOfRequestCleared
+	oldDoctrineEntityProps, oldDoctrineEntityOrder := v.doctrineEntityProps, v.doctrineEntityOrder
 	v.leaveListenerForCallback(nodeType)
 	leaveGlobalScope := v.enterGlobalScope(n)
 
@@ -210,12 +219,13 @@ func (v *PHPVisitor) walk(n *sitter.Node) {
 
 	switch nodeType {
 	case "class_declaration", "trait_declaration", "anonymous_class":
+		v.reportUnwrittenEntityProps()
 		v.recordSourceMarks(n)
 		if v.isReset {
 			v.performResetCheck()
 		}
 		v.curClass, v.isReset, v.isReadonlyClass, v.readonlyProps, v.declaredProps, v.isWorkerSafeClass = oldClass, oldIsRes, oldIsReadonly, oldReadonlyProps, oldDeclaredProps, oldIsWorkerSafeClass
-		v.endOfRequestCleared = oldCleared
+		v.endOfRequestCleared, v.doctrineEntityProps, v.doctrineEntityOrder = oldCleared, oldDoctrineEntityProps, oldDoctrineEntityOrder
 	case "method_declaration", "function_definition":
 		v.curMethod, v.isWorkerSafeMethod, v.finallyCleaned = oldMethod, oldIsWorkerSafeMethod, oldFinallyCleaned
 		v.saveRestore = oldSaveRestore
@@ -458,6 +468,7 @@ func (v *PHPVisitor) handleClass(n *sitter.Node) {
 	v.workerSafeProps = make(map[string]bool)
 	v.propertyTypes = make(map[string]string)
 	v.declaredProps = make(map[string]bool)
+	v.doctrineEntityProps, v.doctrineEntityOrder = make(map[string]*entityProp), nil
 	v.isWorkerSafeClass = v.hasAttribute(n, "WorkerSafe")
 
 	v.scanReadonlyProps(n)
@@ -469,6 +480,7 @@ func (v *PHPVisitor) handleClass(n *sitter.Node) {
 	// which can be controllers or other per-request services
 	if n.Kind() == "class_declaration" {
 		v.checkStaleDependencies(n, fullName)
+		v.checkDoctrineEntityState(n, fullName)
 		v.checkMissingResetTag(n, fullName)
 		v.checkDoctrineFlushState(n)
 		v.scanEndOfRequestClears(n)
@@ -1552,7 +1564,9 @@ func (v *PHPVisitor) logMutation(n *sitter.Node, prop string, static bool) {
 	}
 
 	// Skip if property is readonly, WorkerSafe, or cleaned up in a finally block
-	if v.skipsWrite(n, prop, static) {
+	skipped := v.skipsWrite(n, prop, static)
+	v.noteEntityWrite(key, prop, skipped)
+	if skipped {
 		return
 	}
 
@@ -1585,12 +1599,14 @@ func (v *PHPVisitor) logMutation(n *sitter.Node, prop string, static bool) {
 		// Emptied at the end of every HTTP request: it only outlives one outside HTTP
 		listener := v.endOfRequestCleared[key]
 		msg := fmt.Sprintf("Mutation of state '%s' in %s::%s(), emptied at the end of each request by %s(): it persists only in a worker that dispatches no kernel.response (Messenger, console).", key, v.curClass, v.curMethod, listener)
-		if v.addFinding(n, symbol.RuleStateMutation, msg, fmt.Sprintf("If this code also runs outside HTTP requests, reset the property there too (ResetInterface tagged kernel.reset), not only in %s().", listener), "WARNING") == SourceReported {
+		rule, hint := v.stateRule(key, fmt.Sprintf("If this code also runs outside HTTP requests, reset the property there too (ResetInterface tagged kernel.reset), not only in %s().", listener))
+		if v.addFinding(n, rule, msg, hint, "WARNING") == SourceReported {
 			v.settleProperty(n, prop, static)
 		}
 	case v.curClass != "" || static:
 		msg := fmt.Sprintf("Mutation of state '%s' in %s::%s()", key, v.curClass, v.curMethod)
-		if v.addFinding(n, symbol.RuleStateMutation, msg, "State mutations persist across requests in Worker mode.", "ERROR") == SourceReported {
+		rule, hint := v.stateRule(key, "State mutations persist across requests in Worker mode.")
+		if v.addFinding(n, rule, msg, hint, "ERROR") == SourceReported {
 			v.settleProperty(n, prop, static)
 		}
 	}

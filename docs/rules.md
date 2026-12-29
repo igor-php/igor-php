@@ -11,6 +11,7 @@ During its static analysis of shared/singleton services, Igor recursively scans 
 | [Missing Reset Tag](#missing-reset-tag-missingresettag) | `MissingResetTag` | 🔴 Critical |
 | [Unsafe State Restore](#unsafe-state-restore-unsafestaterestore) | `UnsafeStateRestore` | 🔴 Critical |
 | [Doctrine Flush State](#doctrine-flush-state-doctrineflushstate) | `DoctrineFlushState` | 🔴 Critical |
+| [Doctrine Entity State](#doctrine-entity-state-doctrineentitystate) | `DoctrineEntityState` | 🔴 Critical |
 | [Process State Mutation](#process-state-mutation-processstatemutation) | `ProcessStateMutation` | 🟡 Warning |
 | [Local Static Variable](#local-static-variable-localstaticvariable) | `LocalStaticVariable` | 🔴 Critical |
 | [PHP Superglobals](#php-superglobals-superglobalsusage) | `SuperglobalsUsage` | 🟡 Warning |
@@ -206,6 +207,20 @@ A Doctrine listener (it declares `postFlush()`) collects objects in `onFlush`, `
 public function onFlush($args) { $this->pending[] = $entity; }
 public function postFlush() { $this->pending = []; }
 ```
+
+### Doctrine Entity State (`DoctrineEntityState`)
+
+**Impact:** 🔴 Critical
+
+A shared service keeps a Doctrine ORM entity (`#[ORM\Entity]` or `@ORM\Entity`) across requests in a typed property, a promoted constructor parameter, or an array/collection typed via PHPDoc (`@var Organization[]`, `@var array<string, Organization>`), even when lazy-initialized with `$this->defaultOrg ??= $this->em->find(...)`. `DoctrineBundle` calls `EntityManager::clear()` between requests, which detaches every cached entity, breaks lazy-loading proxies, and causes `ORMInvalidArgumentException: A new entity was found through the relationship...` on subsequent flushes. Not reported when the service is resettable (`ResetInterface` tagged `kernel.reset`), non-shared, when the method puts the property back in a `finally` block, or when the property is marked `#[WorkerSafe]`.
+
+When a method writes the property, the finding is on that write, in place of the `StateMutation` one and with the same message (`Mutation of state 'defaultOrg' in ...`), so existing baselines keep matching. When only the constructor sets it, the finding is on the declaration, where `// @igor-ignore` silences it.
+
+```php
+private ?Organization $defaultOrg = null;
+```
+
+Igor recognizes an entity by its attribute or annotation, not by an XML, YAML or PHP mapping, and reads the type of the property: an untyped property without `@var` gets the usual `StateMutation` finding. Without a container map, igor cannot tell a DTO that carries an entity from a service: [exclude](configuration.md) the DTO directory, or run igor with the container.
 
 ### Process State Mutation (`ProcessStateMutation`)
 
