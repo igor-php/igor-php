@@ -52,11 +52,72 @@ func (v *PHPVisitor) alwaysCallsReset(block *sitter.Node) bool {
 		if (stmt.Kind() == "expression_statement" || stmt.Kind() == "return_statement") && v.isResetCall(stmt.NamedChild(0)) {
 			return true
 		}
-		if hasExit(stmt) {
+		if v.mayLeave(stmt, nil) {
 			return false
 		}
 	}
 	return false
+}
+
+// mayLeave reports a return, an exit or a throw in a statement, outside the closures it defines.
+// caught lists the classes the enclosing try statements catch: a throw they stop leaves nothing.
+func (v *PHPVisitor) mayLeave(n *sitter.Node, caught []string) bool {
+	switch n.Kind() {
+	case "anonymous_function", "arrow_function":
+		return false
+	case "return_statement", "exit_statement":
+		return true
+	case "throw_expression", "throw_statement":
+		return !v.isCaught(n, caught)
+	case "try_statement":
+		inBody := slices.Concat(caught, v.caughtClasses(n))
+		for i := uint(0); i < n.NamedChildCount(); i++ {
+			child, stops := n.NamedChild(i), caught
+			if child.Kind() == "compound_statement" {
+				stops = inBody
+			}
+			if v.mayLeave(child, stops) {
+				return true
+			}
+		}
+		return false
+	}
+	for i := uint(0); i < n.NamedChildCount(); i++ {
+		if v.mayLeave(n.NamedChild(i), caught) {
+			return true
+		}
+	}
+	return false
+}
+
+// caughtClasses lists the classes named by the catch clauses of a try statement.
+func (v *PHPVisitor) caughtClasses(try *sitter.Node) []string {
+	var classes []string
+	for i := uint(0); i < try.NamedChildCount(); i++ {
+		clause := try.NamedChild(i)
+		if clause.Kind() != "catch_clause" {
+			continue
+		}
+		if types := clause.ChildByFieldName("type"); types != nil {
+			for _, name := range strings.Split(v.getContent(types), "|") {
+				classes = append(classes, v.resolveFQCN(strings.TrimSpace(name)))
+			}
+		}
+	}
+	return classes
+}
+
+// isCaught reports a throw stopped by a catch of Throwable, or of the very class it creates: igor
+// does not follow the hierarchy of the exceptions.
+func (v *PHPVisitor) isCaught(throw *sitter.Node, caught []string) bool {
+	if containsFold(caught, "Throwable") {
+		return true
+	}
+	created := throw.NamedChild(0)
+	if created == nil || created.Kind() != "object_creation_expression" || created.NamedChild(0) == nil {
+		return false
+	}
+	return containsFold(caught, v.resolveFQCN(v.getContent(created.NamedChild(0))))
 }
 
 func (v *PHPVisitor) isResetCall(call *sitter.Node) bool {

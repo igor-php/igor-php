@@ -192,6 +192,62 @@ final class LeavesEarly
     }
 }
 
+// A throw caught before reset() does not skip it
+final class CatchesItsThrow
+{
+    private array $items = [];
+
+    public function onClear(): void
+    {
+        try {
+            throw new \RuntimeException();
+        } catch (\RuntimeException $e) {
+        }
+        try {
+            if ($this->items === []) {
+                throw new \LogicException();
+            }
+        } catch (\Throwable) {
+        }
+        $this->reset();
+    }
+
+    public function reset(): void
+    {
+        $this->items = [];
+    }
+
+    public function add(string $v): void
+    {
+        $this->items[] = $v;
+    }
+}
+
+// Reported: the catch lets the throw through
+final class CatchesAnother
+{
+    private array $items = [];
+
+    public function onClear(): void
+    {
+        try {
+            throw new \RuntimeException();
+        } catch (\LogicException $e) {
+        }
+        $this->reset();
+    }
+
+    public function reset(): void
+    {
+        $this->items = [];
+    }
+
+    public function add(string $v): void
+    {
+        $this->items[] = $v;
+    }
+}
+
 // Two services of this class, one reset by clearA() and the other by clearB(). Reported: only the
 // first one clears $a
 final class TwoServices

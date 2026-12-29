@@ -16,16 +16,18 @@ func TestResetMethods_NamedByTheKernelResetTag(t *testing.T) {
 	engine := &mockEngine{
 		definedServices: map[string]bool{`App\Reset\NotTagged`: true},
 		resetMethods: map[string][][]string{
-			`App\Reset\TalentFactory`:  {{"onClear"}},
-			`App\Reset\LineBuffer`:     {{"clear"}},
-			`App\Reset\TwoTags`:        {{"clearA", "clearB"}},
-			`App\Reset\Delegates`:      {{"onClear"}},
-			`App\Reset\ReturnsReset`:   {{"onClear"}},
-			`App\Reset\TwoServices`:    {{"clearA"}, {"clearB"}},
-			`App\Reset\LeavesEarly`:    {{"onClear"}},
-			`App\Reset\Forgets`:        {{"onClear"}},
-			`App\Reset\WrongMethod`:    {{"onClear"}},
-			`App\Reset\MaybeDelegates`: {{"onClear"}},
+			`App\Reset\TalentFactory`:   {{"onClear"}},
+			`App\Reset\LineBuffer`:      {{"clear"}},
+			`App\Reset\TwoTags`:         {{"clearA", "clearB"}},
+			`App\Reset\Delegates`:       {{"onClear"}},
+			`App\Reset\ReturnsReset`:    {{"onClear"}},
+			`App\Reset\TwoServices`:     {{"clearA"}, {"clearB"}},
+			`App\Reset\LeavesEarly`:     {{"onClear"}},
+			`App\Reset\CatchesItsThrow`: {{"onClear"}},
+			`App\Reset\CatchesAnother`:  {{"onClear"}},
+			`App\Reset\Forgets`:         {{"onClear"}},
+			`App\Reset\WrongMethod`:     {{"onClear"}},
+			`App\Reset\MaybeDelegates`:  {{"onClear"}},
 		},
 	}
 
@@ -45,6 +47,7 @@ func TestResetMethods_NamedByTheKernelResetTag(t *testing.T) {
 		"Property 'items' of WrongMethod is mutated but not reset in onClear().",
 		"Property 'items' of MaybeDelegates is mutated but not reset in onClear().",
 		"Property 'items' of LeavesEarly is mutated but not reset in onClear().",
+		"Property 'items' of CatchesAnother is mutated but not reset in onClear().",
 		"Property 'a' of TwoServices is mutated but not reset in clearB().",
 	}
 	if !slices.Equal(unreset, wantUnreset) {

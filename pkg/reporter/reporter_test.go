@@ -485,6 +485,16 @@ func TestReporter_PrintFindings_GroupsNotResetAndCaches(t *testing.T) {
 		t.Errorf("the group must name the method of the tag:\n%s", named)
 	}
 
+	// Two services of the class, each with its own method
+	other := notReset("second", "", 4)
+	other.ResetMethod = "clearB"
+	both := capturePrintFindings(t, &CLIReporter{}, symbol.AuditStatus{FilePath: "/tmp/project/src/S.php", Findings: []symbol.Finding{tagged, other}}, false)
+	for _, want := range []string{"1 property mutated but not reset in onClear():", "1 property mutated but not reset in clearB():", "in the onClear() method.", "in the clearB() method."} {
+		if !strings.Contains(both, want) {
+			t.Errorf("missing %q:\n%s", want, both)
+		}
+	}
+
 	// Properties with different reachability keep their own tags
 	high, info := notReset("globals", "addGlobal", 12), notReset("loadedTemplates", "load", 40)
 	high.Reachability = "HIGH"
