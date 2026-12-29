@@ -14,6 +14,7 @@
         "MagicMethodDestruct ERROR": 1,
         "MissingResetTag ERROR": 2,
         "ProcessStateMutation WARNING": 7,
+        "StaleDependency ERROR": 1,
         "StateMutation ERROR": 296,
         "StateMutation WARNING": 10,
         "SuperglobalsUsage WARNING": 31
