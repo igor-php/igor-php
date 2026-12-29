@@ -121,7 +121,7 @@ freezes the first request's instance on the singleton. Likewise, reading per-req
 `__construct()` — via `RequestStack::getCurrentRequest()` / `getMainRequest()` /
 `getParentRequest()` / `getSession()`, `Security::getUser()` / `getToken()`,
 `TokenStorageInterface::getToken()`, or Laravel's `request()`, `session()`, `auth()->user()`,
-`auth()->id()` — captures either `null` (when instantiated at worker boot) or the first request's
+`auth()->id()` or the `Auth` facade — captures either `null` (when instantiated at worker boot) or the first request's
 value for every subsequent request.
 
 **Fix**:

@@ -24,10 +24,8 @@ var staleDependencies = map[string]staleDependency{
 		what: "the HTTP request",
 		hint: "Inject the RequestStack and read getCurrentRequest() when you need it, or pass the request to the method that uses it.",
 	},
-	"Symfony\\Component\\HttpFoundation\\Session\\SessionInterface": {
-		what: "the HTTP session",
-		hint: "Inject the RequestStack and read getSession() when you need it, or pass the session to the method that uses it.",
-	},
+	"Symfony\\Component\\HttpFoundation\\Session\\SessionInterface": staleSymfonySession,
+	"Symfony\\Component\\HttpFoundation\\Session\\Session":          staleSymfonySession,
 	"Symfony\\Component\\Security\\Core\\Authentication\\Token\\TokenInterface": {
 		what: "the security token",
 		hint: "Inject Security or TokenStorageInterface and read getToken() when you need it, or pass the token to the method that uses it.",
@@ -36,10 +34,8 @@ var staleDependencies = map[string]staleDependency{
 		what: "the authenticated user",
 		hint: "Inject Security and read getUser() when you need it, or pass the user to the method that uses it.",
 	},
-	"Illuminate\\Contracts\\Session\\Session": {
-		what: "the HTTP session",
-		hint: "Resolve the current session when you need it, with the session() helper or $request->session(), or pass it to the method that uses it.",
-	},
+	"Illuminate\\Contracts\\Session\\Session": staleLaravelSession,
+	"Illuminate\\Session\\Store":              staleLaravelSession,
 	"Illuminate\\Contracts\\Auth\\Authenticatable": {
 		what: "the authenticated user",
 		hint: "Resolve the authenticated user when you need it, with auth()->user() or $request->user(), or pass the user to the method that uses it.",
@@ -60,6 +56,17 @@ var (
 	staleConfig = staleDependency{
 		what: "the configuration repository",
 		hint: "Read the configuration when you need it, with the config() helper, or copy the values you need in the constructor.",
+	}
+)
+
+var (
+	staleSymfonySession = staleDependency{
+		what: "the HTTP session",
+		hint: "Inject the RequestStack and read getSession() when you need it, or pass the session to the method that uses it.",
+	}
+	staleLaravelSession = staleDependency{
+		what: "the HTTP session",
+		hint: "Resolve the current session when you need it, with the session() helper or $request->session(), or pass it to the method that uses it.",
 	}
 )
 
@@ -113,8 +120,8 @@ var (
 				hint:   "Keep the RequestStack and read getSession() in the method that needs it, or pass the value as a method argument.",
 			},
 		},
-		"Symfony\\Bundle\\SecurityBundle\\Security":                                                  staleSecurityMethods,
-		"Symfony\\Component\\Security\\Core\\Security":                                               staleSecurityMethods,
+		"Symfony\\Bundle\\SecurityBundle\\Security":                                                 staleSecurityMethods,
+		"Symfony\\Component\\Security\\Core\\Security":                                              staleSecurityMethods,
 		"Symfony\\Component\\Security\\Core\\Authentication\\Token\\Storage\\TokenStorageInterface": staleTokenStorageMethods,
 		"Symfony\\Component\\Security\\Core\\Authentication\\Token\\Storage\\TokenStorage":          staleTokenStorageMethods,
 	}
@@ -204,7 +211,7 @@ func (v *PHPVisitor) checkStaleDependencies(classNode *sitter.Node, fullName str
 	}
 }
 
-// scanResetMethodClears returns the properties unconditionally cleared to null, [] or '' in reset().
+// scanResetMethodClears returns the properties unconditionally cleared to null, [] or ” in reset().
 func (v *PHPVisitor) scanResetMethodClears(body *sitter.Node) map[string]bool {
 	for i := uint(0); i < body.NamedChildCount(); i++ {
 		member := body.NamedChild(i)
@@ -231,12 +238,20 @@ func (v *PHPVisitor) scanConstructorAssignedProps(constructors []*sitter.Node) m
 			continue
 		}
 		walkSameScope(body, func(n *sitter.Node) {
-			if n.Kind() != "assignment_expression" && n.Kind() != "augmented_assignment_expression" {
-				return
+			var targets []*sitter.Node
+			switch n.Kind() {
+			case "assignment_expression", "augmented_assignment_expression":
+				targets = []*sitter.Node{n.ChildByFieldName("left")}
+			case "reference_assignment_expression":
+				// Either side: $user = &$this->user lets the local write the property
+				targets = []*sitter.Node{n.ChildByFieldName("left"), n.ChildByFieldName("right")}
+			case "foreach_statement":
+				targets = foreachTargets(n)
 			}
-			left := n.ChildByFieldName("left")
-			for _, prop := range v.collectThisPropertyTargets(left) {
-				assigned[prop] = true
+			for _, target := range targets {
+				for _, prop := range v.collectThisPropertyTargets(target) {
+					assigned[prop] = true
+				}
 			}
 		})
 	}
@@ -246,6 +261,9 @@ func (v *PHPVisitor) scanConstructorAssignedProps(constructors []*sitter.Node) m
 func (v *PHPVisitor) collectThisPropertyTargets(left *sitter.Node) []string {
 	if prop, ok := v.directThisProperty(left); ok {
 		return []string{prop}
+	}
+	if left != nil && left.Kind() == "by_ref" {
+		return v.collectThisPropertyTargets(lastNamedChild(left))
 	}
 	if left == nil || left.Kind() != "list_literal" {
 		return nil
@@ -438,32 +456,57 @@ func (s *staleConstructorScan) visitNode(n *sitter.Node) {
 	}
 }
 
+// trackForeach follows the locals a foreach writes: they hold a per-request value when the iterated
+// one is. They no longer hold what they were assigned before only when the loop surely runs.
 func (s *staleConstructorScan) trackForeach(n *sitter.Node) {
-	if n.ChildCount() <= 2 {
+	source := n.NamedChild(0)
+	ext, stale := s.extractedFrom(source)
+	if !stale && (!runsOnEveryPath(n) || !isNonEmptyArrayLiteral(unwrapStaleParens(source)) || s.readsTrackedLocal(source)) {
 		return
 	}
-	source := n.Child(2)
-	if ext, ok := s.extractedFrom(source); ok {
-		for _, target := range foreachTargets(n) {
-			if target.Kind() == "variable_name" {
-				local := s.v.getContent(target)
-				s.extractedLocals[local] = ext
-				delete(s.localExtractors, local)
-				delete(s.authLocals, local)
-			}
-		}
-		return
-	}
-	if runsOnEveryPath(n) && isNonEmptyArrayLiteral(unwrapStaleParens(source)) {
-		for _, target := range foreachTargets(n) {
-			if target.Kind() == "variable_name" {
-				local := s.v.getContent(target)
-				delete(s.localExtractors, local)
-				delete(s.authLocals, local)
-				delete(s.extractedLocals, local)
-			}
+	for _, local := range s.foreachLocals(n) {
+		delete(s.localExtractors, local)
+		delete(s.authLocals, local)
+		delete(s.extractedLocals, local)
+		if stale {
+			s.extractedLocals[local] = ext
 		}
 	}
+}
+
+// readsTrackedLocal reports an expression that reads a local holding a per-request value or a service
+// that gives one: foreach ([$requestStack] as $service).
+func (s *staleConstructorScan) readsTrackedLocal(expr *sitter.Node) bool {
+	found := false
+	walkSameScope(expr, func(n *sitter.Node) {
+		if n.Kind() != "variable_name" {
+			return
+		}
+		local := s.v.getContent(n)
+		_, extracted := s.extractedLocals[local]
+		found = found || extracted || s.authLocals[local] || s.localExtractors[local] != ""
+	})
+	return found
+}
+
+// foreachLocals names the variables a foreach writes, through a destructuring or a reference too.
+func (s *staleConstructorScan) foreachLocals(n *sitter.Node) []string {
+	var locals []string
+	for _, target := range foreachTargets(n) {
+		written := []*sitter.Node{target}
+		if target.Kind() == "list_literal" {
+			written = destructuringTargets(target)
+		}
+		for _, local := range written {
+			if local.Kind() == "by_ref" {
+				local = lastNamedChild(local)
+			}
+			if local != nil && local.Kind() == "variable_name" {
+				locals = append(locals, s.v.getContent(local))
+			}
+		}
+	}
+	return locals
 }
 
 func isNonEmptyArrayLiteral(n *sitter.Node) bool {
@@ -517,6 +560,10 @@ func (s *staleConstructorScan) extractedFrom(expr *sitter.Node) (staleExtraction
 				return ext, true
 			}
 		}
+	case "scoped_call_expression":
+		if ext, ok := s.matchAuthFacade(expr); ok {
+			return ext, true
+		}
 	case "member_call_expression", "nullsafe_member_call_expression":
 		if !hasVariadicPlaceholder(expr) {
 			if ext, ok := s.matchMemberExtraction(expr); ok {
@@ -548,6 +595,21 @@ func (s *staleConstructorScan) matchMemberExtraction(call *sitter.Node) (staleEx
 		return ext, ok
 	}
 	return staleExtraction{}, false
+}
+
+// matchAuthFacade recognizes Auth::user() and Auth::id(), the facade form of the auth() helper.
+func (s *staleConstructorScan) matchAuthFacade(call *sitter.Node) (staleExtraction, bool) {
+	scope, name := call.ChildByFieldName("scope"), call.ChildByFieldName("name")
+	if scope == nil || name == nil || hasVariadicPlaceholder(call) || (scope.Kind() != "name" && scope.Kind() != "qualified_name") {
+		return staleExtraction{}, false
+	}
+	class := s.v.resolveFQCN(s.v.getContent(scope))
+	// Laravel aliases the facade as \Auth
+	if !strings.EqualFold(class, "Illuminate\\Support\\Facades\\Auth") && !strings.EqualFold(class, "Auth") {
+		return staleExtraction{}, false
+	}
+	ext, ok := staleLaravelAuthMethods[strings.ToLower(s.v.getContent(name))]
+	return ext, ok
 }
 
 func (s *staleConstructorScan) isLaravelAuthReceiver(n *sitter.Node) bool {

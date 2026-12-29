@@ -1,0 +1,67 @@
+<?php
+
+namespace App\Services;
+
+use Illuminate\Session\Store;
+use Illuminate\Support\Facades\Auth;
+use Symfony\Component\HttpFoundation\RequestStack;
+use Symfony\Component\HttpFoundation\Session\Session;
+
+class KeepsConcreteSessions
+{
+    private Session $symfony; // reported
+    private Store $laravel; // reported
+}
+
+class ExtractsInConstructor
+{
+    private $locale;
+    private $userId;
+    private $guardId;
+    private $copiedId;
+    private $lastItem;
+    private $lastKey;
+    private $fixed;
+    private $fixedKey;
+    private $resolver;
+    private $lastName;
+    private $loopedLocale;
+
+    public function __construct(RequestStack $requestStack)
+    {
+        $this->locale = $requestStack->getCurrentRequest()?->getLocale(); // reported
+        $this->userId = Auth::id(); // reported
+
+        // The guard is still the current one through a copy
+        $auth = auth();
+        $guard = $auth;
+        $this->guardId = $guard->id(); // reported
+        $user = \Auth::user();
+        $this->copiedId = $user->id; // reported
+
+        // The values of a per-request iterable are per-request too
+        foreach (session()->all() as $key => $item) {
+            $this->lastItem = $item; // reported
+        }
+        $this->lastKey = $key; // reported
+
+        foreach (request('people') as ['name' => $personName]) {
+        }
+        $this->lastName = $personName; // reported
+
+        // A loop over the service itself keeps it in the local
+        foreach ([$requestStack] as $requestStack) {
+        }
+        $this->loopedLocale = $requestStack->getCurrentRequest()?->getLocale(); // reported
+
+        // A loop over fixed values replaces what the locals held
+        $value = request('tenant');
+        $name = request('name');
+        foreach (['a' => 'fixed'] as $name => $value) {
+        }
+        $this->fixed = $value; // not reported
+        $this->fixedKey = $name; // not reported
+
+        $this->resolver = fn () => Auth::user(); // not reported
+    }
+}

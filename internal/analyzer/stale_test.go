@@ -2,8 +2,11 @@ package analyzer
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"reflect"
 	"sort"
+	"strings"
 	"testing"
 
 	"github.com/igor-php/igor-php/pkg/symbol"
@@ -348,10 +351,33 @@ final class BootCapturedUserContext implements ResetInterface
         $this->user = null;
     }
 }
+
+// Unsafe: the constructor writes $user in a loop and $token through a reference
+final class LoopCapturedUserContext implements ResetInterface
+{
+    private ?UserInterface $user = null;
+    private ?TokenInterface $token = null;
+
+    public function __construct(array $users, TokenInterface $first)
+    {
+        foreach ($users as $this->user) {
+        }
+        $token = &$this->token;
+        $token = $first;
+    }
+
+    public function reset(): void
+    {
+        $this->user = null;
+        $this->token = null;
+    }
+}
 `
 	want := []string{
 		`31: Property 'user' of IncompleteUserContext keeps the authenticated user (Symfony\Component\Security\Core\User\UserInterface) across requests.`,
 		`39: Property 'user' of BootCapturedUserContext keeps the authenticated user (Symfony\Component\Security\Core\User\UserInterface) across requests.`,
+		`55: Property 'user' of LoopCapturedUserContext keeps the authenticated user (Symfony\Component\Security\Core\User\UserInterface) across requests.`,
+		`56: Property 'token' of LoopCapturedUserContext keeps the security token (Symfony\Component\Security\Core\Authentication\Token\TokenInterface) across requests.`,
 	}
 	sort.Strings(want)
 	if got := staleFindingMessages(t, code, ""); !reflect.DeepEqual(got, want) {
@@ -400,5 +426,24 @@ final class CopiedAuthAndLoopService
 	sort.Strings(want)
 	if got := staleFindingMessages(t, code, FrameworkLaravel); !reflect.DeepEqual(got, want) {
 		t.Errorf("got  %q\nwant %q", got, want)
+	}
+}
+
+func TestStaleDependency_ConstructorExtractsFixture(t *testing.T) {
+	content, err := os.ReadFile(filepath.Join("..", "..", "test", "fixtures", "stale_constructor_extracts.php"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reported := map[int]bool{}
+	for _, f := range runStaleVisitor(t, string(content), "", nil) {
+		if f.Rule != symbol.RuleStaleDependency {
+			t.Errorf("unexpected finding on line %d: %s", f.Line, f.Message)
+		}
+		reported[f.Line] = true
+	}
+	for i, line := range strings.Split(string(content), "\n") {
+		if want := strings.HasSuffix(line, "// reported"); reported[i+1] != want {
+			t.Errorf("line %d: reported = %v, want %v: %s", i+1, reported[i+1], want, strings.TrimSpace(line))
+		}
 	}
 }
