@@ -218,6 +218,37 @@ final class StatelessLocalStatics
         return $done;
     }
 
+    public function runOnceBeforeTheWrite(string $message): bool
+    {
+        static $done; // reported
+        if (!$done) {
+            error_log($message);
+        }
+
+        return $done ??= true;
+    }
+
+    public function skipsTheFirstCall(string $message): void
+    {
+        static $started; // reported
+        if (!$started) {
+            $started = 1;
+
+            return;
+        }
+        error_log($message);
+    }
+
+    public function runOnceThroughACopy(string $message): void
+    {
+        static $done; // reported
+        $before = $done;
+        $done ??= true;
+        if (!$before) {
+            error_log($message);
+        }
+    }
+
     public function earlyReturnThenAssign(): Parser
     {
         static $parser; // not reported

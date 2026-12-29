@@ -551,6 +551,16 @@ func (v *PHPVisitor) isStaticConstantArray(n *sitter.Node) bool {
 	return true
 }
 
+// isStatelessLazyValue reports an object or an array worth building once. A plain value written by the
+// first call is a flag ($done ??= true): it changes what the next requests run.
+func (v *PHPVisitor) isStatelessLazyValue(n *sitter.Node) bool {
+	n = unwrapParens(n)
+	if n == nil || (n.Kind() != "object_creation_expression" && n.Kind() != "array_creation_expression") {
+		return false
+	}
+	return v.isStatelessStaticValue(n)
+}
+
 func (v *PHPVisitor) isStatelessStaticValue(n *sitter.Node) bool {
 	n = unwrapParens(n)
 	if n == nil {
@@ -811,7 +821,7 @@ func (v *PHPVisitor) classifyStaticVarNode(curr, body, decl *sitter.Node, varNam
 			return
 		}
 		rhs, ok := v.lazyStaticWriteValue(p, varName, body)
-		if !ok || !v.isStatelessStaticValue(rhs) {
+		if !ok || !v.isStatelessLazyValue(rhs) {
 			scan.ok = false
 			return
 		}
