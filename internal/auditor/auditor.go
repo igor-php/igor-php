@@ -1020,7 +1020,7 @@ func isBuiltinType(t string) bool {
 // parseMethodDeclaration returns the name of a method and its return type, resolved against the
 // namespace and the imports of the file declaring it (lines). When no native return type is
 // written, it falls back to the method's @return PHPDoc annotation.
-func parseMethodDeclaration(node *sitter.Node, content []byte, lines []string, namespace, className string) (string, string) {
+func (decl *classDecl) parseMethodDeclaration(node *sitter.Node, content []byte, lines []string, namespace, className string) (string, string) {
 	nameNode := node.ChildByFieldName("name")
 	if nameNode == nil {
 		return "", ""
@@ -1030,7 +1030,7 @@ func parseMethodDeclaration(node *sitter.Node, content []byte, lines []string, n
 	if retNode := node.ChildByFieldName("return_type"); retNode != nil {
 		retType = resolveDeclaredType(string(content[retNode.StartByte():retNode.EndByte()]), lines, namespace, className)
 	} else {
-		retType = docblockReturnType(node, content, lines, namespace, className)
+		retType = decl.docblockReturnType(node, content, lines, namespace, className)
 	}
 	return mName, retType
 }
@@ -1081,6 +1081,8 @@ type classDecl struct {
 	insteadof map[string]string
 	// aliases are the methods renamed from a trait (A::current as oldCurrent).
 	aliases map[string]traitMethod
+	// docblockNames are the templates and type aliases the PHPDocs of its file declare, read on first use.
+	docblockNames map[string]bool
 }
 
 // traitMethod is a method of a trait, or of any trait the class uses when trait is "".
@@ -1221,7 +1223,7 @@ func readClassMembers(n *sitter.Node, content []byte, lines []string, namespace,
 				}
 			}
 		case "method_declaration":
-			mName, retType := parseMethodDeclaration(member, content, lines, namespace, className)
+			mName, retType := decl.parseMethodDeclaration(member, content, lines, namespace, className)
 			if mName == "" {
 				continue
 			}
@@ -1256,7 +1258,7 @@ func (decl *classDecl) recordProp(member *sitter.Node, name string, typeNode *si
 	if typeNode != nil {
 		t = resolveDeclaredType(string(content[typeNode.StartByte():typeNode.EndByte()]), lines, namespace, className)
 	} else {
-		t = docblockPropType(member, name, content, lines, namespace, className)
+		t = decl.docblockPropType(member, name, content, lines, namespace, className)
 	}
 	decl.props[name] = t
 	for i := uint(0); i < member.NamedChildCount(); i++ {

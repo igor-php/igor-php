@@ -3,6 +3,7 @@ package auditor
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/igor-php/igor-php/internal/config"
@@ -172,17 +173,17 @@ final class ItemController
 			`App\Controller\ItemController`: {Class: `App\Controller\ItemController`, Shared: true},
 		}},
 		ClassToFile: map[string]string{
-			`Doctrine\ORM\Query`:                                               paths["DoctrineORM2.php"],
-			`Doctrine\ORM\Cache`:                                               paths["DoctrineORM2.php"],
-			`Doctrine\ORM\EntityManagerInterface`:                              paths["DoctrineORM2.php"],
-			`Doctrine\ORM\EntityRepository`:                                    paths["DoctrineORM2.php"],
+			`Doctrine\ORM\Query`:                  paths["DoctrineORM2.php"],
+			`Doctrine\ORM\Cache`:                  paths["DoctrineORM2.php"],
+			`Doctrine\ORM\EntityManagerInterface`: paths["DoctrineORM2.php"],
+			`Doctrine\ORM\EntityRepository`:       paths["DoctrineORM2.php"],
 			`Doctrine\Bundle\DoctrineBundle\Repository\LazyServiceEntityRepository`: paths["DoctrineORM2.php"],
 			`Doctrine\Bundle\DoctrineBundle\Repository\ServiceEntityRepository`:     paths["DoctrineORM2.php"],
-			`Psr\Cache\CacheItemInterface`:                                     paths["DoctrineORM2.php"],
-			`Psr\Cache\CacheItemPoolInterface`:                                 paths["DoctrineORM2.php"],
-			`App\Repository\ItemRepository`:                                    paths["ItemRepository.php"],
-			`App\Service\ItemCacheService`:                                     paths["ItemCacheService.php"],
-			`App\Controller\ItemController`:                                    paths["ItemController.php"],
+			`Psr\Cache\CacheItemInterface`:                                          paths["DoctrineORM2.php"],
+			`Psr\Cache\CacheItemPoolInterface`:                                      paths["DoctrineORM2.php"],
+			`App\Repository\ItemRepository`:                                         paths["ItemRepository.php"],
+			`App\Service\ItemCacheService`:                                          paths["ItemCacheService.php"],
+			`App\Controller\ItemController`:                                         paths["ItemController.php"],
 		},
 	}
 
@@ -233,6 +234,20 @@ func TestNormalizeDocblockAndVarTagMatching(t *testing.T) {
 		"array<int, array{id: int}>": "array",
 		"class-string<T>":            "string",
 		"positive-int":               "int",
+		"int | string | null":        "int|string",
+		"Foo | null":                 "Foo",
+		"\\Foo\\Bar":                 "\\Foo\\Bar",
+		// Nothing says which object these hold
+		"int|Mutable":      "",
+		"int | Mutable":    "",
+		"Foo|Bar":          "",
+		"Foo&Bar":          "",
+		"(Foo&Bar)|null":   "",
+		"mixed":            "",
+		"object":           "",
+		"key-of<T>":        "",
+		"self::STATUS_*":   "",
+		"'draft'|'online'": "",
 	} {
 		if got := normalizeDocblockType(raw); got != want {
 			t.Errorf("normalizeDocblockType(%q) = %q, want %q", raw, got, want)
@@ -240,11 +255,96 @@ func TestNormalizeDocblockAndVarTagMatching(t *testing.T) {
 	}
 
 	docNamedOther := "/** @var LoggerInterface $other */"
-	if got := extractDocblockVarTag(docNamedOther, "em"); got != "" {
+	if got := strings.Join(docblockVarTypes(docNamedOther, "em"), ","); got != "" {
 		t.Errorf("expected empty type when @var names another variable, got %q", got)
 	}
 	docNamedTargetFirst := "/** @var $em EntityManagerInterface */"
-	if got := extractDocblockVarTag(docNamedTargetFirst, "em"); got != "EntityManagerInterface" {
+	if got := strings.Join(docblockVarTypes(docNamedTargetFirst, "em"), ","); got != "EntityManagerInterface" {
 		t.Errorf("expected EntityManagerInterface for '@var $em Type', got %q", got)
+	}
+}
+
+func TestReadDocblockTypeToken(t *testing.T) {
+	for payload, want := range map[string][2]string{
+		"int | Mutable the current value":  {"int | Mutable", "the current value"},
+		"int |Mutable $x":                  {"int |Mutable", "$x"},
+		"Foo & Bar":                        {"Foo & Bar", ""},
+		"Foo &$ref":                        {"Foo", "&$ref"},
+		"array<int, Foo> | Mutable values": {"array<int, Foo> | Mutable", "values"},
+		"array{":                           {"", ""},
+		"int|":                             {"", ""},
+	} {
+		if got, rest := readDocblockTypeToken(payload); got != want[0] || rest != want[1] {
+			t.Errorf("readDocblockTypeToken(%q) = %q, %q, want %q, %q", payload, got, rest, want[0], want[1])
+		}
+	}
+}
+
+// The type of a PHPDoc is only used when it names one class: a template, an alias or a union says
+// nothing about the object the method returns.
+func TestDocblockTypesThatStayUnknown(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "Holder.php")
+	code := `<?php
+namespace App;
+
+/**
+ * @template T of object
+ * @phpstan-type Row array{id: int}
+ * @phpstan-import-type Line from Other as OtherLine
+ */
+class Holder
+{
+    /** @var int | Mutable */
+    private $spaced;
+    /** @var Mutable | null */
+    private $nullable;
+    /** @var T */
+    private $template;
+
+    /** @return int | Mutable */
+    public function spaced() { return $this->spaced; }
+    /** @return Mutable | null */
+    public function nullable() { return $this->nullable; }
+    /** @return T */
+    public function template() { return $this->template; }
+    /** @return Row */
+    public function row() {}
+    /** @return OtherLine */
+    public function line() {}
+    /** @return mixed */
+    public function any() {}
+    /**
+     * @return Mutable
+     * @phpstan-return T
+     */
+    public function precise() {}
+    /**
+     * @return array{
+     *   id: int
+     * }|Mutable
+     */
+    public function multiline() {}
+    /** @return Mutable */
+    public function native(): int { return 1; }
+}
+`
+	if err := os.WriteFile(path, []byte(code), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	aud := NewAuditor(config.Config{})
+	aud.Symfony = &SymfonyBridge{ClassToFile: map[string]string{`App\Holder`: path}}
+	for method, want := range map[string]string{
+		"spaced": "", "nullable": `App\Mutable`, "template": "", "row": "", "line": "", "any": "",
+		"precise": `App\Mutable`, "multiline": "", "native": "int",
+	} {
+		if got := aud.GetMethodReturnType(`App\Holder`, method); got != want {
+			t.Errorf("%s() returns %q, want %q", method, got, want)
+		}
+	}
+	for prop, want := range map[string]string{"spaced": "", "nullable": `App\Mutable`, "template": ""} {
+		if got := aud.GetPropertyType(`App\Holder`, prop); got != want {
+			t.Errorf("$%s is %q, want %q", prop, got, want)
+		}
 	}
 }
