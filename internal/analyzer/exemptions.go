@@ -645,9 +645,13 @@ func (v *PHPVisitor) areStatelessCreationArgs(args *sitter.Node) bool {
 	return true
 }
 
+// maxStaticVarAliases bounds the copies of a static variable followed in a function: each closure and
+// arrow function reads them again. Past it, the variable is reported.
+const maxStaticVarAliases = 32
+
 func (v *PHPVisitor) scanLocalStaticUses(body, decl *sitter.Node, varName string) staticVarScan {
 	tracked := v.collectStaticVarAliases(body, varName)
-	scan := staticVarScan{ok: true}
+	scan := staticVarScan{ok: len(tracked) <= maxStaticVarAliases}
 
 	var walk func(n *sitter.Node, active map[string]bool, inClosure bool)
 	walk = func(n *sitter.Node, active map[string]bool, inClosure bool) {

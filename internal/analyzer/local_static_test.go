@@ -1,6 +1,7 @@
 package analyzer
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -238,6 +239,30 @@ class MixedStatics {
 				t.Errorf("got %d LocalStaticVariable findings, want %d (all findings: %+v)", got, tc.want, v.Findings())
 			}
 		})
+	}
+}
+
+func TestPHPVisitor_LocalStaticAliasesAreBounded(t *testing.T) {
+	findings := func(aliases int) int {
+		var code strings.Builder
+		code.WriteString("<?php\nfunction parser() {\n    static $parser = null;\n    $parser ??= new Parser();\n")
+		for i := range aliases {
+			fmt.Fprintf(&code, "    $alias%d = $parser;\n", i)
+		}
+		code.WriteString("    return null;\n}\n")
+		p := sitter.NewParser()
+		_ = p.SetLanguage(sitter.NewLanguage(php.LanguagePHP()))
+		tree := p.Parse([]byte(code.String()), nil)
+		defer tree.Close()
+		v := NewVisitor([]byte(code.String()), &mockEngine{})
+		v.Walk(tree.RootNode())
+		return len(v.Findings())
+	}
+	if got := findings(2); got != 0 {
+		t.Errorf("a few aliases must stay exempt, got %d findings", got)
+	}
+	if got := findings(maxStaticVarAliases); got != 1 {
+		t.Errorf("too many aliases must be reported, got %d findings", got)
 	}
 }
 
