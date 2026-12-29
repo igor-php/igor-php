@@ -43,6 +43,7 @@ func TestContainerCalls(t *testing.T) {
 		{`app(abstract: 'view')->share('a', 1);`, []string{"Factory::share"}},
 		{`app(parameters: [], abstract: 'view')->share('a', 1);`, []string{"Factory::share"}},
 		{`app(parameters: [])->make('view')->share('a', 1);`, []string{"Factory::share", `Illuminate\Contracts\Foundation\Application::make`}},
+		{`app(/* the factory */ 'view')->share('a', 1);`, []string{"Factory::share"}},
 		{`resolve(parameters: [], name: 'view')->share('a', 1);`, []string{"Factory::share"}},
 		{`view(data: [], view: 'a')->with('b');`, []string{"ViewPage::with", "Factory::make"}},
 		{`config(default: [], key: 'a');`, []string{"Config::get"}},
@@ -66,6 +67,8 @@ func TestContainerCalls(t *testing.T) {
 		{`$v = app('view'); foreach ($v->getShared() as $v) {}`, []string{"Factory::getShared"}},
 		{`$v = app('view'); unset($v['a']); $v->share('a', 1);`, []string{"Factory::share"}},
 		{`$v = app('view'); [$v->theme] = ['dark']; $v->share('a', 1);`, []string{"Factory::share"}},
+		{`$v = app('view'); foreach ($id as $v->theme) { $v->share('a', 1); }`, []string{"Factory::share"}},
+		{`$v = app('view'); foreach ($id as $v['a']) { $v->share('a', 1); }`, []string{"Factory::share"}},
 		{`$v = app('view'); $v->theme = &$id; $v->share('a', 1);`, []string{"Factory::share"}},
 		{`$v = app('view'); [$v => $w] = $id; $v->share('a', 1);`, []string{"Factory::share"}},
 		// Nothing tells the service, or the variable no longer holds it

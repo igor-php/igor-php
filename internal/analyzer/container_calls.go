@@ -277,14 +277,16 @@ func (v *PHPVisitor) serviceType(id string) string {
 // is omitted. Named arguments may come in any order: app(parameters: [], abstract: 'view').
 func (v *PHPVisitor) firstArgument(call *sitter.Node, param string) *sitter.Node {
 	args := call.ChildByFieldName("arguments")
+	seen := 0 // Not i: a comment is a named child too
 	for i := uint(0); args != nil && i < args.NamedChildCount(); i++ {
 		arg := args.NamedChild(i)
 		if arg.Kind() != "argument" || arg.NamedChildCount() == 0 {
 			continue
 		}
+		seen++
 		value, name := arg.NamedChild(arg.NamedChildCount()-1), arg.ChildByFieldName("name")
 		if name == nil {
-			if i == 0 && value.Kind() != "variadic_unpacking" {
+			if seen == 1 && value.Kind() != "variadic_unpacking" {
 				return value
 			}
 			continue
