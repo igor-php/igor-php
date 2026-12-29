@@ -145,6 +145,22 @@ func inRequestFindings(findings []symbol.Finding) []symbol.Finding {
 	return kept
 }
 
+// inRequestResults returns a copy of results with out-of-request findings stripped, omitting
+// files that have no in-request findings left. Used by --generate-baseline without --show-all.
+func inRequestResults(results []symbol.AuditStatus) []symbol.AuditStatus {
+	kept := make([]symbol.AuditStatus, 0, len(results))
+	for _, res := range results {
+		findings := inRequestFindings(res.Findings)
+		if len(findings) == 0 {
+			continue
+		}
+		copyRes := res
+		copyRes.Findings = findings
+		kept = append(kept, copyRes)
+	}
+	return kept
+}
+
 // foldedSummary counts the active out-of-request findings and lists their categories.
 func foldedSummary(results []symbol.AuditStatus) (int, []string) {
 	count := 0
