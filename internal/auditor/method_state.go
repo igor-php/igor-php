@@ -14,12 +14,45 @@ import (
 // maxStateNodes bounds the methods followed to decide one call: past it the call counts as a mutation.
 const maxStateNodes = 200
 
-// RecordClassShape stores what resolving a call on className needs: whether it is abstract and uses traits.
+// RecordClassShape stores what resolving a call on className needs: whether it is abstract or a
+// trait, the interfaces it implements, the traits it uses (with insteadof and as rules), and the
+// properties it declares.
 func (a *Auditor) RecordClassShape(className string, shape analyzer.ClassShape) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.classShapes == nil {
 		a.classShapes = make(map[string]analyzer.ClassShape)
+	}
+	if len(shape.Traits) > 0 {
+		traits := make([]string, len(shape.Traits))
+		for i, trait := range shape.Traits {
+			traits[i] = normalizeClassName(trait)
+		}
+		shape.Traits = traits
+	}
+	if len(shape.Insteadof) > 0 {
+		insteadof := make(map[string]string, len(shape.Insteadof))
+		for method, trait := range shape.Insteadof {
+			insteadof[strings.ToLower(method)] = normalizeClassName(trait)
+		}
+		shape.Insteadof = insteadof
+	}
+	if len(shape.Aliases) > 0 {
+		aliases := make(map[string]analyzer.TraitMethod, len(shape.Aliases))
+		for alias, target := range shape.Aliases {
+			aliases[strings.ToLower(alias)] = analyzer.TraitMethod{
+				Trait:  normalizeClassName(target.Trait),
+				Method: strings.ToLower(target.Method),
+			}
+		}
+		shape.Aliases = aliases
+	}
+	if len(shape.Properties) > 0 {
+		props := make(map[string]string, len(shape.Properties))
+		for prop, cls := range shape.Properties {
+			props[prop] = normalizeClassName(cls)
+		}
+		shape.Properties = props
 	}
 	a.classShapes[normalizeClassName(className)] = shape
 }
@@ -54,8 +87,8 @@ func (a *Auditor) RecordMethodState(className, methodName string, state analyzer
 
 // unreadDependencyHint replaces the advice of a dependency mutation finding when the called method
 // could not be read (a class igor does not audit, an interface or abstract class with no audited
-// implementation or with one that could not be read, a trait or magic method): its name is all
-// the finding rests on.
+// implementation or with one that could not be read, an unaudited trait, or a magic method): its
+// name is all the finding rests on.
 const unreadDependencyHint = "Igor could not read %s and goes by its name. If the method keeps nothing in the object (it only writes to a database, a cache or an API), add the finding to the baseline; if it changes the object, avoid the call at runtime or reset that state between requests."
 
 // overriddenDependencyHint replaces it when the method was read but a subclass that may override
@@ -96,11 +129,11 @@ func (a *Auditor) RecordSourceMarks(className string, marks analyzer.SourceMarks
 // ResolveDependencyMutations reads the method each dependency mutation finding calls, in the
 // audited sources: on the class the container injects, or on every audited class of the declared
 // type. The finding is removed when the method changes nothing, and when each change it makes is
-// dealt with in the class making it: reported there, or left alone on purpose (#[WorkerSafe], a
-// reset, a lazy initialization). It becomes a warning when one of those classes cannot be read (a
-// class igor does not audit, an interface nothing audited implements, a trait or magic method),
-// and stays an error for a change nothing reports where it happens. It reports whether it changed
-// anything.
+// dealt with in the class or trait making it: reported there, or left alone on purpose
+// (#[WorkerSafe], a reset, a lazy initialization). It becomes a warning when one of those classes
+// cannot be read (a class or trait igor does not audit, an interface nothing audited implements, or
+// a magic method), and stays an error for a change nothing reports where it happens. It reports
+// whether it changed anything.
 func (a *Auditor) ResolveDependencyMutations(results []symbol.AuditStatus) bool {
 	bound := a.bindDependencies(results)
 	a.mu.Lock()
@@ -337,7 +370,7 @@ func (a *Auditor) readCall(callee *symbol.CallRef, bound boundClass, sources map
 // not audit, or one that may not be an interface.
 func (a *Auditor) receivers(bound boundClass) []string {
 	shape, audited := a.classShapes[bound.class]
-	concrete := audited && !shape.Abstract
+	concrete := audited && !shape.Abstract && !shape.Trait
 	if bound.exact {
 		if concrete {
 			return []string{bound.class}
@@ -348,7 +381,7 @@ func (a *Auditor) receivers(bound boundClass) []string {
 	switch {
 	case concrete:
 		return append([]string{bound.class}, below...)
-	case audited || a.interfaceNames[bound.class]:
+	case (audited && !shape.Trait) || a.interfaceNames[bound.class]:
 		return below
 	}
 	return nil
@@ -364,6 +397,9 @@ func (a *Auditor) concreteSubtypes(class string) []string {
 			a.subtypes[parent] = append(a.subtypes[parent], child)
 		}
 		for child, shape := range a.classShapes {
+			if shape.Trait {
+				continue
+			}
 			for _, iface := range shape.Interfaces {
 				iface = normalizeClassName(iface)
 				a.subtypes[iface] = append(a.subtypes[iface], child)
@@ -388,7 +424,7 @@ func (a *Auditor) concreteSubtypes(class string) []string {
 			continue
 		}
 		visited[c] = true
-		if shape, audited := a.classShapes[c]; audited && !shape.Abstract {
+		if shape, audited := a.classShapes[c]; audited && !shape.Abstract && !shape.Trait {
 			found = append(found, c)
 		}
 		stack = append(stack, a.subtypes[c]...)
@@ -427,15 +463,15 @@ func (a *Auditor) readOn(receiver string, callee *symbol.CallRef, sources map[st
 			unread = callUnread
 		}
 
-		if shape, ok := a.classShapes[node.receiver]; !ok || shape.Abstract {
-			// An unaudited class, an interface or an abstract class: the instance may be a class
-			// whose method does something else
+		if shape, ok := a.classShapes[node.receiver]; !ok || shape.Abstract || shape.Trait {
+			// An unaudited class, an interface, a trait or an abstract class: the instance may be a
+			// class whose method does something else
 			return unread
 		}
 		if !node.exact && a.overriddenBelow(node.receiver, node.method) {
 			return callChanges
 		}
-		declaring, state, ok, stoppedAt := a.resolveMethodState(node.start, node.method)
+		declaring, owner, state, ok, stoppedAt := a.resolveMethodState(node.start, node.method)
 		if !ok && stoppedAt != "" && a.IsSafeNamespace(stoppedAt) && !analyzer.IsMutatorName(node.name) {
 			// $this->getEntityManager(), inherited from a Doctrine repository igor does not audit.
 			// An inherited add() (class Cart extends ArrayCollection) still counts: its name decides
@@ -448,7 +484,7 @@ func (a *Auditor) readOn(receiver string, callee *symbol.CallRef, sources map[st
 		if shared.hits(state) || (!node.argsOnly && !settled(marks, state)) {
 			return callChanges
 		}
-		if !a.pushCalls(node, declaring, state, shared, marks, push) {
+		if !a.pushCalls(node, owner, state, shared, marks, push) {
 			return callChanges
 		}
 	}
@@ -474,8 +510,10 @@ func settled(marks analyzer.SourceMarks, state analyzer.MethodState) bool {
 }
 
 // pushCalls queues the calls a method makes. It reports false when one of them cannot be followed
-// and its name suggests a change. marks are those of the class declaring the method.
-func (a *Auditor) pushCalls(node stateNode, declaring string, state analyzer.MethodState, shared sharedArgs, marks analyzer.SourceMarks, push func(stateNode)) bool {
+// and its name suggests a change. owner is the class declaring the method or using the trait that
+// declares it (from which self:: and parent:: resolve); marks are those of the class or trait
+// declaring the method body.
+func (a *Auditor) pushCalls(node stateNode, owner string, state analyzer.MethodState, shared sharedArgs, marks analyzer.SourceMarks, push func(stateNode)) bool {
 	for _, c := range state.SelfCalls {
 		args := shared.through(c.Args, node.argsOnly)
 		if node.argsOnly && args.none() {
@@ -483,8 +521,8 @@ func (a *Auditor) pushCalls(node stateNode, declaring string, state analyzer.Met
 		}
 		start := node.receiver
 		if c.Self {
-			// self::touch() runs the method as seen from the class declaring the caller
-			start = declaring
+			// self::touch() runs the method as seen from the class declaring or using the caller
+			start = owner
 		}
 		push(stateNode{node.receiver, start, strings.ToLower(c.Method), args.key(), c.Method, node.argsOnly, node.exact})
 	}
@@ -493,46 +531,123 @@ func (a *Auditor) pushCalls(node stateNode, declaring string, state analyzer.Met
 		if node.argsOnly && args.none() {
 			continue
 		}
-		parent := a.classParents[declaring]
+		parent := a.classParents[owner]
 		if parent == "" {
 			return false
 		}
 		push(stateNode{node.receiver, parent, strings.ToLower(c.Method), args.key(), c.Method, node.argsOnly, node.exact})
 	}
 	for _, dep := range state.DepCalls {
-		c := normalizeClassName(dep.Class)
-		if c != "" && a.IsSafeNamespace(c) {
-			// $this->connection->insert(): the injected dependency rule does not report a call on
-			// a class of a safe namespace, so it does not count one level down either
-			continue
+		if !a.pushDepCall(node, owner, dep, state.Pass, shared, marks, push) {
+			return false
 		}
-		// A call carrying a finding of the injected dependency rule, reported or silenced, answers
-		// for what the called method does: only the state handed down through it still matters.
-		// A call the rule leaves alone (a resettable dependency) has no finding to do so: the
-		// method is read in full
-		var mark analyzer.SourceMark
-		if marks.Pass == state.Pass {
-			mark = marks.Calls[analyzer.SourceCall{Start: dep.Start, Method: strings.ToLower(dep.Method)}]
-		}
-		argsOnly := node.argsOnly || mark >= analyzer.SourceAccepted
-		args := shared.through(dep.Args, argsOnly)
-		if argsOnly && args.none() {
-			continue
-		}
-		if _, audited := a.classShapes[c]; c == "" || !audited {
-			// Not readable: trust the method name
-			if dep.Mutator {
-				return false
-			}
-			continue
-		}
-		push(stateNode{c, c, strings.ToLower(dep.Method), args.key(), dep.Method, argsOnly, false})
 	}
 	return true
 }
 
+func (a *Auditor) pushDepCall(node stateNode, owner string, dep analyzer.MethodCallRef, pass uint64, shared sharedArgs, marks analyzer.SourceMarks, push func(stateNode)) bool {
+	c := normalizeClassName(dep.Class)
+	if c == "" && dep.Property != "" {
+		c = a.propertyClassOn(node.receiver, owner, dep.Property)
+	}
+	if c != "" && a.IsSafeNamespace(c) && !analyzer.IsPersistentFrameworkDepCall(c, dep.Method) {
+		// $this->connection->insert(): the injected dependency rule does not report a call on
+		// a class of a safe namespace, so it does not count one level down either
+		return true
+	}
+	// A call carrying a finding of the injected dependency rule, reported or silenced, answers
+	// for what the called method does: only the state handed down through it still matters.
+	// A call the rule leaves alone (a resettable dependency) has no finding to do so: the
+	// method is read in full
+	var mark analyzer.SourceMark
+	if marks.Pass == pass {
+		mark = marks.Calls[analyzer.SourceCall{Start: dep.Start, Method: strings.ToLower(dep.Method)}]
+	}
+	argsOnly := node.argsOnly || mark >= analyzer.SourceAccepted
+	args := shared.through(dep.Args, argsOnly)
+	if argsOnly && args.none() {
+		return true
+	}
+	if shape, audited := a.classShapes[c]; c == "" || !audited || shape.Trait {
+		// Not readable: trust the method name
+		return !dep.Mutator
+	}
+	push(stateNode{c, c, strings.ToLower(dep.Method), args.key(), dep.Method, argsOnly, false})
+	return true
+}
+
+// propertyClassOn resolves the single-class type of the property a method reads on an object of
+// class receiver, from the audited shapes. owner is the class declaring the method or using its
+// trait: when it declares the property as private, PHP reads that one, whatever a subclass declares.
+func (a *Auditor) propertyClassOn(receiver, owner, prop string) string {
+	if a.declaresPrivate(owner, prop, map[string]bool{}) {
+		receiver = owner
+	}
+	return a.propertyClassDepth(receiver, prop, map[string]bool{}, false)
+}
+
+// declaresPrivate reports whether class, or a trait it uses, declares prop as private.
+func (a *Auditor) declaresPrivate(class, prop string, visited map[string]bool) bool {
+	if visited[class] {
+		return false
+	}
+	visited[class] = true
+	shape := a.classShapes[class]
+	if _, declared := shape.Properties[prop]; declared {
+		return shape.PrivateProperties[prop]
+	}
+	for _, trait := range shape.Traits {
+		if a.declaresPrivate(trait, prop, visited) {
+			return true
+		}
+	}
+	return false
+}
+
+// propertyClassDepth looks prop up in class, its traits, then its parents. inherited is true in the
+// parents, where a private property is not the one the object's own class reads.
+func (a *Auditor) propertyClassDepth(class, prop string, visited map[string]bool, inherited bool) string {
+	if class == "" || visited[class] {
+		return ""
+	}
+	visited[class] = true
+	shape, ok := a.classShapes[class]
+	if !ok {
+		return ""
+	}
+	if t, declared := shape.Properties[prop]; declared && !(inherited && shape.PrivateProperties[prop]) {
+		return t
+	}
+	var found string
+	hasProp := false
+	for _, trait := range shape.Traits {
+		t := a.propertyClassDepth(trait, prop, visited, inherited)
+		if t == "" {
+			continue
+		}
+		if hasProp && !strings.EqualFold(t, found) {
+			return ""
+		}
+		found, hasProp = t, true
+	}
+	if hasProp {
+		return found
+	}
+	return a.propertyClassDepth(a.classParents[class], prop, visited, true)
+}
+
+type traitMethodKey struct {
+	trait, method string
+}
+
+type traitMethodResult struct {
+	declaring string
+	state     analyzer.MethodState
+	outcome   methodLookup
+}
+
 // overriddenBelow reports whether an audited subclass of class declares method, or uses a trait
-// that may.
+// that declares or may declare it.
 func (a *Auditor) overriddenBelow(class, method string) bool {
 	if a.subclasses == nil {
 		a.subclasses = make(map[string][]string)
@@ -541,6 +656,8 @@ func (a *Auditor) overriddenBelow(class, method string) bool {
 		}
 	}
 	visited := map[string]bool{class: true}
+	active := map[traitMethodKey]bool{}
+	memo := map[traitMethodKey]traitMethodResult{}
 	stack := append([]string(nil), a.subclasses[class]...)
 	for len(stack) > 0 {
 		c := stack[len(stack)-1]
@@ -549,7 +666,14 @@ func (a *Auditor) overriddenBelow(class, method string) bool {
 			continue
 		}
 		visited[c] = true
-		if _, ok := a.methodStates[c][method]; ok || a.classShapes[c].UsesTraits {
+		shape, audited := a.classShapes[c]
+		if !audited {
+			return true
+		}
+		if _, ok := a.methodStates[c][method]; ok {
+			return true
+		}
+		if a.resolveInTraits(&shape, method, active, memo).outcome != lookupAbsent {
 			return true
 		}
 		stack = append(stack, a.subclasses[c]...)
@@ -557,13 +681,16 @@ func (a *Auditor) overriddenBelow(class, method string) bool {
 	return false
 }
 
-// resolveMethodState finds the declaration of method on class or its parents. It gives up on a
-// class it has not audited and on a class using traits before the declaration is found, since a
-// trait method would take precedence over the parent's. stoppedAt names the class it has not
-// audited, when that is why it gave up and no audited class on the way declares __call(): a call
-// it does not find may then be one of the application's own magic methods.
-func (a *Auditor) resolveMethodState(class, method string) (declaring string, state analyzer.MethodState, ok bool, stoppedAt string) {
+// resolveMethodState finds the declaration of method on class, its traits, or its parents (following
+// PHP's precedence: class own method > trait method > parent method). declaring is the class or
+// trait whose body holds the method; owner is the class in the hierarchy that declares it or uses
+// the trait providing it. It gives up on a class or trait it has not audited. stoppedAt names the
+// unaudited parent class when that is why it gave up and no audited class or trait on the way
+// declares __call(): a call it does not find may then be one of the application's own magic methods.
+func (a *Auditor) resolveMethodState(class, method string) (declaring, owner string, state analyzer.MethodState, ok bool, stoppedAt string) {
 	visited := map[string]bool{}
+	active := map[traitMethodKey]bool{}
+	memo := map[traitMethodKey]traitMethodResult{}
 	magic := false
 	for class != "" && !visited[class] {
 		visited[class] = true
@@ -571,20 +698,87 @@ func (a *Auditor) resolveMethodState(class, method string) (declaring string, st
 		if !audited {
 			if magic {
 				// An inherited method wins over __call(), but this one may not exist up there
-				return "", analyzer.MethodState{}, false, ""
+				return "", "", analyzer.MethodState{}, false, ""
 			}
-			return "", analyzer.MethodState{}, false, class
+			return "", "", analyzer.MethodState{}, false, class
 		}
 		if state, found := a.methodStates[class][method]; found {
-			return class, state, true, ""
+			return class, class, state, true, ""
 		}
-		if shape.UsesTraits {
-			return "", analyzer.MethodState{}, false, ""
+		traitRes := a.resolveInTraits(&shape, method, active, memo)
+		switch traitRes.outcome {
+		case lookupFound:
+			return traitRes.declaring, class, traitRes.state, true, ""
+		case lookupUnreadable:
+			return "", "", analyzer.MethodState{}, false, ""
 		}
-		if _, declared := a.methodStates[class]["__call"]; declared {
-			magic = true
+		if !magic {
+			if _, declared := a.methodStates[class]["__call"]; declared {
+				magic = true
+			} else if a.resolveInTraits(&shape, "__call", active, memo).outcome != lookupAbsent {
+				magic = true
+			}
 		}
 		class = a.classParents[class]
 	}
-	return "", analyzer.MethodState{}, false, ""
+	return "", "", analyzer.MethodState{}, false, ""
+}
+
+// resolveInTraits looks method up in the traits used by shape, applying any as aliases and
+// insteadof conflict rules.
+func (a *Auditor) resolveInTraits(shape *analyzer.ClassShape, method string, active map[traitMethodKey]bool, memo map[traitMethodKey]traitMethodResult) traitMethodResult {
+	if len(shape.Traits) == 0 {
+		return traitMethodResult{outcome: lookupAbsent}
+	}
+	traits, target := shape.Traits, method
+	if alias, ok := shape.Aliases[method]; ok {
+		target = alias.Method
+		if alias.Trait != "" {
+			traits = []string{alias.Trait}
+		} else if chosen, ok := shape.Insteadof[target]; ok {
+			traits = []string{chosen}
+		}
+	} else if chosen, ok := shape.Insteadof[method]; ok {
+		traits = []string{chosen}
+	}
+
+	found := traitMethodResult{outcome: lookupAbsent}
+	for _, trait := range traits {
+		res := a.resolveTraitMethodState(trait, target, active, memo)
+		switch res.outcome {
+		case lookupUnreadable:
+			return traitMethodResult{outcome: lookupUnreadable}
+		case lookupFound:
+			if found.outcome == lookupFound && found.declaring != res.declaring {
+				return traitMethodResult{outcome: lookupUnreadable}
+			}
+			found = res
+		}
+	}
+	return found
+}
+
+// resolveTraitMethodState looks method up on trait itself, then in the traits it uses.
+func (a *Auditor) resolveTraitMethodState(trait, method string, active map[traitMethodKey]bool, memo map[traitMethodKey]traitMethodResult) traitMethodResult {
+	key := traitMethodKey{trait: trait, method: method}
+	if cached, ok := memo[key]; ok {
+		return cached
+	}
+	if active[key] {
+		return traitMethodResult{outcome: lookupAbsent}
+	}
+	shape, audited := a.classShapes[trait]
+	if !audited {
+		return traitMethodResult{outcome: lookupUnreadable}
+	}
+	if state, found := a.methodStates[trait][method]; found {
+		res := traitMethodResult{declaring: trait, state: state, outcome: lookupFound}
+		memo[key] = res
+		return res
+	}
+	active[key] = true
+	res := a.resolveInTraits(&shape, method, active, memo)
+	delete(active, key)
+	memo[key] = res
+	return res
 }

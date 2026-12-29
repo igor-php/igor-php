@@ -8,7 +8,7 @@ the finding is a false positive. Framework details: `symfony.md`, `laravel-octan
 
 **Messages**: `Mutation of state '<prop>' in <Class>::<method>()`,
 `Mutation of static state '<Class>::$<prop>' in ...`, `Mutation of global variable '<var>' in ...`,
-with `category: cache` when the write is keyed (`$this->cache[$key] = ...`, see `cache_key`).
+with `category: cache` when the write is a keyed memoization (`$this->cache[$key] = ...`, `??=`, or guarded by `isset()`, `array_key_exists()` or `?? null` compared with `null`, including nested `$this->prop[$key][] = ...`; see `cache_key`).
 
 **Why**: a shared service writes one of its properties (or a static) while serving a request. The
 value stays for the next requests. A write through a destructuring (`[$this->a, $this->b] = $row`,
@@ -66,11 +66,11 @@ An ERROR means igor read the method and found a change that nothing else reports
 
 A property the method binds to a local by reference is such a change: `$first = &$this->rows[0]` or `[&$first] = $this->rows`. The binding alone counts, whether or not the method then writes `$first`.
 
-A WARNING means igor could not read the method and goes by its name. That happens when the class is not audited (vendor code, or another file when igor audits a single file), when an interface or an abstract class has no audited implementation, when the method comes from a trait or an unread parent, or when a subclass igor could not read may override it. The advice names the method: read it yourself.
+A WARNING means igor could not read the method and goes by its name. That happens when the class is not audited (vendor code, or another file when igor audits a single file), when an interface or an abstract class has no audited implementation, when the method comes from an unaudited trait or parent, or when a subclass igor could not read may override it. The advice names the method: read it yourself.
 
 **False positive**: the dependency is reset between requests. Igor already ignores dependencies it knows are resettable (Symfony `kernel.reset`), but without the container map it cannot know.
 
-For a WARNING, the method may keep nothing in the object (it only writes to a database, a cache or an API). In that case, add the finding to the baseline. Calls on objects of a safe namespace (`$this->getEntityManager()->persist()`, an injected Doctrine `Connection`, the session or the current request reached from the `RequestStack`) never count, nor do calls on a `DateTimeImmutable` in the method igor reads.
+For a WARNING, the method may keep nothing in the object (it only writes to a database, a cache or an API). In that case, add the finding to the baseline. Calls on objects of a safe namespace that only touch per-request, query or UnitOfWork state (`$this->getEntityManager()->persist()`, an injected Doctrine `Connection`, the session or the current request reached from the `RequestStack`) never count, nor do calls on a `DateTimeImmutable` in the method igor reads; persistent mutations on shared framework singletons (Doctrine `FilterCollection`, `EventManager` and `Configuration`, `Twig\Environment`, `EventDispatcher`, `RequestContext`) stay errors unless restored in `finally`.
 
 ## DetectClosureStateLeak
 
@@ -106,18 +106,38 @@ cannot follow it to the end (a call on a returned object), mark it `#[WorkerSafe
 reason: igor then drops the finding at every call site, but still reports a closure the method, or
 a method it calls, provably stores. Otherwise add it to the baseline.
 
-## StaleDependency (Laravel)
+## StaleDependency
 
 **Messages**: `Property '<prop>' of <Class> keeps the HTTP request (...)`,
-`... keeps the application container (...)`, `... keeps the configuration repository (...)`.
+`... keeps the HTTP session (...)`, `... keeps the security token (...)`,
+`... keeps the authenticated user (...)`, `... keeps the application container (...)`,
+`... keeps the configuration repository (...)`,
+`Property '<prop>' of <Class> keeps a value from the HTTP request|the HTTP session|the security token|the authenticated user (...) across requests.`
 
-**Why**: Octane clones the request, container and config for every request, but a singleton built
-at boot keeps the first request's copy for the whole worker life.
+**Why**: a persistent service outlives a single request. Keeping a per-request object in a typed
+property or promoted parameter (`Request`, `SessionInterface`, `TokenInterface`, `UserInterface`,
+Laravel `Session` or `Authenticatable`, or Octane's cloned `Container` / `Config\Repository`)
+freezes the first request's instance on the singleton. Likewise, reading per-request state inside
+`__construct()` — via `RequestStack::getCurrentRequest()` / `getMainRequest()` /
+`getParentRequest()` / `getSession()`, `Security::getUser()` / `getToken()`,
+`TokenStorageInterface::getToken()`, or Laravel's `request()`, `session()`, `auth()->user()`,
+`auth()->id()` or the `Auth` facade — captures either `null` (when instantiated at worker boot) or the first request's
+value for every subsequent request.
 
-**Fix**: `request()`, `app()` or `config()` when the value is needed, pass the request to the
-method that uses it, or inject a closure (`fn () => app('request')`). With Octane, making the
-service `scoped()` also works, but only if no persistent singleton keeps it: see
-`laravel-octane.md`.
+**Fix**:
+- **Symfony**: inject and store `RequestStack`, `Security`, or `TokenStorageInterface` itself, and
+  call `getCurrentRequest()`, `getSession()`, `getUser()`, or `getToken()` inside the method that
+  handles the request (or pass the value as a method argument).
+- **Laravel**: call `request()`, `session()`, `auth()->user()`, `auth()->id()`, `app()`, or
+  `config()` when the value is needed, pass the request/user to the method that uses it, or inject
+  a closure (`fn () => request()`). With Octane, making the service `scoped()` also works, but only
+  if no persistent singleton keeps it: see `laravel-octane.md`.
+
+**False positive**: the class is transient (`shared: false` in Symfony, `bind()` in Laravel) and
+scanned without the container map, or the value read at construction is intentionally fixed for the
+worker's lifetime (`#[WorkerSafe(reason: ...)]` on the property or constructor). Non-promoted
+per-request properties cleared in `reset()` on a resettable service (`ResetInterface` /
+`kernel.reset`) and never written in `__construct()` are already exempted.
 
 ## IncompleteReset
 
@@ -157,18 +177,51 @@ try {
 **Fix**: clear the property at the start of the collecting event (`onFlush`, `preFlush`), or also
 in `onClear`, or make the listener resettable (`ResetInterface` + `kernel.reset`).
 
+## DoctrineEntityState (Symfony / Doctrine)
+
+**Message**: `Property '<prop>' of <Class> keeps a Doctrine entity (<EntityClass>) across requests, which becomes detached after EntityManager::clear().`
+when only the constructor sets the property, `Mutation of state '<prop>' in <Class>::<method>()` (the
+`StateMutation` message, with this `rule_id`) on each write otherwise.
+
+**Why**: `DoctrineBundle` calls `EntityManager::clear()` after every request in worker mode. Any
+`#[ORM\Entity]` / `@ORM\Entity` instance retained in a shared service property (directly, via
+constructor promotion, or inside a `@var` typed array/collection) becomes detached on the next
+request: lazy-loaded associations fail on uninitialized proxies, and associating the cached entity
+with a newly persisted entity triggers `ORMInvalidArgumentException: A new entity was found through
+the relationship...`.
+
+**Fix**: store the scalar entity identifier (`int`, `string`, `Uuid`) instead of the entity
+instance, and call `$em->find()` or `$em->getReference()` per request when needed; or implement
+`ResetInterface` (tagged `kernel.reset`) and clear the property in `reset()`.
+
+**False positive**: an intentionally detached, read-only lookup object with no lazy proxies and
+never passed back to Doctrine (`#[WorkerSafe(reason: ...)]` on the property).
+
 ## ProcessStateMutation
 
 **Messages**: `Function '<fn>' modifies the global PHP process ...` (`date_default_timezone_set`,
 `setlocale`, `ini_set`, `chdir`, `umask`, `mb_internal_encoding`, `gc_disable`, `set_error_handler`...),
-`Method 'Locale::setDefault' modifies ...` (and `locale_set_default()`).
+`Function '<fn>' directly mutates SAPI HTTP ...` (`header`, `header_remove`, `http_response_code`,
+`setcookie`, `setrawcookie`), `Function '<fn>' registers|unregisters|modifies ... stream ...`
+(`stream_wrapper_register`, `stream_wrapper_unregister`, `stream_context_set_default`),
+`Function 'libxml_use_internal_errors' modifies the global libxml error buffer.`,
+`Function 'ob_start' opens an output buffer on the worker process.`,
+`Method 'Locale::setDefault'|'Carbon::setTestNow'|'CarbonImmutable::setTestNow'|'Carbon::setLocale'|'CarbonImmutable::setLocale'|'Date::setTestNow'|'Date::setLocale'|'Clock::set' modifies ...`
+(and `locale_set_default()`).
 
-**Why**: the PHP process is shared by every request of the worker.
+**Why**: the PHP process, its SAPI output headers/cookies/buffers, libxml error state, stream
+wrappers, and global clocks/locales are shared by every request of the worker.
 
 **Fix**: pass the value explicitly (`new \DateTimeZone(...)`, `mb_strlen($s, 'UTF-8')`, a locale
-given to `NumberFormatter`/`IntlDateFormatter`, absolute paths, `chmod()`), set it once in configuration (`php.ini`, FrankenPHP `php_ini`), or restore
-the previous value in `finally`: `restore_error_handler()` after `set_error_handler()`, and for
-`ini_set()` the value it returned (`$previous = ini_set('x', $v); try { ... } finally { if ($previous !== false) { ini_set('x', $previous); } }`).
+given to `NumberFormatter`/`IntlDateFormatter` or per-instance `->locale($locale)`, `ClockInterface`
+instead of `Clock::set()`/`Carbon::setTestNow()`, `$response->headers->setCookie()` /
+`$response->cookie()`, `stream_context_create()`, absolute paths, `chmod()`), set it once at boot
+or in configuration (`php.ini`, FrankenPHP `php_ini`), or clean up / restore the previous value in
+`finally`:
+- `libxml_use_internal_errors`: `$prev = libxml_use_internal_errors(true); try { ... } finally { libxml_clear_errors(); libxml_use_internal_errors($prev); }` (exempted automatically; 0-arg getter `libxml_use_internal_errors()` is also safe);
+- `ob_start`: close the buffer with `ob_end_clean()`, `ob_get_clean()`, `ob_end_flush()`, or `ob_get_flush()` inside `finally` so an exception cannot leave an open buffer on the worker (exempted automatically, as is a buffer closed in the same block after nothing but `echo` and builtin output functions);
+- `Carbon::setTestNow`: reset with `Carbon::setTestNow()` or `Carbon::setTestNow(null)` in `finally` (exempted automatically);
+- `restore_error_handler()` after `set_error_handler()`, and for `ini_set()` the value it returned (`$previous = ini_set('x', $v); try { ... } finally { if ($previous !== false) { ini_set('x', $previous); } }`).
 Not `ini_restore()`: it goes back to the startup value, not to the value set before.
 
 **False positive**: the call runs only at boot (kernel boot, service provider `register()`) with a
@@ -180,6 +233,14 @@ constant value.
 
 **Fix**: a property of the (reset) service, or a real cache. Acceptable only for a bounded
 memoization independent of the request.
+
+**False positive**: Igor already leaves alone a local `static` inside a closure the function returns
+directly, a read-only constant lookup table (`static $map = ['a' => 1]; return $map[$k] ?? null;`),
+and a lazy initialization built only from constants (`$parser ??= new Parser()`, `if (!$parser)` /
+`if ($parser === null)`, or after `if ($parser) { return $parser; }`) whose class is readable and
+declares no property, itself or through its traits and parents. An object that has properties stays
+reported: check that nothing changes them and that its constructor reads neither the clock nor the
+current user, then use the baseline.
 
 ## SuperglobalsUsage
 
@@ -206,3 +267,29 @@ Binding a local to `$_ENV` by reference is a write: `$env = &$_ENV`, or a destru
 
 **Fix**: move the cleanup to a reset (`ResetInterface`, Octane listener), to `kernel.terminate`, or
 to a `finally` in the method that opens the resource.
+
+## TempFileLeak
+
+**Messages**: `Temporary file created with 'tempnam' ... is not guaranteed to be deleted after the request.`,
+`Temporary file written via '<fn>' ... under sys_get_temp_dir() is not guaranteed to be deleted after the request.`
+
+**Why**: unlike `tmpfile()`, files created with `tempnam()` or written under `sys_get_temp_dir()`
+(`file_put_contents()`, `fopen(..., 'w'|'a'|'x'|'c')`, `copy()`, `touch()`) are not automatically
+removed when the request finishes. In a long-running FrankenPHP worker (especially inside a
+container with a tmpfs or small overlay `/tmp`), uncleaned temporary files accumulate across
+requests until disk space or inodes run out. An `unlink($path)` outside `finally` is skipped
+whenever an exception escapes between creation and cleanup. Igor checks every way out of the method:
+look for the branch, the `return` or the loop iteration that skips the cleanup. A fixed name, a
+`rename()` out of the temporary directory, and a private method returning the path are not reported.
+
+**Fix**:
+1. Wrap the work in `try { ... } finally { if ($path && file_exists($path)) { @unlink($path); } }`
+   (or `$this->filesystem->remove($path)` in Symfony, `File::delete($path)` in Laravel).
+2. When streaming or returning a download response, return `(new BinaryFileResponse($path))->deleteFileAfterSend(true)`
+   (`$this->file($path)->deleteFileAfterSend(true)` in Symfony controllers,
+   `response()->download($path)->deleteFileAfterSend(true)` in Laravel).
+3. When no filesystem path is required, use `tmpfile()` or `fopen('php://temp', 'r+')` instead.
+
+**False positive**: the file is intentionally a shared on-disk cache with a bounded set of filenames,
+its path is kept in a property that `reset()` deletes, or it is handed to another component or async job responsible for deleting it. Mark the
+method `#[WorkerSafe(reason: ...)]` or add `// @igor-ignore`.

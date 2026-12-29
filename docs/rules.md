@@ -11,11 +11,13 @@ During its static analysis of shared/singleton services, Igor recursively scans 
 | [Missing Reset Tag](#missing-reset-tag-missingresettag) | `MissingResetTag` | 🔴 Critical |
 | [Unsafe State Restore](#unsafe-state-restore-unsafestaterestore) | `UnsafeStateRestore` | 🔴 Critical |
 | [Doctrine Flush State](#doctrine-flush-state-doctrineflushstate) | `DoctrineFlushState` | 🔴 Critical |
+| [Doctrine Entity State](#doctrine-entity-state-doctrineentitystate) | `DoctrineEntityState` | 🔴 Critical |
 | [Process State Mutation](#process-state-mutation-processstatemutation) | `ProcessStateMutation` | 🟡 Warning |
 | [Local Static Variable](#local-static-variable-localstaticvariable) | `LocalStaticVariable` | 🔴 Critical |
 | [PHP Superglobals](#php-superglobals-superglobalsusage) | `SuperglobalsUsage` | 🟡 Warning |
 | [Process Termination](#process-termination-executionterminator) | `ExecutionTerminator` | 🔴 Critical |
 | [Shared Service Lifecycle](#shared-service-lifecycle-magicmethoddestruct) | `MagicMethodDestruct` | 🔴 Critical |
+| [Temporary File Leak](#temporary-file-leak-tempfileleak) | `TempFileLeak` | 🟡 Warning |
 
 Igor also recognizes [patterns that are safe](#patterns-igor-knows-are-safe) and does not report them.
 
@@ -34,7 +36,7 @@ $entityManager->getFilters()->disable('softdeleteable');
 
 The method name is only a first guess. Igor reads the called method and the methods it calls in turn, and keeps the error only for a change that nothing else reports.
 
-Igor reads the method on the class the container injects into the caller, so a property typed with an interface is read through the service behind it. Without a container map, or when the container has no service for that type, igor reads every audited class of the declared type (the class itself, its subclasses, the implementations of an interface) and keeps the worst answer.
+Igor reads the method on the class the container injects into the caller (including methods declared on audited traits, with `insteadof` and `as` aliases), so a property typed with an interface is read through the service behind it. Without a container map, or when the container has no service for that type, igor reads every audited class of the declared type (the class itself, its subclasses, the implementations of an interface) and keeps the worst answer.
 
 | What the method does | Finding |
 | :--- | :--- |
@@ -47,7 +49,7 @@ Igor checks each write on its own: a finding that sits next to it for something 
 
 A local bound to a property by reference is a change that nothing reports where it happens. That covers `$first = &$this->rows[0]` and a destructuring by reference: `[&$first] = $this->rows`, `list()`, keyed and nested forms, on a static property too. The binding alone counts: whatever is written to `$first` afterwards is written to the property. A call to that method from another service stays an error.
 
-A method cannot be read when its class is not audited: a vendor class outside the safe namespaces, an excluded file, or the other files of the project when igor [audits a single file](usage.md). The same goes for an interface or an abstract class with no audited implementation, for a method that comes from a trait or from a parent igor does not read, and for a caller that receives several services of the same type.
+A method cannot be read when its class is not audited: a vendor class outside the safe namespaces, an excluded file, or the other files of the project when igor [audits a single file](usage.md). The same goes for an interface or an abstract class with no audited implementation, for a method that comes from an unaudited trait or parent, and for a caller that receives several services of the same type.
 
 A subclass that overrides the method is read like any other class. The warning only remains when igor cannot read that subclass, and its advice says so.
 
@@ -55,7 +57,7 @@ The advice of the warning names the method to check. If it keeps nothing in the 
 
 Calls with no method to name stay errors: an untyped property, a receiver returned by a getter (`$this->registry->current()->setName()`), a local reference.
 
-Calls on objects of a safe namespace never count, in the called method as at the first level. That covers a property (`$this->connection->insert()`), a getter (`$this->getEntityManager()->persist()`), a property of such an object whose declared type is in a safe namespace too (`$this->requestStack->getCurrentRequest()->attributes->set()`) and a local variable that only ever holds one (`$session = $this->requestStack->getSession(); $session->set()`).
+Calls on objects of a safe namespace never count when they only touch per-request, query or UnitOfWork state, in the called method as at the first level. That covers a property (`$this->connection->insert()`), a getter (`$this->getEntityManager()->persist()`), a property of such an object whose declared type is in a safe namespace too (`$this->requestStack->getCurrentRequest()->attributes->set()`), a local variable that only ever holds one (`$session = $this->requestStack->getSession(); $session->set()`) and chained calls on such a local variable (`$em = $this->getEntityManager(); $query = $em->createQuery($dql); $query->setParameter(...)`). When native PHP property or return types are omitted (as in Doctrine ORM 2), Igor falls back to `@var` and `@return` (including `@phpstan-*` and `@psalm-*`) PHPDoc annotations to resolve those types. A PHPDoc type only counts when it names one class (`Query`, `Cache|null`) or values without a class (`int|string`): a union with a class, an intersection, `mixed`, `object` or a `@template` says nothing about the object, and the type stays unknown. Persistent runtime mutations on shared framework singletons — Doctrine's `FilterCollection`, `EventManager` and `Configuration`, `Twig\Environment`, Symfony's `EventDispatcher` (`addListener`, `addSubscriber`, `removeListener`, `removeSubscriber`) and `RequestContext` — are still reported as errors unless undone in `finally`: a filter turned off then on again (`try { $filters->disable('x'); ... } finally { $filters->enable('x'); }`), a filter turned on only when `$filters->isEnabled('x')` said it was off, then turned off under the same test, or a saved value written back (`$context->setHost($old['host'])`).
 
 In the called method, calls on a `DateTimeImmutable` never count either: `add()` or `setTime()` return another object.
 
@@ -125,14 +127,38 @@ An entry written through the local (`$item[] = $line`) counts too, because igor 
 
 A destructuring that writes a property or an entry counts as the plain assignment does. `[$item->active, $item->label] = $row` through such a local makes the method count as changing state, like `$item->active = false`. `[$person->first, $person->last] = explode(' ', $name, 2)` is a change to the `$person` parameter. A property of an object the method built (`$fresh = new Item()`) and an entry of an array parameter passed by value (`[$options['tmp']] = [1]`) change nothing shared.
 
+Keyed memoization writes to `$this->prop[$key]` or `self::$prop[$key]` (including nested list population `$this->prop[$key][] = ...`) keep their `StateMutation` finding and carry `category: cache` with `cache_key` when the property name contains `cache` or `memo`, when the entry is computed once with `??=`, or when the method checks for the entry first and returns it. The check is an `isset()`, an `array_key_exists()`, or a comparison of `$this->prop[$key] ?? null` with `null`, on the entry or on the local that holds it:
+
+```php
+$rate = $this->rates[$currency] ?? null;
+if ($rate !== null) {
+    return $rate;
+}
+
+return $this->rates[$currency] = $this->fetch($currency); // category: cache
+```
+
+The category goes away when `$currency` (or what it is read from, `$row['currency']`) changes between the check and the write, and when the method updates the entry before returning it: that is a counter or a list, not a cache.
+
 ### Stale Request Dependency (`StaleDependency`)
 
 **Impact:** 🔴 Critical
 
-A persistent service keeps, in a typed property or a promoted constructor parameter, an object that belongs to one request: the HTTP `Request` (Laravel or Symfony), or the Laravel container or config repository that Octane clones for every request. The service keeps the first request's copy for the whole worker life.
+A persistent service keeps, in a typed property or a promoted constructor parameter, an object that belongs to one request: the HTTP request (`Symfony\Component\HttpFoundation\Request`, `Illuminate\Http\Request`), the session (`SessionInterface` and `Session` in Symfony, `Illuminate\Contracts\Session\Session` and `Illuminate\Session\Store` in Laravel), the security token or authenticated user (`TokenInterface`, `UserInterface`, `Authenticatable`), or the Laravel container or config repository that Octane clones for every request. The service keeps the first request's copy for the whole worker life.
+
+Igor also reports constructor assignments (`$this->prop = ...` in `__construct()`) that extract per-request values from `RequestStack` (`getCurrentRequest()`, `getMainRequest()`, `getParentRequest()`, `getSession()`), `Security` (`getUser()`, `getToken()`), `TokenStorageInterface` (`getToken()`), or Laravel's `request()`, `session()`, `auth()->user()`, and `auth()->id()` helpers and the `Auth` facade — including values chained from them (`$requestStack->getCurrentRequest()?->getLocale()`). Depending on when the container builds the service, the property stays `null` (built at worker boot) or keeps the first request's value for every following request.
+
+Without a container map, igor cannot tell a service from a value object, so an event or a DTO that carries the user (`new UserLoggedIn($user)`) is reported too.
+
+A non-promoted, non-`readonly` property of a resettable service (`ResetInterface` / `kernel.reset`) that is not written in `__construct()` and is unconditionally cleared (`null`, `[]`, `''`) in `reset()` is not reported.
 
 ```php
 public function __construct(private Request $request) {}
+
+public function __construct(RequestStack $requestStack)
+{
+    $this->locale = $requestStack->getCurrentRequest()?->getLocale() ?? 'en';
+}
 ```
 
 ### Reset Interface (`IncompleteReset`)
@@ -182,16 +208,39 @@ public function onFlush($args) { $this->pending[] = $entity; }
 public function postFlush() { $this->pending = []; }
 ```
 
+### Doctrine Entity State (`DoctrineEntityState`)
+
+**Impact:** 🔴 Critical
+
+A shared service keeps a Doctrine ORM entity (`#[ORM\Entity]` or `@ORM\Entity`) across requests in a typed property, a promoted constructor parameter, or an array/collection typed via PHPDoc (`@var Organization[]`, `@var array<string, Organization>`), even when lazy-initialized with `$this->defaultOrg ??= $this->em->find(...)`. `DoctrineBundle` calls `EntityManager::clear()` between requests, which detaches every cached entity, breaks lazy-loading proxies, and causes `ORMInvalidArgumentException: A new entity was found through the relationship...` on subsequent flushes. Not reported when the service is resettable (`ResetInterface` tagged `kernel.reset`), non-shared, when the method puts the property back in a `finally` block, or when the property is marked `#[WorkerSafe]`.
+
+When a method writes the property, the finding is on that write, in place of the `StateMutation` one and with the same message (`Mutation of state 'defaultOrg' in ...`), so existing baselines keep matching. When only the constructor sets it, the finding is on the declaration, where `// @igor-ignore` silences it.
+
+```php
+private ?Organization $defaultOrg = null;
+```
+
+Igor recognizes an entity by its attribute or annotation, not by an XML, YAML or PHP mapping, and reads the type of the property: an untyped property without `@var` gets the usual `StateMutation` finding. Without a container map, igor cannot tell a DTO that carries an entity from a service: [exclude](configuration.md) the DTO directory, or run igor with the container.
+
 ### Process State Mutation (`ProcessStateMutation`)
 
 **Impact:** 🟡 Warning
 
-Functions modifying global PHP configuration or runtime behavior that persist across requests, including the default ICU locale (`Locale::setDefault()`, `locale_set_default()`).
+Functions and static methods modifying global PHP configuration, clocks, locales, SAPI HTTP output, stream registries, libxml error buffering, or output buffers that persist across requests on a worker:
+
+- **PHP runtime & locale**: `ini_set()`, `date_default_timezone_set()`, `putenv()`, `chdir()`, `umask()`, `setlocale()`, `locale_set_default()`, `Locale::setDefault()`, `mb_internal_encoding()`, `mb_regex_encoding()`, `bcscale()`, `error_reporting()`, `gc_disable()`, `set_error_handler()`, `set_exception_handler()`, `register_shutdown_function()`, `session_start()`, `session_destroy()`, `session_id()`;
+- **Clocks & Carbon locales**: `Carbon::setTestNow()`, `CarbonImmutable::setTestNow()`, `Carbon::setLocale()`, `CarbonImmutable::setLocale()`, `Illuminate\Support\Carbon::setTestNow()`, `Illuminate\Support\Carbon::setLocale()`, `Date::setTestNow()` and `Date::setLocale()` (Laravel facade), `Symfony\Component\Clock\Clock::set()`;
+- **Direct SAPI HTTP output**: `header()`, `header_remove()`, `http_response_code()`, `setcookie()`, `setrawcookie()`;
+- **Streams**: `stream_wrapper_register()`, `stream_wrapper_unregister()`, `stream_context_set_default()`;
+- **Libxml & output buffers**: `libxml_use_internal_errors($enable)` (the 0-argument getter `libxml_use_internal_errors()` is allowed) and `ob_start()` (unless the method always closes it, see [Patterns Igor knows are safe](#patterns-igor-knows-are-safe)).
 
 ```php
 date_default_timezone_set('UTC');
 ini_set('memory_limit', '256M');
 \Locale::setDefault('fr_FR');
+Carbon::setTestNow('2025-01-01');
+setcookie('theme', 'dark');
+ob_start();
 ```
 
 ### Local Static Variable (`LocalStaticVariable`)
@@ -203,6 +252,14 @@ Declaring local static variables inside methods, which persist across the PHP pr
 ```php
 static $counter = 0;
 ```
+
+Igor does not report a local `static` variable that cannot carry anything from one request to the next:
+
+- one declared inside a closure the function returns directly: each call creates a new closure with its own static variable;
+- a constant lookup table that is only read (`static $map = ['a' => 1]; return $map[$k] ?? null;`);
+- an object built once from constants (`$parser ??= new Parser()`, `if ($parser === null) { $parser = new Parser(); }`, or `if ($parser) { return $parser; } return $parser = new Parser();`), when igor can read its class and neither the class, its traits nor its parents declare or use a property. Nothing may depend on whether the object is already built: a flag (`if (!$done) { $this->log(); } $done ??= true;`) stays reported. An object with properties stays reported, even if nothing seems to change it: its name and its methods do not tell what it keeps. So does a class of PHP itself, such as `new \DateTimeImmutable()`, which freezes the time of the first call.
+
+The finding also stays when the variable is written again, unset, bound by reference, returned by reference, passed to a function or method other than the usual read-only PHP functions (the parameter may be taken by reference), or in scope of an `include`, an `eval()` or an `extract()`.
 
 ### PHP Superglobals (`SuperglobalsUsage`)
 
@@ -236,6 +293,34 @@ Declaring `__destruct()` magic method on shared/singleton services.
 public function __destruct() { ... }
 ```
 
+### Temporary File Leak (`TempFileLeak`)
+
+**Impact:** 🟡 Warning
+
+Creating a temporary file via `tempnam()` or writing a file under `sys_get_temp_dir()` (`file_put_contents()`, `fopen()` in `'w'`/`'a'`/`'x'`/`'c'` mode, `copy()`, `touch()`) during a request without guaranteed cleanup. Unlike `tmpfile()`, files created with `tempnam()` or written directly into the system temporary directory remain on disk when the request ends, filling `/tmp` across thousands of worker requests.
+
+```php
+$path = sprintf('%s/export_%s.csv', sys_get_temp_dir(), $id);
+file_put_contents($path, $csv);
+
+return new File($path);
+```
+
+When `$path = tempnam(...)` is followed by writes to `$path` (`file_put_contents($path, ...)`), Igor reports the uncleaned file once on `$path = tempnam(...)`. Purely reading from `sys_get_temp_dir()` (`file_get_contents()`, `is_file()`, `file_exists()`, `fopen($path, 'r')`) does not create a file and is never reported.
+
+Igor follows the file through the method and reports it when one way out leaves it on disk: a cleanup in one branch, on one of several `return`s, or for the last file of a loop only does not cover the others. It leaves the file alone when every way out does one of these:
+
+- a `finally` block deletes `$path` with `unlink($path)` (including `@unlink($path)` and `if (file_exists($path)) { unlink($path); }`), or with `remove()` or `delete()` on a filesystem (`Filesystem::remove($path)`, `File::delete($path)`);
+- the `try` body and a `catch (\Exception)` or `catch (\Throwable)` both delete it;
+- `unlink($path)` runs after calls that cannot throw (`file_put_contents()`, `mime_content_type()`), so nothing skips it;
+- `$path` is handed to `BinaryFileResponse` (`new BinaryFileResponse($path)`, `$this->file($path)`, `response()->download($path)`) with `->deleteFileAfterSend(true)`, or to a `StreamedResponse` (`response()->stream()`, `response()->streamDownload()`) whose callback deletes it;
+- `rename($path, $target)` moves it out of the temporary directory: writing a file and renaming it into place is an atomic write;
+- a private or protected method returns the path, or an object built around it: the caller, in the same class, owns the file. A public method that does the same is reported, since nothing tells its callers to delete the file.
+
+Several files are covered through the array that holds them: `$paths[] = $path`, then a `foreach` that deletes each entry, `array_map('unlink', $paths)` or `$filesystem->remove($paths)`.
+
+A path that is the same on every request (`sys_get_temp_dir() . '/app.lock'`) is not reported: the next request writes the same file. Symfony's `Filesystem::tempnam()` and `dumpFile()` count like `tempnam()` and `file_put_contents()`. Igor does not follow `SplFileObject`, `mkdir()` and `ZipArchive::open()`, nor a path kept in a property and deleted by another method.
+
 ## Patterns Igor knows are safe
 
 These writes are recognized automatically and never reported.
@@ -262,7 +347,12 @@ The same goes for the other balanced save/restore idioms:
 
 - a counter incremented by the method and decremented in `finally` (`++$this->depth; try { ... } finally { $this->depth--; }`, also through a key: `$this->depth[$fiber]--`);
 - a dependency setter called again in `finally` with the value read before (`$orig = $this->app->areExceptionsCaught(); $this->app->setCatchExceptions(false); try { ... } finally { $this->app->setCatchExceptions($orig); }`): no `DetectSingletonMutation` for that setter in the method;
-- a superglobal or `putenv()` value saved in a local and written back in `finally`: neither the save (`$prev = $_SERVER['X'] ?? null`) nor the restore (`$_SERVER['X'] = $prev`, `putenv('X='.$prev)`) is reported. The write the restore undoes still is, when it happens in another method.
+- a superglobal or `putenv()` value saved in a local and written back in `finally`: neither the save (`$prev = $_SERVER['X'] ?? null`) nor the restore (`$_SERVER['X'] = $prev`, `putenv('X='.$prev)`) is reported. The write the restore undoes still is, when it happens in another method;
+- `libxml_use_internal_errors` saved in a local and restored in `finally` (`$prev = libxml_use_internal_errors(true); try { ... } finally { libxml_clear_errors(); libxml_use_internal_errors($prev); }`);
+- `Carbon::setTestNow(...)` or `CarbonImmutable::setTestNow(...)` paired with `setTestNow()` or `setTestNow(null)` (or a `getTestNow()` value saved before) in `finally`;
+- `ob_start()` paired with `ob_end_clean()`, `ob_get_clean()`, `ob_end_flush()`, or `ob_get_flush()` in `finally`.
+
+For these last three, nothing that may throw runs between the change and its `try`: in `ob_start(); $this->prepare(); try { ... }`, an exception in `prepare()` leaves the buffer open. Nothing that may throw runs before the restore in the `finally` block either (`finally { $this->cleanup(); ob_end_clean(); }` stays reported), unless a `try` that catches `\Throwable` holds it. An `ob_start()` with a third argument stays reported: its flags may forbid closing the buffer. They need no `finally` when only quiet code separates the change from the restore, in the same block: `ob_start(); imagejpeg($image); return ob_get_clean();`, or `$prev = libxml_use_internal_errors(true); $xml = simplexml_load_string($text); libxml_use_internal_errors($prev);`. Quiet code is `echo` and the PHP functions that print or read without throwing. Igor takes the values they read as plain ones: it does not follow a `count()` or `__toString()` method that throws. A division by a variable may throw. A method call, an `include` or a function igor does not know may throw, so `ob_start(); include $template; return ob_get_clean();` stays reported. `ob_end_clean(); ob_start();` opens no additional buffer and is not reported.
 
 These restores must run on every path that needs them and write back the saved value unchanged. A `++` under an `if` paired with an unconditional `--`, a restore under an `if` that does not test the saved value (`if ($restore) { ... }`, only `\function_exists()` checks are allowed), and a changed value (`putenv('X='.$prev.'-x')`) keep their findings.
 
