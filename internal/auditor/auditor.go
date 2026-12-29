@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -996,7 +997,7 @@ func (a *Auditor) IsStatelessClass(className string) bool {
 		}
 		visited[c] = true
 		decl, ok := a.classDeclaration(c)
-		if !ok || len(decl.props) > 0 {
+		if !ok || len(decl.props) > 0 || decl.undeclaredProps {
 			return false
 		}
 		pending = append(pending, decl.traits...)
@@ -1061,6 +1062,9 @@ type classDecl struct {
 	props map[string]string
 	// privateProps are its private properties, which its subclasses do not inherit.
 	privateProps map[string]bool
+	// undeclaredProps is set when the code of a class that declares no property still uses one: PHP
+	// creates it on the first write.
+	undeclaredProps bool
 	// abstract is true for an interface or an abstract class: no object has exactly this type.
 	abstract bool
 	// supertypes are the interfaces it implements, and the interfaces an interface extends.
@@ -1140,12 +1144,35 @@ func (a *Auditor) parseClassDecl(className, filePath string) (classDecl, error) 
 }
 
 // readClassMembers reads the methods, properties and used traits of a class-like declaration.
+// ownMember matches $this->name with the character that follows, which is "(" for a method call, and
+// ownAlias a copy of $this, whose writes are not followed.
+var (
+	ownMember = regexp.MustCompile(`\$this\s*\??->\s*(\w*)\s*(.)`)
+	ownAlias  = regexp.MustCompile(`=\s*&?\s*\$this\s*[;,)\]]`)
+)
+
+// usesOwnProperty reports the code of a class that reads or writes a property of $this.
+func usesOwnProperty(code []byte) bool {
+	if ownAlias.Match(code) {
+		return true
+	}
+	for _, member := range ownMember.FindAllSubmatch(code, -1) {
+		if len(member[1]) == 0 || member[2][0] != '(' {
+			return true
+		}
+	}
+	return false
+}
+
 func readClassMembers(n *sitter.Node, content []byte, lines []string, namespace, className string, decl *classDecl) {
 	text := func(x *sitter.Node) string { return string(content[x.StartByte():x.EndByte()]) }
 	body := n.ChildByFieldName("body")
 	if body == nil {
 		return
 	}
+	defer func() {
+		decl.undeclaredProps = len(decl.props) == 0 && usesOwnProperty(content[body.StartByte():body.EndByte()])
+	}()
 	for i := uint(0); i < body.NamedChildCount(); i++ {
 		member := body.NamedChild(i)
 		switch member.Kind() {

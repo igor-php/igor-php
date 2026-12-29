@@ -1,6 +1,7 @@
 package analyzer
 
 import (
+	"math"
 	"strings"
 
 	sitter "github.com/tree-sitter/go-tree-sitter"
@@ -412,7 +413,7 @@ func (v *PHPVisitor) isStatelessLocalStatic(decl *sitter.Node) bool {
 		return false
 	}
 	if nullInit {
-		return scan.lazyWrites == 1
+		return scan.lazyWrites == 1 && v.sameInEveryCall(body, scan, varName)
 	}
 	return scan.lazyWrites == 0 && scan.reads > 0
 }
@@ -439,6 +440,44 @@ type staticVarScan struct {
 	ok         bool
 	lazyWrites int
 	reads      int
+	// write is the assignment that builds the value, firstRead where the variable is first read
+	write     *sitter.Node
+	firstRead uint
+}
+
+// sameInEveryCall reports a function that does the same thing in the first call, which builds the
+// value, as in the next ones: nothing reads the variable before the statement that builds it, and a
+// branch that returns on the way skips nothing but the same return.
+func (v *PHPVisitor) sameInEveryCall(body *sitter.Node, scan staticVarScan, varName string) bool {
+	stmt := scan.write
+	for stmt.Parent() != nil && !sameNode(stmt.Parent(), body) {
+		stmt = stmt.Parent()
+	}
+	start := stmt.StartByte()
+	guard := prevStatement(stmt)
+	guarded := stmt.Kind() != "if_statement" && guard != nil && guard.Kind() == "if_statement" &&
+		v.isInitializedGuard(guard.ChildByFieldName("condition"), varName)
+	if guarded {
+		start = guard.StartByte()
+	}
+	if scan.firstRead < start {
+		return false
+	}
+	after := nextStatement(stmt)
+	if after == nil || (!guarded && stmt.Kind() != "if_statement") {
+		return true
+	}
+	branches := stmt
+	if guarded {
+		branches = guard
+	}
+	same := true
+	walkSameScope(branches, func(n *sitter.Node) {
+		if n.Kind() == "return_statement" {
+			same = same && compactCode(v.getContent(n)) == compactCode(v.getContent(after))
+		}
+	})
+	return same
 }
 
 func enclosingFunctionForStatic(n *sitter.Node) *sitter.Node {
@@ -679,7 +718,7 @@ const maxStaticVarAliases = 32
 
 func (v *PHPVisitor) scanLocalStaticUses(body, decl *sitter.Node, varName string) staticVarScan {
 	tracked := v.collectStaticVarAliases(body, varName)
-	scan := staticVarScan{ok: len(tracked) <= maxStaticVarAliases}
+	scan := staticVarScan{ok: len(tracked) <= maxStaticVarAliases, firstRead: math.MaxUint}
 
 	var walk func(n *sitter.Node, active map[string]bool, inClosure bool)
 	walk = func(n *sitter.Node, active map[string]bool, inClosure bool) {
@@ -707,6 +746,7 @@ func (v *PHPVisitor) scanLocalStaticUses(body, decl *sitter.Node, varName string
 			}
 			if len(captured) > 0 {
 				scan.reads += len(captured)
+				scan.firstRead = min(scan.firstRead, n.StartByte())
 				walk(n.ChildByFieldName("body"), captured, true)
 			}
 			return
@@ -828,12 +868,14 @@ func (v *PHPVisitor) classifyStaticVarNode(curr, body, decl *sitter.Node, varNam
 		// Only a single write is exempt: stop at the second one, each reads the function again
 		scan.ok = scan.lazyWrites == 0
 		scan.lazyWrites++
+		scan.write = p
 	default:
 		if !v.isReadOnlyStaticUse(curr) {
 			scan.ok = false
 			return
 		}
 		scan.reads++
+		scan.firstRead = min(scan.firstRead, curr.StartByte())
 	}
 }
 
@@ -1141,13 +1183,10 @@ func (v *PHPVisitor) validUninitializedIf(ifStmt *sitter.Node, varName string) b
 }
 
 // hasEarlyReturnStaticGuard reports an assignment between an early return of the variable and the end
-// of the function. Nothing else may run there: the guard would skip it in the next requests.
+// of the function. Nothing runs in between: the guard would skip it in the next requests.
 func (v *PHPVisitor) hasEarlyReturnStaticGuard(assignStmt *sitter.Node, varName string) bool {
-	guard, after := prevStatement(assignStmt), nextStatement(assignStmt)
-	if guard == nil || (after != nil && !isReturnWithVarStmt(v, after, varName)) {
-		return false
-	}
-	return guard.Kind() == "if_statement" && !hasChildKind(guard, "else_clause") && !hasChildKind(guard, "else_if_clause") &&
+	guard := prevStatement(assignStmt)
+	return guard != nil && guard.Kind() == "if_statement" && !hasChildKind(guard, "else_clause") && !hasChildKind(guard, "else_if_clause") &&
 		v.isInitializedGuard(guard.ChildByFieldName("condition"), varName) && ifReturnsVar(v, guard.ChildByFieldName("body"), varName)
 }
 

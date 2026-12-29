@@ -228,6 +228,41 @@ final class StatelessLocalStatics
         return $done ??= true;
     }
 
+    public function arrayAsAFlag(string $message): array
+    {
+        static $done; // reported
+        if (!$done) {
+            error_log($message);
+        }
+
+        return $done ??= ['done'];
+    }
+
+    public function arrayAsAFlagAfterTheReturn(string $message): array
+    {
+        static $done; // reported
+        if (!$done) {
+            $done = ['done'];
+
+            return $done;
+        }
+        error_log($message);
+
+        return $done;
+    }
+
+    public function elseBuildsTheTable(): array
+    {
+        static $table; // not reported
+        if ($table) {
+            return $table;
+        } else {
+            $table = ['a' => 1];
+        }
+
+        return $table;
+    }
+
     public function skipsTheFirstCall(string $message): void
     {
         static $started; // reported
