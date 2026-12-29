@@ -2,6 +2,7 @@ package analyzer
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -193,6 +194,7 @@ func (v *PHPVisitor) walk(n *sitter.Node) {
 	v.leaveListenerForCallback(nodeType)
 	oldMutated, oldResetted, oldResetClassCalls, oldResetClassArgs := v.mutated, v.resetted, v.resetClassCalls, v.resetClassArgs
 	leaveGlobalScope := v.enterGlobalScope(n)
+	applyLocalType := func() {}
 
 	switch nodeType {
 	case "namespace_definition":
@@ -202,7 +204,7 @@ func (v *PHPVisitor) walk(n *sitter.Node) {
 	case "method_declaration", "function_definition":
 		v.handleMethodOrFunction(n, nodeType)
 	case "assignment_expression", "augmented_assignment_expression":
-		v.handleAssignment(n)
+		applyLocalType = v.deferLocalType(n, func() { v.handleAssignment(n) })
 		v.bindDestructuredGlobals(n)
 	case "update_expression", "foreach_statement":
 		v.handleMutation(n)
@@ -250,6 +252,7 @@ func (v *PHPVisitor) walk(n *sitter.Node) {
 	}
 	v.inEndOfRequestListener = oldEndOfRequest
 	leaveGlobalScope()
+	applyLocalType()
 }
 
 func (v *PHPVisitor) handleStaticVariableDeclaration(n *sitter.Node) {
@@ -273,22 +276,79 @@ func (v *PHPVisitor) handleTypeDeclaration(n *sitter.Node) {
 
 // enterGlobalScope gives each function its own set of `global` variables: `global $x;` binds $x in
 // that function only, and an arrow function captures the enclosing variables by value. A closure
-// keeps the ones it captures by reference (use (&$x)). The returned function restores the
-// enclosing set.
+// keeps the ones it captures by reference (use (&$x)). Its local variables have their own types.
+// The returned function restores the enclosing set and types.
 func (v *PHPVisitor) enterGlobalScope(n *sitter.Node) func() {
 	switch n.Kind() {
 	case "anonymous_function", "arrow_function", "function_definition", "method_declaration":
 	default:
 		return func() {}
 	}
-	enclosing := v.globalVars
+	enclosing, enclosingTypes := v.globalVars, v.localVarTypes
 	v.globalVars = v.globalsCapturedByReference(n, enclosing)
-	return func() { v.globalVars = enclosing }
+	v.localVarTypes = v.localTypesIn(n)
+	return func() {
+		for _, name := range v.capturedByReference(n) {
+			// The closure may have run or not: the variable has one type or the other
+			if v.localVarTypes[name] != enclosingTypes[name] {
+				delete(enclosingTypes, name)
+			}
+		}
+		v.globalVars, v.localVarTypes = enclosing, enclosingTypes
+	}
+}
+
+// localTypesIn copies the types of the local variables for a closure: what it assigns stays its
+// own, and its parameters hide the variables of the same name.
+func (v *PHPVisitor) localTypesIn(fn *sitter.Node) map[string]string {
+	types := maps.Clone(v.localVarTypes)
+	params := fn.ChildByFieldName("parameters")
+	for i := uint(0); params != nil && i < params.NamedChildCount(); i++ {
+		if name := params.NamedChild(i).ChildByFieldName("name"); name != nil {
+			delete(types, v.getContent(name))
+		}
+	}
+	return types
+}
+
+// deferLocalType runs handle, which records the type an assignment gives to a local variable, and
+// puts the previous type back: the right side still reads the old value. The returned function
+// applies the new type.
+func (v *PHPVisitor) deferLocalType(assignment *sitter.Node, handle func()) func() {
+	left := assignment.ChildByFieldName("left")
+	if left == nil || left.Kind() != "variable_name" {
+		handle()
+		return func() {}
+	}
+	local := v.getContent(left)
+	set := func(typeName string, known bool) {
+		if known {
+			v.localVarTypes[local] = typeName
+		} else {
+			delete(v.localVarTypes, local)
+		}
+	}
+	before, hadType := v.localVarTypes[local]
+	handle()
+	after, hasType := v.localVarTypes[local]
+	set(before, hadType)
+	return func() { set(after, hasType) }
 }
 
 // globalsCapturedByReference lists the enclosing global variables in the use (&$x) of a closure.
 func (v *PHPVisitor) globalsCapturedByReference(fn *sitter.Node, enclosing map[string]bool) map[string]bool {
 	captured := make(map[string]bool)
+	for _, name := range v.capturedByReference(fn) {
+		if enclosing[name] {
+			captured[name] = true
+		}
+	}
+	return captured
+}
+
+// capturedByReference lists the variables in the use (&$x) of a closure.
+func (v *PHPVisitor) capturedByReference(fn *sitter.Node) []string {
+	var captured []string
 	for i := uint(0); i < fn.NamedChildCount(); i++ {
 		clause := fn.NamedChild(i)
 		if clause.Kind() != "anonymous_function_use_clause" {
@@ -299,8 +359,8 @@ func (v *PHPVisitor) globalsCapturedByReference(fn *sitter.Node, enclosing map[s
 			if c.Kind() != "by_ref" {
 				continue
 			}
-			if name := lastNamedChild(c); name != nil && enclosing[v.getContent(name)] {
-				captured[v.getContent(name)] = true
+			if name := lastNamedChild(c); name != nil {
+				captured = append(captured, v.getContent(name))
 			}
 		}
 	}
@@ -1456,16 +1516,7 @@ func (v *PHPVisitor) handleAssignment(n *sitter.Node) {
 			leftLower := strings.ToLower(leftContent)
 			rightLower := strings.ToLower(rightContent)
 
-			// Resolve and track local variable type from property fetch on $this or variable assignment
-			if propName, ok := v.isPropertyFetchOnThis(right); ok {
-				if typeName, exists := v.propertyType(propName); exists {
-					v.localVarTypes[leftContent] = typeName
-				}
-			} else if right.Kind() == "variable" || right.Kind() == "variable_name" {
-				if typeName, exists := v.localVarTypes[rightContent]; exists {
-					v.localVarTypes[leftContent] = typeName
-				}
-			}
+			v.trackLocalType(leftContent, right, n.Kind() == "assignment_expression")
 
 			if v.isTransientOrEphemeral(leftContent, leftLower, rightLower, rightContent, right) {
 				return
@@ -1478,6 +1529,44 @@ func (v *PHPVisitor) handleAssignment(n *sitter.Node) {
 			}
 		}
 	}
+}
+
+// trackLocalType records the type an assignment gives to a local variable. After a plain one,
+// whatever the variable held before is gone, even when the new type is unknown.
+func (v *PHPVisitor) trackLocalType(local string, right *sitter.Node, plain bool) {
+	typeName := ""
+	switch right.Kind() {
+	case "member_access_expression":
+		if propName, ok := v.isPropertyFetchOnThis(right); ok {
+			typeName, _ = v.propertyType(propName)
+		}
+	case "variable_name":
+		typeName = v.localVarTypes[v.getContent(right)]
+	case "scoped_call_expression":
+		if retType := v.staticCallReturnType(right); retType != "" {
+			typeName = "\\" + retType
+		}
+	case "member_call_expression", "nullsafe_member_call_expression":
+		// isTransientOrEphemeral resolves the type of the call, which may need the one the variable
+		// has now: $rows = $rows->sort() mostly keeps it
+		if v.startsFrom(right, local) {
+			return
+		}
+	}
+	if plain {
+		delete(v.localVarTypes, local)
+	}
+	if typeName != "" {
+		v.localVarTypes[local] = typeName
+	}
+}
+
+// startsFrom reports a chain of method calls made on a local variable: $rows->sort()->map().
+func (v *PHPVisitor) startsFrom(call *sitter.Node, local string) bool {
+	for call != nil && (call.Kind() == "member_call_expression" || call.Kind() == "nullsafe_member_call_expression") {
+		call = call.ChildByFieldName("object")
+	}
+	return call != nil && v.getContent(call) == local
 }
 
 func isQueryBuilderOrExpression(leftLower, rightLower string) bool {
@@ -1577,7 +1666,38 @@ func (v *PHPVisitor) resolveReceiverType(n *sitter.Node) string {
 		}
 	}
 
+	// Case 4: static call, e.g. Rows::fromList()
+	if kind == "scoped_call_expression" {
+		return v.staticCallReturnType(n)
+	}
+
 	return ""
+}
+
+// staticCallReturnType returns the declared return type of Foo::method(), self::method() or
+// static::method(), or "" when it is unknown.
+func (v *PHPVisitor) staticCallReturnType(call *sitter.Node) string {
+	scope, name := call.ChildByFieldName("scope"), call.ChildByFieldName("name")
+	if v.engine == nil || scope == nil || name == nil || name.Kind() != "name" {
+		return ""
+	}
+	class := v.getContent(scope)
+	switch strings.ToLower(class) {
+	case "self", "static":
+		class = v.curClass
+		if v.namespace != "" {
+			class = v.namespace + "\\" + v.curClass
+		}
+	case "parent":
+		return ""
+	default:
+		if scope.Kind() != "name" && scope.Kind() != "qualified_name" {
+			// $class::method()
+			return ""
+		}
+		class = v.resolveFQCN(class)
+	}
+	return v.engine.GetMethodReturnType(class, v.getContent(name))
 }
 
 // isRightSideShared reports whether an assigned value is the shared service's own state: $this,
@@ -2125,6 +2245,8 @@ func (v *PHPVisitor) findClosures(node *sitter.Node, ref symbol.ClosureArgRef) {
 				v.findings[before].ClosureArg = &arg
 			}
 		}
+		// The closures in its body are passed to other calls, which are checked on their own
+		return
 	case "object_creation_expression":
 		// new ArrayModifier($source, ['rates' => $closure]): the constructor receives the closure,
 		// and the call receives the object
