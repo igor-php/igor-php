@@ -74,7 +74,7 @@ func TestResolveDependencyMutations_ReadsTheClassTheContainerInjects(t *testing.
 	paths := basketFiles(t)
 	service := func(id string) map[string]any { return map[string]any{"type": "service", "id": id} }
 	aud := NewAuditor(config.Config{})
-	aud.Symfony = &SymfonyBridge{
+	aud.Bridge = &bridgeBase{
 		Container: &symbol.SymfonyContainer{
 			Definitions: map[string]symbol.SymfonyService{
 				"basket.null":        {Class: `App\Shop\NullBasket`, Shared: true},

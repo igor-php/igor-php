@@ -24,18 +24,18 @@ const entryPointContainer = `{"definitions": {
 		{"name": "console.command"}]}
 }, "aliases": {"Vendor\\Routing\\RequestContextAwareInterface": "router"}}`
 
-func loadEntryPointContainer(t *testing.T, raw string) *SymfonyBridge {
+func loadEntryPointContainer(t *testing.T, raw string) *bridgeBase {
 	t.Helper()
 	var container symbol.SymfonyContainer
 	if err := json.Unmarshal([]byte(raw), &container); err != nil {
 		t.Fatal(err)
 	}
-	return &SymfonyBridge{Framework: FrameworkSymfony, Container: &container, ClassToFile: map[string]string{}}
+	return &bridgeBase{Framework: FrameworkSymfony, Container: &container, ClassToFile: map[string]string{}}
 }
 
 // auditEntryPointFixtures audits the entry point fixtures with the given bridge (nil: no framework)
 // and returns the reachability and entry point of each finding, by Class::method.
-func auditEntryPointFixtures(t *testing.T, bridge *SymfonyBridge) map[string][2]string {
+func auditEntryPointFixtures(t *testing.T, bridge *bridgeBase) map[string][2]string {
 	t.Helper()
 	aud := NewAuditor(config.Config{})
 	vendor := filepath.Join("..", "..", "test", "fixtures", "reachability_entry_vendor.php")
@@ -170,7 +170,8 @@ func TestRequestEntryPoints(t *testing.T) {
 			"implements": ["Symfony\\Component\\Messenger\\Middleware\\MiddlewareInterface"]}
 	}}`
 	aud := NewAuditor(config.Config{})
-	aud.Symfony = loadEntryPointContainer(t, raw)
+	bridge := loadEntryPointContainer(t, raw)
+	aud.Bridge = bridge
 
 	want := []EntryPoint{
 		{Class: `App\Controller`, Via: "controller", Context: ContextRequest},
@@ -196,13 +197,13 @@ func TestRequestEntryPoints(t *testing.T) {
 	}
 
 	// A Laravel map has no Symfony tags: they are not entry points there
-	aud.Symfony.Framework = FrameworkLaravel
+	bridge.Framework = FrameworkLaravel
 	if got := aud.requestEntryPoints(); got != nil {
 		t.Errorf("no Symfony entry points on Laravel, got %+v", got)
 	}
 
 	// Plain projects keep the walk from application code
-	aud.Symfony.Framework = ""
+	bridge.Framework = ""
 	if got := aud.requestEntryPoints(); got != nil {
 		t.Errorf("no entry points without a framework, got %+v", got)
 	}
@@ -249,8 +250,9 @@ func TestLaravelEntryPoints(t *testing.T) {
 		"command": {"class": "App\\Console\\Command", "tags": [{"name": "console.command"}, {"name": "igor.entrypoint"}]}
 	}}`
 	aud := NewAuditor(config.Config{})
-	aud.Symfony = loadEntryPointContainer(t, raw)
-	aud.Symfony.Framework = FrameworkLaravel
+	bridge := loadEntryPointContainer(t, raw)
+	aud.Bridge = bridge
+	bridge.Framework = FrameworkLaravel
 
 	want := []EntryPoint{
 		{Class: `App\Http\Controllers\OldController`, Via: "controller", Context: ContextRequest},

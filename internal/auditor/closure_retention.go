@@ -494,12 +494,12 @@ func (a *Auditor) declaresFunction(name string) bool {
 	if audited {
 		return true
 	}
-	if a.Symfony == nil || a.Symfony.Root == "" {
+	if a.Bridge == nil || a.Bridge.ProjectRoot() == "" {
 		return false
 	}
 	if functions == nil {
 		functions = map[string]bool{}
-		for _, path := range composerAutoloadFiles(a.Symfony.Root) {
+		for _, path := range composerAutoloadFiles(a.Bridge.ProjectRoot()) {
 			content, err := a.getFileContent(path)
 			if err != nil {
 				continue
@@ -578,7 +578,7 @@ func (a *Auditor) concreteClassFor(typeName, from string) (class string, exact b
 	if typeName == "" {
 		return "", false
 	}
-	if a.Symfony != nil && a.Symfony.Container != nil {
+	if a.Container() != nil {
 		defaultID, def, hasDefault := a.serviceBehind(typeName)
 		switch injected, verdict := a.injectedClass(typeName, from, defaultID); verdict {
 		case injectedKnown:
@@ -624,7 +624,7 @@ func (a *Auditor) injectedClass(typeName, from, defaultID string) (string, injec
 	from = normalizeClassName(from)
 	classes := map[string]string{}
 	unsure := false
-	for _, caller := range a.Symfony.Container.Definitions {
+	for _, caller := range a.Container().Definitions {
 		if from == "" || caller.IsExcluded() || !strings.EqualFold(normalizeClassName(caller.Class), from) {
 			continue
 		}
@@ -725,7 +725,7 @@ func (a *Auditor) isA(class, typeName string, visited map[string]bool) tri {
 // serviceBehind finds the definition a type hint or a service id resolves to, with its id:
 // through the aliases, then by id, then by class when a single service has it.
 func (a *Auditor) serviceBehind(name string) (string, symbol.SymfonyService, bool) {
-	defs := a.Symfony.Container.Definitions
+	defs := a.Container().Definitions
 	ids := a.resolveAliases(name)
 	for i := len(ids) - 1; i >= 0; i-- {
 		for id, def := range defs {
@@ -829,11 +829,11 @@ func (a *Auditor) classFile(class string) string {
 	if ok {
 		return path
 	}
-	if a.Symfony != nil {
-		if p, found := a.Symfony.ClassToFile[class]; found {
+	if a.Bridge != nil {
+		if p, found := a.Bridge.ClassFiles()[class]; found {
 			path = p
 		} else {
-			for name, p := range a.Symfony.ClassToFile {
+			for name, p := range a.Bridge.ClassFiles() {
 				if strings.ToLower(normalizeClassName(name)) == key {
 					path = p
 					break
@@ -911,12 +911,12 @@ func phpUnquote(s string) string {
 // composerClassFile locates class through the project's Composer autoloader: the class map,
 // then the longest PSR-4 prefix.
 func (a *Auditor) composerClassFile(class string) string {
-	if a.Symfony == nil || a.Symfony.Root == "" {
+	if a.Bridge == nil || a.Bridge.ProjectRoot() == "" {
 		return ""
 	}
 	a.mu.Lock()
 	if a.composer == nil {
-		a.composer = loadComposerAutoload(a.Symfony.Root)
+		a.composer = loadComposerAutoload(a.Bridge.ProjectRoot())
 	}
 	autoload := a.composer
 	a.mu.Unlock()

@@ -144,7 +144,7 @@ func runParallelAudit(auditList []symbol.AuditStatus, aud *auditor.Auditor) <-ch
 
 // detectFrameworkProject returns the Symfony or Laravel bridge of the project (nil for a plain scan) and,
 // when the Deep Audit of a detected framework could not start, why it fell back to a directory scan.
-func detectFrameworkProject(rootPath string, cfg config.Config) (*auditor.SymfonyBridge, string, error) {
+func detectFrameworkProject(rootPath string, cfg config.Config) (auditor.FrameworkBridge, string, error) {
 	sb, err := auditor.DetectSymfony(rootPath, cfg)
 	if err != nil {
 		if cfg.NoAgent {

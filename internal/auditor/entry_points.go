@@ -59,16 +59,16 @@ const entryTagController = "controller.service_arguments"
 // igor:dump tags. It returns nil without a framework map, where reachability keeps starting from
 // application code.
 func (a *Auditor) requestEntryPoints() []EntryPoint {
-	if a.Symfony == nil || a.Symfony.Container == nil {
+	if a.Container() == nil {
 		return nil
 	}
-	if a.Symfony.Framework != FrameworkSymfony && a.Symfony.Framework != FrameworkLaravel {
+	if a.Bridge.FrameworkName() != FrameworkSymfony && a.Bridge.FrameworkName() != FrameworkLaravel {
 		return nil
 	}
-	laravel := a.Symfony.Framework == FrameworkLaravel
+	laravel := a.Bridge.FrameworkName() == FrameworkLaravel
 
 	var entries []EntryPoint
-	for id, def := range a.Symfony.Container.Definitions {
+	for id, def := range a.Container().Definitions {
 		class := normalizeClassName(def.Class)
 		if class == "" || def.IsExcluded() || OutOfRequestCategory(id, def) != "" || isDevOnlyClass(class) {
 			continue
@@ -393,10 +393,10 @@ func (a *Auditor) nonPublicMethods(entries []EntryPoint) map[string]map[string]b
 // its $this->inner->handle() is typed with the interface, which resolves to the decorator itself.
 func (a *Auditor) decoratedClasses() map[string][]string {
 	decorated := make(map[string][]string)
-	if a.Symfony == nil || a.Symfony.Container == nil {
+	if a.Container() == nil {
 		return decorated
 	}
-	defs := a.Symfony.Container.Definitions
+	defs := a.Container().Definitions
 	for _, def := range defs {
 		if def.Decorates == "" || def.Class == "" {
 			continue

@@ -63,7 +63,7 @@ if ($argv[1] === 'debug:container') {
 	sb := auditor.NewSymfonyBridge(tmpDir, "bin/console", config.Config{NoAgent: true})
 	// Mock the container loading to avoid actual PHP execution issues in this test environment
 	_ = sb.LoadContainer("prod")
-	aud.Symfony = sb
+	aud.Bridge = sb
 
 	// Call collectFiles (this will print to stderr because of Verbose=true)
 	_ = collectFiles(tmpDir, cfg, aud)

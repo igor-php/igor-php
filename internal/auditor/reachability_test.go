@@ -279,7 +279,7 @@ abstract class BaseKernel extends Kernel
 	}
 
 	a := NewAuditor(config.Config{NoAgent: true})
-	a.Symfony = &SymfonyBridge{ClassToFile: map[string]string{`App\BaseKernel`: base}}
+	a.Bridge = &bridgeBase{ClassToFile: map[string]string{`App\BaseKernel`: base}}
 	// Only the audited file recorded its parent: App\BaseKernel is not part of the audit
 	a.RecordClassParent(`App\Kernel`, `App\BaseKernel`)
 

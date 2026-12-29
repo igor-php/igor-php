@@ -68,7 +68,7 @@ JSON);
 	if err != nil {
 		t.Fatalf("DetectLaravel failed: %v", err)
 	}
-	if b == nil || b.Framework != FrameworkLaravel {
+	if b == nil || b.FrameworkName() != FrameworkLaravel {
 		t.Fatalf("expected a Laravel bridge, got %+v", b)
 	}
 	if !b.IsSharedService("App\\Mailer") {
@@ -77,13 +77,13 @@ JSON);
 	if b.IsSharedService("App\\Uri") {
 		t.Error("App\\Uri is built per request and must not be audited as shared")
 	}
-	if got := b.Container.EntrypointFiles; len(got) != 1 || got[0] != "routes/web.php" {
+	if got := b.ServiceContainer().EntrypointFiles; len(got) != 1 || got[0] != "routes/web.php" {
 		t.Errorf("expected the closure route files to be loaded, got %v", got)
 	}
-	if got := b.Container.Warnings; len(got) != 1 {
+	if got := b.ServiceContainer().Warnings; len(got) != 1 {
 		t.Errorf("expected the exporter warnings to be loaded, got %v", got)
 	}
-	if got := b.ClassToFile["App\\Mailer"]; !strings.HasSuffix(filepath.ToSlash(got), "src/Mailer.php") {
+	if got := b.ClassFiles()["App\\Mailer"]; !strings.HasSuffix(filepath.ToSlash(got), "src/Mailer.php") {
 		t.Errorf("expected App\\Mailer to be located in src/Mailer.php, got %q", got)
 	}
 
@@ -135,7 +135,7 @@ func TestDetectLaravel_OctaneMissing(t *testing.T) {
 func TestUseFramework_LaravelSafeNamespaces(t *testing.T) {
 	t.Run("defaults skip the framework", func(t *testing.T) {
 		a := NewAuditor(config.DefaultConfig())
-		a.UseFramework(&SymfonyBridge{Framework: FrameworkLaravel})
+		a.UseFramework(&bridgeBase{Framework: FrameworkLaravel})
 		if !a.IsSafeNamespace("Illuminate\\View\\Factory") || !a.IsSafeNamespace("Laravel\\Octane\\Octane") {
 			t.Error("expected Illuminate\\ and Laravel\\ to be safe by default")
 		}
@@ -146,7 +146,7 @@ func TestUseFramework_LaravelSafeNamespaces(t *testing.T) {
 		cfg.SafeNamespaces = []string{"Psr\\"}
 		cfg.UserSafeNamespaces = true
 		a := NewAuditor(cfg)
-		a.UseFramework(&SymfonyBridge{Framework: FrameworkLaravel})
+		a.UseFramework(&bridgeBase{Framework: FrameworkLaravel})
 		if a.IsSafeNamespace("Illuminate\\View\\Factory") || a.IsSafeNamespace("Laravel\\Octane\\Octane") {
 			t.Errorf("expected the user's safe_namespaces to replace the Laravel defaults, got %v", a.Config.SafeNamespaces)
 		}
@@ -167,7 +167,7 @@ func TestUseFramework_InitConfigOnLaravelKeepsTheFrameworkSafe(t *testing.T) {
 		t.Fatal(err)
 	}
 	a := NewAuditor(config.LoadConfig(dir, ""))
-	a.UseFramework(&SymfonyBridge{Framework: FrameworkLaravel})
+	a.UseFramework(&bridgeBase{Framework: FrameworkLaravel})
 	if !a.IsSafeNamespace("Illuminate\\View\\Factory") || !a.IsSafeNamespace("Laravel\\Octane\\Octane") {
 		t.Errorf("expected Illuminate\\ and Laravel\\ to stay safe after igor init, got %v", a.Config.SafeNamespaces)
 	}

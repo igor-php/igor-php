@@ -114,7 +114,7 @@ type auditProject struct {
 	rootPath  string
 	nonShared analyzer.NonSharedServiceMap
 	aliases   analyzer.AliasesMap
-	bridge    *auditor.SymfonyBridge
+	bridge    auditor.FrameworkBridge
 	// degraded tells why the Deep Audit of a detected framework fell back to a directory scan, if it did.
 	degraded string
 }
@@ -159,7 +159,7 @@ func (p *auditProject) audit(cfg *config.Config, onCollected func(files int)) ([
 
 	// Flag the findings of code that never runs during a request; the CLI folds them
 	var extends func(class, ancestor string) bool
-	if p.bridge != nil && p.bridge.Framework == auditor.FrameworkSymfony {
+	if p.bridge != nil && p.bridge.FrameworkName() == auditor.FrameworkSymfony {
 		extends = aud.Extends
 	}
 	markOutOfRequest(results, extends)

@@ -182,7 +182,7 @@ class RelayController {
 }`,
 	})
 	aud := NewAuditor(config.Config{})
-	aud.Symfony = &SymfonyBridge{
+	aud.Bridge = &bridgeBase{
 		Container: &symbol.SymfonyContainer{Definitions: map[string]symbol.SymfonyService{
 			`App\Relay\Tracker`:              {Class: `App\Relay\Tracker`, Shared: true, Resettable: true},
 			`App\Relay\Relay`:                {Class: `App\Relay\Relay`, Shared: true},

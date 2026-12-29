@@ -191,7 +191,7 @@ func TestCollectFiles_SingleFile_SymfonySkippedCases(t *testing.T) {
 		// Reflection maps this class to another file than the one being edited
 		"App\\Service\\Moved": filepath.Join(tmpDir, "src", "Old", "Moved.php"),
 	}
-	aud.Symfony = bridge
+	aud.Bridge = bridge
 
 	cases := map[string]string{
 		"parent class in a safe namespace":    safeParent,

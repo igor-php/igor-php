@@ -106,12 +106,13 @@ func TestMarkReachability_FacadesAreLaravelOnly(t *testing.T) {
 }
 
 func TestServiceClass(t *testing.T) {
-	aud := NewAuditor(config.Config{})
-	aud.UseFramework(loadEntryPointContainer(t, `{"definitions": {
+	bridge := loadEntryPointContainer(t, `{"definitions": {
 		"billing": {"class": "App\\Billing", "shared": true},
 		"\\App\\Contracts\\Mailer": {"class": "App\\Mailer", "shared": false}
-	}, "aliases": {"App\\Contracts\\Billing": "billing.alias", "billing.alias": "billing", "loop.a": "loop.b", "loop.b": "loop.a"}}`))
-	aud.Symfony.Framework = FrameworkLaravel
+	}, "aliases": {"App\\Contracts\\Billing": "billing.alias", "billing.alias": "billing", "loop.a": "loop.b", "loop.b": "loop.a"}}`)
+	bridge.Framework = FrameworkLaravel
+	aud := NewAuditor(config.Config{})
+	aud.UseFramework(bridge)
 	for id, want := range map[string]string{
 		"billing":                `App\Billing`,
 		`\App\Contracts\Billing`: `App\Billing`,

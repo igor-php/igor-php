@@ -284,8 +284,8 @@ func (s *mcpServer) projectInfo(ctx context.Context, _ *mcp.CallToolRequest, in 
 	}
 	if b := project.bridge; b != nil {
 		out.DeepAudit = true
-		if b.Container != nil {
-			out.Services = len(b.Container.Definitions)
+		if container := b.ServiceContainer(); container != nil {
+			out.Services = len(container.Definitions)
 		}
 	}
 	out.Octane = requiresPackage(s.root, "laravel/octane")
@@ -625,18 +625,18 @@ func (s *mcpServer) explainAudited(res symbol.AuditStatus) explainedService {
 // such as non-shared services: the container builds a new one each time, so their state cannot leak.
 func (s *mcpServer) skippedServices(project *auditProject, name string, audited map[string]bool) []explainedService {
 	b := project.bridge
-	if b == nil || b.Container == nil {
+	if b == nil || b.ServiceContainer() == nil {
 		return nil
 	}
 	aud := auditor.NewAuditor(s.cfg)
 	aud.UseFramework(b)
 
 	var skipped []explainedService
-	for id, def := range b.Container.Definitions {
+	for id, def := range b.ServiceContainer().Definitions {
 		if audited[id] || (!strings.Contains(strings.ToLower(id), name) && !strings.Contains(strings.ToLower(def.Class), name)) {
 			continue
 		}
-		path, found := b.ClassToFile[def.Class]
+		path, found := b.ClassFiles()[def.Class]
 		if found && def.Shared && audited[filepath.Clean(path)] {
 			// Its file is audited under another service id
 			continue
@@ -754,9 +754,9 @@ func (s *mcpServer) auditWorkerPrompt(_ context.Context, req *mcp.GetPromptReque
 	}, nil
 }
 
-func frameworkName(b *auditor.SymfonyBridge) string {
+func frameworkName(b auditor.FrameworkBridge) string {
 	if b == nil {
 		return "none"
 	}
-	return b.Framework
+	return b.FrameworkName()
 }

@@ -159,7 +159,7 @@ class ResettableOrganizationManager implements ResetInterface
 
 	t.Run("Symfony container resolves excluded entities via Composer PSR-4", func(t *testing.T) {
 		aud := NewAuditor(config.DefaultConfig())
-		aud.Symfony = &SymfonyBridge{
+		aud.Bridge = &bridgeBase{
 			Root:      dir,
 			Framework: FrameworkSymfony,
 			Container: &symbol.SymfonyContainer{

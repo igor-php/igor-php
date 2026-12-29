@@ -88,7 +88,7 @@ class LetterController {
 	for _, class := range []string{`App\Post\SerialSource`, `App\Post\LetterDesk`, `App\Controller\LetterController`} {
 		shared[class] = symbol.SymfonyService{Class: class, Shared: true}
 	}
-	aud.Symfony = &SymfonyBridge{Container: &symbol.SymfonyContainer{Definitions: shared}, ClassToFile: map[string]string{
+	aud.Bridge = &bridgeBase{Container: &symbol.SymfonyContainer{Definitions: shared}, ClassToFile: map[string]string{
 		`App\Post\SerialSource`:           paths["SerialSource.php"],
 		`App\Post\Letter`:                 paths["Letter.php"],
 		`App\Post\LetterDesk`:             paths["LetterDesk.php"],
