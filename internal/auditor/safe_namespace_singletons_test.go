@@ -143,6 +143,10 @@ class TransientTenantHelper {
     public function setFilterOff(): void {
         $this->em->getFilters()->disable('softdeleteable');
     }
+    public function setFilterOffThroughLocal(): void {
+        $em = $this->em;
+        $em->getFilters()->disable('softdeleteable');
+    }
     public function setGlobalTenant(string $tenant): void {
         $this->twig->addGlobal('tenant', $tenant);
     }
@@ -225,6 +229,9 @@ class TenantController {
     }
     public function viaTransientHelperFilter(): void {
         $this->transientHelper->setFilterOff();
+    }
+    public function viaTransientHelperLocal(): void {
+        $this->transientHelper->setFilterOffThroughLocal();
     }
     public function viaTransientHelperTwig(): void {
         $this->transientHelper->setGlobalTenant('acme');
@@ -321,6 +328,7 @@ class TenantController {
 
 		// Transient helper methods: not reported on the transient helper itself, so propagated as ERROR on caller!
 		{"viaTransientHelperFilter", callError, "", "TransientTenantHelper::setFilterOff() mutates shared FilterCollection"},
+		{"viaTransientHelperLocal", callError, "", "a filter reached through a local EntityManager stays off too"},
 		{"viaTransientHelperTwig", callError, "", "TransientTenantHelper::setGlobalTenant() mutates shared Twig\\Environment"},
 		{"viaTransientHelperDispatcher", callError, "", "TransientTenantHelper::registerRuntimeListener() mutates shared EventDispatcher"},
 		{"viaTransientHelperRouter", callError, "", "TransientTenantHelper::setRouterHost() mutates shared RequestContext"},

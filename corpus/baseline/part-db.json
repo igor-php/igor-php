@@ -5,8 +5,8 @@
     "counts": {
         "DetectClosureStateLeak ERROR": 1,
         "DetectClosureStateLeak WARNING": 2,
-        "DetectSingletonMutation ERROR": 11,
-        "DetectSingletonMutation WARNING": 1,
+        "DetectSingletonMutation ERROR": 8,
+        "DetectSingletonMutation WARNING": 3,
         "DoctrineEntityState ERROR": 4,
         "ExecutionTerminator ERROR": 1,
         "IncompleteReset WARNING": 13,

@@ -33,6 +33,8 @@ type Auditor struct {
 	parentClassCache     map[string]string
 	// classDecls caches the parsed declarations read by the type lookups, by normalized class name.
 	classDecls map[string]classDecl
+	// checkedDecls are the classes that property_exists() and method_exists() conditions test.
+	checkedDecls map[string][]classDecl
 	// sharedTypes caches, by interface or abstract class, whether a shared service is of that type.
 	sharedTypes          map[string]bool
 	FileContentOverrides map[string][]byte
@@ -866,7 +868,8 @@ func (a *Auditor) getMethodReturnTypeWithDepth(className, methodName string, vis
 	if !ok {
 		return ""
 	}
-	if retType := decl.methods[methodName]; retType != "" {
+	if retType, declared := decl.methods[methodName]; declared {
+		// Declared here, typed or not: an override may not return what its parent's PHPDoc says
 		return retType
 	}
 	// A trait method takes precedence over the parent's
@@ -1018,8 +1021,9 @@ func isBuiltinType(t string) bool {
 }
 
 // parseMethodDeclaration returns the name of a method and its return type, resolved against the
-// namespace and the imports of the file declaring it (lines).
-func parseMethodDeclaration(node *sitter.Node, content []byte, lines []string, namespace, className string) (string, string) {
+// namespace and the imports of the file declaring it (lines). When no native return type is
+// written, it falls back to the method's @return PHPDoc annotation.
+func (decl *classDecl) parseMethodDeclaration(node *sitter.Node, content []byte, lines []string, namespace, className string) (string, string) {
 	nameNode := node.ChildByFieldName("name")
 	if nameNode == nil {
 		return "", ""
@@ -1028,6 +1032,8 @@ func parseMethodDeclaration(node *sitter.Node, content []byte, lines []string, n
 	var retType string
 	if retNode := node.ChildByFieldName("return_type"); retNode != nil {
 		retType = resolveDeclaredType(string(content[retNode.StartByte():retNode.EndByte()]), lines, namespace, className)
+	} else {
+		retType = decl.docblockReturnType(node, content, lines, namespace, className)
 	}
 	return mName, retType
 }
@@ -1078,6 +1084,8 @@ type classDecl struct {
 	insteadof map[string]string
 	// aliases are the methods renamed from a trait (A::current as oldCurrent).
 	aliases map[string]traitMethod
+	// docblockNames are the templates and type aliases its PHPDoc declares.
+	docblockNames map[string]bool
 }
 
 // traitMethod is a method of a trait, or of any trait the class uses when trait is "".
@@ -1092,10 +1100,24 @@ func (a *Auditor) IsDoctrineEntity(className string) bool {
 }
 
 func (a *Auditor) parseClassDecl(className, filePath string) (classDecl, error) {
-	decl := classDecl{methods: map[string]string{}, props: map[string]string{}, nonPublic: map[string]bool{}}
+	decls, err := a.parseClassDecls(className, filePath, true)
+	if err != nil || len(decls) == 0 {
+		return newClassDecl(), err
+	}
+	return mergeClassDecls(decls), nil
+}
+
+func newClassDecl() classDecl {
+	return classDecl{methods: map[string]string{}, props: map[string]string{}, nonPublic: map[string]bool{}}
+}
+
+// parseClassDecls reads the declarations of a class in its file. Compatibility code may hold several
+// (if (property_exists(...)) { class Foo extends A {} } else { class Foo extends B {} }): with
+// conditions, only those of the branches that may run are returned.
+func (a *Auditor) parseClassDecls(className, filePath string, conditions bool) ([]classDecl, error) {
 	content, err := a.getFileContent(filePath)
 	if err != nil {
-		return decl, err
+		return nil, err
 	}
 
 	p := sitter.NewParser()
@@ -1104,14 +1126,17 @@ func (a *Auditor) parseClassDecl(className, filePath string) (classDecl, error) 
 
 	tree := p.Parse(content, nil)
 	if tree == nil {
-		return decl, fmt.Errorf("failed to parse %s", filePath)
+		return nil, fmt.Errorf("failed to parse %s", filePath)
 	}
 	defer tree.Close()
 
 	var namespace string
+	var decls []classDecl
+	var branches []branchState
+	tooMany := false
 	var walk func(*sitter.Node)
 	walk = func(n *sitter.Node) {
-		if n == nil {
+		if n == nil || tooMany {
 			return
 		}
 		kind := n.Kind()
@@ -1135,11 +1160,23 @@ func (a *Auditor) parseClassDecl(className, filePath string) (classDecl, error) 
 			if strings.EqualFold(normalizeClassName(fqcn), normalizeClassName(className)) {
 				// Only the imports of the namespace declaring the class apply to it, and they come
 				// before it: "use SomeTrait;" in its body is not an import
+				if len(decls) == maxClassDecls {
+					tooMany = true
+					return
+				}
 				lines := importLines(n, content)
+				decl := newClassDecl()
+				decl.docblockNames = declaredDocblockNames(docblockBefore(n, content))
 				decl.parent = resolveParentClassFromNode(n, content, lines, namespace)
 				decl.doctrineEntity = analyzer.IsDoctrineEntityClass(n, content, namespace)
 				readSupertypes(n, content, lines, namespace, &decl)
 				readClassMembers(n, content, lines, namespace, className, &decl)
+				decls = append(decls, decl)
+				branch := branchUnknown
+				if conditions {
+					branch = a.branchOf(n, content, lines, namespace)
+				}
+				branches = append(branches, branch)
 				return
 			}
 		}
@@ -1150,7 +1187,13 @@ func (a *Auditor) parseClassDecl(className, filePath string) (classDecl, error) 
 	}
 	walk(tree.RootNode())
 
-	return decl, nil
+	if tooMany {
+		// Generated code: nothing is known of the class, but that it may keep state
+		decl := newClassDecl()
+		decl.undeclaredProps = true
+		return []classDecl{decl}, nil
+	}
+	return activeDecls(decls, branches), nil
 }
 
 // readClassMembers reads the methods, properties and used traits of a class-like declaration.
@@ -1216,7 +1259,7 @@ func readClassMembers(n *sitter.Node, content []byte, lines []string, namespace,
 				}
 			}
 		case "method_declaration":
-			mName, retType := parseMethodDeclaration(member, content, lines, namespace, className)
+			mName, retType := decl.parseMethodDeclaration(member, content, lines, namespace, className)
 			if mName == "" {
 				continue
 			}
@@ -1243,12 +1286,15 @@ func readClassMembers(n *sitter.Node, content []byte, lines []string, namespace,
 }
 
 // recordProp records a property declared by member (a property declaration or a promoted
-// parameter): its type, "" when it has none, and whether it is private.
+// parameter): its type (falling back to @var PHPDoc when untyped), "" when unknown, and whether
+// it is private.
 func (decl *classDecl) recordProp(member *sitter.Node, name string, typeNode *sitter.Node, content []byte, lines []string, namespace, className string) {
 	name = strings.TrimPrefix(name, "$")
 	var t string
 	if typeNode != nil {
 		t = resolveDeclaredType(string(content[typeNode.StartByte():typeNode.EndByte()]), lines, namespace, className)
+	} else {
+		t = decl.docblockPropType(member, name, content, lines, namespace, className)
 	}
 	decl.props[name] = t
 	for i := uint(0); i < member.NamedChildCount(); i++ {
