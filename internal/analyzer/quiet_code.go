@@ -153,7 +153,7 @@ func (v *PHPVisitor) isQuietBefore(stmt, call *sitter.Node) bool {
 	quiet := true
 	walkSameScope(stmt, func(c *sitter.Node) {
 		if c.EndByte() <= call.StartByte() {
-			quiet = quiet && v.isQuiet(c, c.StartByte(), c.EndByte())
+			quiet = quiet && v.isQuietNode(c)
 		}
 	})
 	return quiet
