@@ -19,6 +19,7 @@ var laravelHints = map[string]string{
 	"exit":                       "Return a response or throw an exception (abort()) instead.",
 	"superglobal":                "Use the Laravel Request object ($request->query(), $request->input(), the request() helper) instead.",
 	"dependency_mutation":        "Avoid modifying injected dependencies at runtime, or give the dependency a reset() method called by an Octane RequestReceived listener.",
+	"temp_file_leak":             "Delete temporary files in a finally block (@unlink($path) or File::delete($path)), chain ->deleteFileAfterSend(true) on response()->download($path), or use tmpfile() / php://temp streams when a file path is not required.",
 }
 
 // SetFramework sets the framework of the audited project, which picks the wording of the hints.

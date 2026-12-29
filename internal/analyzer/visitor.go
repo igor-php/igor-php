@@ -78,6 +78,11 @@ type PHPVisitor struct {
 	finallyTakes map[int]bool
 	// takenBack are the additions a finally block takes back, by byte offset: each pairs with one cleanup
 	takenBack map[int]bool
+	// tempDirVars are the locals of the method holding a path under sys_get_temp_dir(), and
+	// fixedTempVars those holding the same path on every request
+	tempDirVars, fixedTempVars map[string]bool
+	// filesystemVars are the locals holding a Symfony Filesystem
+	filesystemVars map[string]bool
 	// settledProps are the properties, as Class::prop, whose writes the class answers for in
 	// every method; unsets are the unset() of whole properties, which no rule reports
 	settledProps      map[string]bool
@@ -273,6 +278,8 @@ func (v *PHPVisitor) handleGlobalStateNode(n *sitter.Node, nodeType string) {
 		v.handleStaticCall(n)
 	case "reference_assignment_expression":
 		v.handleGlobalReference(n)
+	case "anonymous_function", "arrow_function":
+		v.checkTempFileLeaks(n)
 	}
 }
 
@@ -374,6 +381,7 @@ func (v *PHPVisitor) handleMethodOrFunction(n *sitter.Node, nodeType string) {
 	v.localWrapperVars = make(map[string]bool)
 	v.preScanFinallyCleanups(n)
 	v.saveRestore = v.scanSaveRestore(n)
+	v.checkTempFileLeaks(n)
 	v.recordMethodDeclaration(nodeType)
 	if nodeType == "method_declaration" {
 		v.checkUnsafeRestores(n)
