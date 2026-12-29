@@ -39,8 +39,8 @@ type tempFileState struct {
 	responses map[string]bool
 	// lists are the locals holding the path in an array on this path
 	lists map[string]bool
-	// replaced is true once the local of the path holds something else
-	replaced bool
+	// created is true once the file was created, replaced once its local holds something else
+	created, replaced bool
 }
 
 // tempFileRun follows a temporary file through the statements of a method.
@@ -118,6 +118,7 @@ func mergeTempFile(a, b tempFileState) tempFileState {
 	}
 	out.alive = a.alive || b.alive
 	out.risky = a.risky || b.risky
+	out.created = a.created || b.created
 	out.replaced = a.replaced && b.replaced
 	switch {
 	case a.alive && b.alive:
@@ -264,7 +265,7 @@ func (r *tempFileRun) presence(n *sitter.Node, target tempFileCandidate) int {
 	if n == nil {
 		return 0
 	}
-	if (r.v.matchesTempTarget(n, target) && target.key != "") || r.isCreation(n) {
+	if (r.v.matchesTempTarget(n, target) && target.key != "") || (r.isCreation(n) && r.v.builtinName(n) != "file_put_contents") {
 		return 1
 	}
 	switch n.Kind() {
@@ -288,6 +289,14 @@ func (r *tempFileRun) binaryPresence(n *sitter.Node, target tempFileCandidate) i
 	}
 	op := r.v.getContent(n.ChildByFieldName("operator"))
 	a, b := r.presence(left, target), r.presence(right, target)
+	if op == "===" || op == "!==" {
+		// file_put_contents() returns 0 for an empty file: only a strict check tells it failed
+		if r.isCreation(left) {
+			a = 1
+		} else if r.isCreation(right) {
+			b = 1
+		}
+	}
 	switch op {
 	case "===", "==", "!==", "!=":
 		found, other := a, right
@@ -533,12 +542,12 @@ func (r *tempFileRun) apply(n *sitter.Node, st tempFileState) tempFileState {
 			if st.alive && r.covered == 0 && len(r.lists) == 0 && st.target.key != "" {
 				r.leaked = true // the path of the previous file is overwritten
 			}
-			st.alive, st.risky, st.replaced = true, false, false
+			st.alive, st.risky, st.created, st.replaced = true, false, true, false
 			st.lists = nil
 			return st
 		}
 		if !st.alive {
-			if !st.replaced && st.target.key != "" && r.writesTo(n, st.target) {
+			if st.created && !st.replaced && st.target.key != "" && r.writesTo(n, st.target) {
 				st.alive, st.risky = true, false
 			}
 			return st
@@ -745,7 +754,8 @@ func (r *tempFileRun) handsOver(n *sitter.Node, st tempFileState) bool {
 	switch n.Kind() {
 	case "array_creation_expression", "array_element_initializer":
 	case "conditional_expression":
-		hit, miss := r.condition(n.ChildByFieldName("condition"), st)
+		probe := *r // the condition already ran: only what it settles matters
+		hit, miss := probe.condition(n.ChildByFieldName("condition"), st)
 		body := n.ChildByFieldName("body")
 		if body == nil { // $path ?: $other
 			body = n.ChildByFieldName("condition")

@@ -228,6 +228,36 @@ class TempFilePaths
         return $path !== false ? $path : null;
     }
 
+    public function leaksAnEmptyFile(): void
+    {
+        $path = sys_get_temp_dir() . '/' . uniqid();
+        if (!file_put_contents($path, '')) {
+            return;
+        }
+        unlink($path);
+    }
+
+    public function cleansWhenTheWriteFails(string $data): void
+    {
+        $path = sys_get_temp_dir() . '/' . uniqid();
+        if (file_put_contents($path, $data) === false) {
+            throw new \RuntimeException('disk full');
+        }
+        unlink($path);
+    }
+
+    private function cleansInItsCallerWithATernary(): ?string
+    {
+        return ($path = tempnam(sys_get_temp_dir(), 'a')) ? $path : null;
+    }
+
+    public function cleansAfterWritingAnotherFile(string $path): void
+    {
+        file_put_contents($path, 'data');
+        $path = tempnam(sys_get_temp_dir(), 'a');
+        unlink($path);
+    }
+
     private function cleansInItsCallerAfterAGuard(string $dir): string
     {
         if (!is_dir($dir) || false === $path = tempnam($dir, 'a')) {
