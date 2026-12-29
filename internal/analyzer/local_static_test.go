@@ -12,6 +12,12 @@ import (
 	php "github.com/tree-sitter/tree-sitter-php/bindings/go"
 )
 
+// IsStatelessClass stands for the auditor: in these tests only the classes named Parser declare no
+// property.
+func (m *mockEngine) IsStatelessClass(className string) bool {
+	return className == "Parser" || strings.HasSuffix(className, `\Parser`)
+}
+
 func TestPHPVisitor_LocalStaticLazyInitFixture(t *testing.T) {
 	content, err := os.ReadFile(filepath.Join("..", "..", "test", "fixtures", "local_static_lazy_init.php"))
 	if err != nil {

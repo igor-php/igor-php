@@ -4,7 +4,6 @@
     "files": 30,
     "counts": {
         "DetectClosureStateLeak ERROR": 1,
-        "LocalStaticVariable ERROR": 1,
         "StaleDependency ERROR": 1,
         "StateMutation ERROR": 104
     }

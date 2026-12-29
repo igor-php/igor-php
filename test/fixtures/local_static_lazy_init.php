@@ -194,4 +194,117 @@ final class StatelessLocalStatics
             $this->createNodeParser();
         }
     }
+
+    public function clock(): \DateTimeImmutable
+    {
+        static $now = null; // reported
+
+        return $now ??= new \DateTimeImmutable();
+    }
+
+    public function mutatedWithoutMutatorName(): \DateTime
+    {
+        static $date = null; // reported
+        $date ??= new \DateTime('2000-01-01');
+        $date->modify('+1 day');
+
+        return $date;
+    }
+
+    public function objectTakenOutOfTheArray(string $item): void
+    {
+        static $items = null; // reported
+        $items ??= [new Bag()];
+        $bag = $items[0];
+        $bag->add($item);
+    }
+
+    public function statelessObjectsInAnArray(string $uri): array
+    {
+        static $parsers = null; // not reported
+        $parsers ??= ['strict' => new Parser(Parser::STRICT), 'loose' => new Parser(-1)];
+        $parser = $parsers['strict'];
+
+        return array_values($parser->parse($uri));
+    }
+
+    public function userFunctionByReference(): array
+    {
+        static $map = ['a' => 1]; // reported
+        change($map);
+
+        return $map;
+    }
+
+    public function methodByReference(): array
+    {
+        static $map = ['a' => 1]; // reported
+        $this->dep->change($map);
+
+        return $map;
+    }
+
+    public function constructorByReference(): object
+    {
+        static $map = ['a' => 1]; // reported
+
+        return new Bag($map);
+    }
+
+    public function internalPointer(): int
+    {
+        static $map = [1, 2, 3]; // reported
+
+        return next($map);
+    }
+
+    public function includedCode(): array
+    {
+        static $map = ['a' => 1]; // reported
+        include 'update.php';
+
+        return $map;
+    }
+
+    public function evaluatedCode(string $code): array
+    {
+        static $map = ['a' => 1]; // reported
+        eval($code);
+
+        return $map;
+    }
+
+    public function readOnlyFunctions(string $key): bool
+    {
+        static $map = ['a' => 1, 'b' => -2]; // not reported
+        static $patterns = ['/^a/', '/^b/']; // not reported
+        foreach ($patterns as $pattern) {
+            if (preg_match($pattern, $key)) {
+                return true;
+            }
+        }
+
+        return in_array($key, $map, true) || array_key_exists($key, $map) || count($map) > 3;
+    }
+
+    public function capturedByClosure(array $keys): array
+    {
+        static $map = ['a' => 1]; // not reported
+
+        return array_map(function (string $key) use ($map) {
+            return $map[$key] ?? null;
+        }, $keys);
+    }
+
+    public function initializedElse(): Parser
+    {
+        static $parser = null; // not reported
+        if ($parser !== null) {
+            return $parser;
+        } else {
+            $parser = new Parser();
+        }
+
+        return $parser;
+    }
 }

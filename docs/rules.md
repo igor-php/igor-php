@@ -204,7 +204,13 @@ Declaring local static variables inside methods, which persist across the PHP pr
 static $counter = 0;
 ```
 
-Igor does not report a local `static` variable inside a closure the function returns directly (each call creates a fresh closure with its own static variable), a read-only constant lookup table (`static $map = ['a' => 1]; return $map[$k] ?? null;`), or a stateless lazy initialization (`$parser ??= new Parser()`, `if ($parser === null) { $parser = new Parser(); }`, or `if ($parser) { return $parser; } return $parser = new Parser();`) built from constants alone—with no `$this`, method parameters, superglobals, calls or mutable container classes—and never mutated, bound by reference or unset afterwards.
+Igor does not report a local `static` variable that cannot carry anything from one request to the next:
+
+- one declared inside a closure the function returns directly: each call creates a new closure with its own static variable;
+- a constant lookup table that is only read (`static $map = ['a' => 1]; return $map[$k] ?? null;`);
+- an object built once from constants (`$parser ??= new Parser()`, `if ($parser === null) { $parser = new Parser(); }`, or `if ($parser) { return $parser; } return $parser = new Parser();`), when igor can read its class and neither the class, its traits nor its parents declare a property. An object with properties stays reported, even if nothing seems to change it: its name and its methods do not tell what it keeps. So does a class of PHP itself, such as `new \DateTimeImmutable()`, which freezes the time of the first call.
+
+The finding also stays when the variable is written again, unset, bound by reference, returned by reference, passed to a function or method other than the usual read-only PHP functions (the parameter may be taken by reference), or in scope of an `include`, an `eval()` or an `extract()`.
 
 ### PHP Superglobals (`SuperglobalsUsage`)
 

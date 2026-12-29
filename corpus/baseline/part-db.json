@@ -9,7 +9,7 @@
         "DetectSingletonMutation WARNING": 1,
         "ExecutionTerminator ERROR": 1,
         "IncompleteReset WARNING": 13,
-        "LocalStaticVariable ERROR": 8,
+        "LocalStaticVariable ERROR": 3,
         "MagicMethodDestruct ERROR": 1,
         "MissingResetTag ERROR": 2,
         "ProcessStateMutation WARNING": 7,

@@ -383,8 +383,8 @@ func sameNode(a, b *sitter.Node) bool {
 
 // isStatelessLocalStatic reports a local `static $var` in a function or method that cannot carry
 // per-request state across requests: either a read-only constant lookup table, or a variable
-// initialized once with a stateless value (constant or constant-built non-container object) and
-// never mutated, aliased by reference, or unset afterwards.
+// initialized once with a stateless value (a constant, or an object of a class that declares no
+// property) and never mutated, aliased by reference, or unset afterwards.
 func (v *PHPVisitor) isStatelessLocalStatic(decl *sitter.Node) bool {
 	scope := enclosingFunctionForStatic(decl)
 	if scope == nil || hasChildKind(scope, "reference_modifier") {
@@ -446,13 +446,6 @@ func (v *PHPVisitor) isParameterOf(fn *sitter.Node, varName string) bool {
 		}
 	}
 	return false
-}
-
-func unwrapParens(n *sitter.Node) *sitter.Node {
-	for n != nil && n.Kind() == "parenthesized_expression" && n.NamedChildCount() == 1 {
-		n = n.NamedChild(0)
-	}
-	return n
 }
 
 func wrapParensUp(n *sitter.Node) *sitter.Node {
@@ -579,14 +572,13 @@ func (v *PHPVisitor) isStatelessObjectCreation(n *sitter.Node) bool {
 		c := n.NamedChild(i)
 		switch c.Kind() {
 		case "name", "qualified_name":
-			hasClassName = true
-			short := strings.ToLower(v.getContent(c))
-			if idx := strings.LastIndex(short, `\`); idx >= 0 {
-				short = short[idx+1:]
-			}
-			if isMutableContainerClass(short) {
+			// A method name does not tell whether an object changes, nor its arguments whether its
+			// constructor reads the clock or the current user: only a class without any property
+			// is known to keep nothing
+			if !v.isStatelessClass(v.resolveFQCN(v.getContent(c))) {
 				return false
 			}
+			hasClassName = true
 		case "arguments":
 			if !v.areStatelessCreationArgs(c) {
 				return false
@@ -598,15 +590,45 @@ func (v *PHPVisitor) isStatelessObjectCreation(n *sitter.Node) bool {
 	return hasClassName
 }
 
-func isMutableContainerClass(short string) bool {
-	if containerClasses[short] || strings.HasSuffix(short, "collection") {
-		return true
+// statelessClassReader is implemented by engines that can read the declaration of a class.
+type statelessClassReader interface {
+	// IsStatelessClass reports whether className and everything it inherits declare no property.
+	IsStatelessClass(className string) bool
+}
+
+func (v *PHPVisitor) isStatelessClass(className string) bool {
+	reader, ok := v.engine.(statelessClassReader)
+	return ok && reader.IsStatelessClass(className)
+}
+
+// readOnlyArgumentFunctions are the PHP functions a static variable can be passed to: they take it
+// by value. Any other function or method may declare the parameter by reference, which nothing
+// shows at the call.
+var readOnlyArgumentFunctions = map[string]bool{
+	"array_chunk": true, "array_column": true, "array_combine": true, "array_diff": true,
+	"array_diff_key": true, "array_fill_keys": true, "array_filter": true, "array_flip": true,
+	"array_intersect": true, "array_intersect_key": true, "array_is_list": true,
+	"array_key_exists": true, "array_key_first": true, "array_key_last": true, "array_keys": true,
+	"array_map": true, "array_merge": true, "array_replace": true, "array_reverse": true,
+	"array_search": true, "array_slice": true, "array_sum": true, "array_unique": true,
+	"array_values": true, "count": true, "empty": true, "explode": true, "get_class": true,
+	"htmlspecialchars": true, "implode": true, "in_array": true, "is_array": true, "is_int": true,
+	"is_null": true, "is_object": true, "is_string": true, "isset": true, "iterator_to_array": true,
+	"join": true, "json_encode": true, "max": true, "min": true, "preg_match": true,
+	"preg_match_all": true, "preg_quote": true, "preg_replace": true, "preg_split": true,
+	"range": true, "round": true, "serialize": true, "sizeof": true, "sprintf": true,
+	"str_contains": true, "str_ends_with": true, "str_replace": true, "str_starts_with": true,
+	"strlen": true, "strpos": true, "strtolower": true, "strtoupper": true, "strtr": true,
+	"substr": true, "trim": true, "var_export": true, "vsprintf": true,
+}
+
+// isReadOnlyArgument reports whether argument is passed to a PHP function that takes it by value.
+func (v *PHPVisitor) isReadOnlyArgument(argument *sitter.Node) bool {
+	args := argument.Parent()
+	if args == nil || args.Parent() == nil || args.Parent().Kind() != "function_call_expression" {
+		return false
 	}
-	switch short {
-	case "stdclass", "weakmap", "splpriorityqueue", "splheap", "splminheap", "splmaxheap":
-		return true
-	}
-	return false
+	return readOnlyArgumentFunctions[v.builtinName(args.Parent())] && !v.isByRefCallArgument(argument)
 }
 
 func (v *PHPVisitor) areStatelessCreationArgs(args *sitter.Node) bool {
@@ -635,11 +657,13 @@ func (v *PHPVisitor) scanLocalStaticUses(body, decl *sitter.Node, varName string
 		switch n.Kind() {
 		case "class_declaration", "function_definition", "method_declaration", "declaration_list":
 			return
-		case "dynamic_variable_name":
+		case "dynamic_variable_name", "include_expression", "include_once_expression",
+			"require_expression", "require_once_expression":
+			// Code igor does not see here can write the variable
 			scan.ok = false
 			return
 		case "function_call_expression":
-			if v.builtinName(n) == "extract" {
+			if fn := v.builtinName(n); localReaders[fn] || fn == "parse_str" {
 				scan.ok = false
 				return
 			}
@@ -676,25 +700,31 @@ func (v *PHPVisitor) scanLocalStaticUses(body, decl *sitter.Node, varName string
 }
 
 func (v *PHPVisitor) collectStaticVarAliases(body *sitter.Node, varName string) map[string]bool {
+	copies := make(map[string][]string)
+	walkSameScope(body, func(n *sitter.Node) {
+		if n.Kind() != "assignment_expression" {
+			return
+		}
+		left := n.ChildByFieldName("left")
+		right := unwrapParens(n.ChildByFieldName("right"))
+		if left == nil || right == nil || left.Kind() != "variable_name" || right.Kind() != "variable_name" {
+			return
+		}
+		source := v.getContent(right)
+		copies[source] = append(copies[source], v.getContent(left))
+	})
+
 	tracked := map[string]bool{varName: true}
-	changed := true
-	for changed {
-		changed = false
-		walkSameScope(body, func(n *sitter.Node) {
-			if n.Kind() != "assignment_expression" {
-				return
+	pending := []string{varName}
+	for len(pending) > 0 {
+		source := pending[len(pending)-1]
+		pending = pending[:len(pending)-1]
+		for _, name := range copies[source] {
+			if !tracked[name] {
+				tracked[name] = true
+				pending = append(pending, name)
 			}
-			left := n.ChildByFieldName("left")
-			right := unwrapParens(n.ChildByFieldName("right"))
-			if left == nil || right == nil || left.Kind() != "variable_name" || right.Kind() != "variable_name" {
-				return
-			}
-			lName, rName := v.getContent(left), v.getContent(right)
-			if tracked[rName] && !tracked[lName] {
-				tracked[lName] = true
-				changed = true
-			}
-		})
+		}
 	}
 	return tracked
 }
@@ -850,7 +880,7 @@ func (v *PHPVisitor) isSafeStaticChainParent(chain *sitter.Node) bool {
 			return false
 		}
 	case "argument":
-		if v.isByRefCallArgument(top) {
+		if chain.Kind() != "member_call_expression" && chain.Kind() != "nullsafe_member_call_expression" && !v.isReadOnlyArgument(top) {
 			return false
 		}
 	}

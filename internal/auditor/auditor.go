@@ -978,6 +978,35 @@ func (a *Auditor) classDeclaration(class string) (classDecl, bool) {
 	return decl, decl.methods != nil
 }
 
+// IsStatelessClass reports whether an object of className has nowhere to keep state: the class, its
+// traits and its parents are readable and declare no property. An abstract class or an interface
+// says nothing of the object.
+func (a *Auditor) IsStatelessClass(className string) bool {
+	class := normalizeClassName(className)
+	if decl, ok := a.classDeclaration(class); !ok || decl.abstract {
+		return false
+	}
+	visited := map[string]bool{}
+	pending := []string{class}
+	for len(pending) > 0 {
+		c := normalizeClassName(pending[len(pending)-1])
+		pending = pending[:len(pending)-1]
+		if visited[c] {
+			continue
+		}
+		visited[c] = true
+		decl, ok := a.classDeclaration(c)
+		if !ok || len(decl.props) > 0 {
+			return false
+		}
+		pending = append(pending, decl.traits...)
+		if decl.parent != "" {
+			pending = append(pending, decl.parent)
+		}
+	}
+	return true
+}
+
 func isBuiltinType(t string) bool {
 	switch strings.ToLower(t) {
 	case "void", "int", "string", "bool", "float", "array", "callable", "object", "mixed", "never", "false", "null", "true", "iterable":
