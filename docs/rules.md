@@ -252,10 +252,18 @@ return new File($path);
 
 When `$path = tempnam(...)` is followed by writes to `$path` (`file_put_contents($path, ...)`), Igor reports the uncleaned file once on `$path = tempnam(...)`. Purely reading from `sys_get_temp_dir()` (`file_get_contents()`, `is_file()`, `file_exists()`, `fopen($path, 'r')`) does not create a file and is never reported.
 
-Igor leaves the temporary file alone when its cleanup is guaranteed:
+Igor follows the file through the method and reports it when one way out leaves it on disk: a cleanup in one branch, on one of several `return`s, or for the last file of a loop only does not cover the others. It leaves the file alone when every way out does one of these:
 
-- a `finally` block in the same method deletes `$path` with `unlink($path)` (including `@unlink($path)` and `if (file_exists($path)) { unlink($path); }`) or `Filesystem::remove($path)` (`->remove($path)`);
-- `$path` is handed to `BinaryFileResponse` (`new BinaryFileResponse($path)`, `$this->file($path)`, `response()->download($path)`) with `->deleteFileAfterSend(true)` before returning.
+- a `finally` block deletes `$path` with `unlink($path)` (including `@unlink($path)` and `if (file_exists($path)) { unlink($path); }`), or with `remove()` or `delete()` on a filesystem (`Filesystem::remove($path)`, `File::delete($path)`);
+- the `try` body and a `catch (\Exception)` or `catch (\Throwable)` both delete it;
+- `unlink($path)` runs after calls that cannot throw (`file_put_contents()`, `mime_content_type()`), so nothing skips it;
+- `$path` is handed to `BinaryFileResponse` (`new BinaryFileResponse($path)`, `$this->file($path)`, `response()->download($path)`) with `->deleteFileAfterSend(true)`, or to a `StreamedResponse` (`response()->stream()`, `response()->streamDownload()`) whose callback deletes it;
+- `rename($path, $target)` moves it out of the temporary directory: writing a file and renaming it into place is an atomic write;
+- a private or protected method returns the path, or an object built around it: the caller, in the same class, owns the file. A public method that does the same is reported, since nothing tells its callers to delete the file.
+
+Several files are covered through the array that holds them: `$paths[] = $path`, then a `foreach` that deletes each entry, `array_map('unlink', $paths)` or `$filesystem->remove($paths)`.
+
+A path that is the same on every request (`sys_get_temp_dir() . '/app.lock'`) is not reported: the next request writes the same file. Symfony's `Filesystem::tempnam()` and `dumpFile()` count like `tempnam()` and `file_put_contents()`. Igor does not follow `SplFileObject`, `mkdir()` and `ZipArchive::open()`, nor a path kept in a property and deleted by another method.
 
 ## Patterns Igor knows are safe
 

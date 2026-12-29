@@ -217,7 +217,9 @@ to a `finally` in the method that opens the resource.
 removed when the request finishes. In a long-running FrankenPHP worker (especially inside a
 container with a tmpfs or small overlay `/tmp`), uncleaned temporary files accumulate across
 requests until disk space or inodes run out. An `unlink($path)` outside `finally` is skipped
-whenever an exception escapes between creation and cleanup.
+whenever an exception escapes between creation and cleanup. Igor checks every way out of the method:
+look for the branch, the `return` or the loop iteration that skips the cleanup. A fixed name, a
+`rename()` out of the temporary directory, and a private method returning the path are not reported.
 
 **Fix**:
 1. Wrap the work in `try { ... } finally { if ($path && file_exists($path)) { @unlink($path); } }`
@@ -228,5 +230,5 @@ whenever an exception escapes between creation and cleanup.
 3. When no filesystem path is required, use `tmpfile()` or `fopen('php://temp', 'r+')` instead.
 
 **False positive**: the file is intentionally a shared on-disk cache with a bounded set of filenames,
-or its path is handed to another component or async job responsible for deleting it. Mark the
+its path is kept in a property that `reset()` deletes, or it is handed to another component or async job responsible for deleting it. Mark the
 method `#[WorkerSafe(reason: ...)]` or add `// @igor-ignore`.

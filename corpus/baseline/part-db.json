@@ -15,6 +15,7 @@
         "ProcessStateMutation WARNING": 7,
         "StateMutation ERROR": 300,
         "StateMutation WARNING": 10,
-        "SuperglobalsUsage WARNING": 31
+        "SuperglobalsUsage WARNING": 31,
+        "TempFileLeak WARNING": 2
     }
 }

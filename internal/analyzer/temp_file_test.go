@@ -94,16 +94,16 @@ class BareTempnam {
 			name: "transitive dir variable with fopen wb copy and touch",
 			code: `<?php
 class MultiWriter {
-    public function writeAll(string $src): void {
+    public function writeAll(string $src, string $id): void {
         $dir = sys_get_temp_dir();
-        $a = $dir . '/a.bin';
+        $a = $dir . '/a.bin' . $id;
         $h = fopen($a, 'wb');
         if ($h) { fclose($h); }
 
-        $b = "$dir/b.bin";
+        $b = "$dir/$id.bin";
         copy($src, $b);
 
-        $c = rtrim($dir, '/') . '/c.lock';
+        $c = rtrim($dir, '/') . '/' . uniqid();
         touch($c);
     }
 }`,
@@ -233,6 +233,21 @@ class SafeFilesystem {
             file_put_contents($path, $data);
         } finally {
             $this->fs->remove([$path]);
+        }
+    }
+}`,
+		},
+		{
+			name: "cleaned up in finally with the File facade of Laravel",
+			code: `<?php
+use Illuminate\Support\Facades\File;
+class SafeFacade {
+    public function run(string $data): void {
+        $path = tempnam(sys_get_temp_dir(), 'ok_');
+        try {
+            $this->render($path, $data);
+        } finally {
+            File::delete($path);
         }
     }
 }`,
@@ -395,5 +410,41 @@ class LaravelExport {
 }`, nil, FrameworkLaravel)
 	if len(laravelFindings) != 1 || !strings.Contains(laravelFindings[0].Remediation, "response()->download($path)") {
 		t.Fatalf("expected Laravel-specific remediation hint, got %+v", laravelFindings)
+	}
+}
+
+// Every way out of the method counts: a cleanup on one of them does not cover the others.
+func TestTempFileLeak_EveryPath(t *testing.T) {
+	content, err := os.ReadFile("../../test/fixtures/temp_file_paths.php")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reported := map[string]bool{}
+	for _, f := range runTempFileVisitor(t, string(content), nil, "") {
+		reported[f.ContextMethod] = true
+	}
+	methods := 0
+	for _, line := range strings.Split(string(content), "\n") {
+		_, signature, ok := strings.Cut(line, " function ")
+		if !ok {
+			continue
+		}
+		name, _, _ := strings.Cut(signature, "(")
+		switch {
+		case strings.HasPrefix(name, "leaks"):
+			if !reported[name] {
+				t.Errorf("%s must be reported", name)
+			}
+		case strings.HasPrefix(name, "cleans"):
+			if reported[name] {
+				t.Errorf("%s must not be reported", name)
+			}
+		default:
+			continue
+		}
+		methods++
+	}
+	if methods < 20 {
+		t.Fatalf("only %d methods read in the fixture", methods)
 	}
 }
