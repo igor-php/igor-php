@@ -208,7 +208,7 @@ func (v *PHPVisitor) readPrivateProperties(member *sitter.Node, shape *ClassShap
 
 // readShapeTraitUse reads the traits of a use declaration in a class or trait body, along with its
 // insteadof conflict resolutions and method aliases.
-func (v *PHPVisitor) readShapeTraitUse(use *sitter.Node, imports map[string]string, shape *ClassShape) {
+func (v *PHPVisitor) readShapeTraitUse(use *sitter.Node, imports importsBefore, shape *ClassShape) {
 	traitName := func(x *sitter.Node) string { return resolveImportedName(v.getContent(x), imports, v.namespace) }
 	for j := uint(0); j < use.NamedChildCount(); j++ {
 		child := use.NamedChild(j)
@@ -254,29 +254,51 @@ func (v *PHPVisitor) readShapeTraitRules(list *sitter.Node, traitName func(*sitt
 // lowercased alias. Class names are case-insensitive in PHP.
 type importScope struct {
 	start   uint
-	imports map[string]string
+	imports map[string][]classImport
+}
+
+// classImport is a class imported at an offset of the file: it applies to what comes after.
+type classImport struct {
+	at    uint
+	class string
+}
+
+// importsBefore are the imports of a scope that a class declared at an offset sees.
+type importsBefore struct {
+	scope importScope
+	at    uint
+}
+
+func (i importsBefore) find(alias string) (string, bool) {
+	found := ""
+	for _, imported := range i.scope.imports[strings.ToLower(alias)] {
+		if imported.at < i.at {
+			found = imported.class
+		}
+	}
+	return found, found != ""
 }
 
 // importsInScopeOf returns the classes imported in the namespace of decl. The imports of the file are
 // read once, however many classes it declares.
-func (v *PHPVisitor) importsInScopeOf(decl *sitter.Node) map[string]string {
+func (v *PHPVisitor) importsInScopeOf(decl *sitter.Node) importsBefore {
 	if v.importScopes == nil {
 		root := decl
 		for root.Parent() != nil {
 			root = root.Parent()
 		}
-		v.importScopes = []importScope{{imports: map[string]string{}}}
+		v.importScopes = []importScope{{imports: map[string][]classImport{}}}
 		v.readImportScopes(root)
 	}
 	after := sort.Search(len(v.importScopes), func(i int) bool { return v.importScopes[i].start > decl.StartByte() })
-	return v.importScopes[after-1].imports
+	return importsBefore{scope: v.importScopes[after-1], at: decl.StartByte()}
 }
 
 func (v *PHPVisitor) readImportScopes(container *sitter.Node) {
 	for i := uint(0); i < container.ChildCount(); i++ {
 		switch c := container.Child(i); c.Kind() {
 		case "namespace_definition":
-			v.importScopes = append(v.importScopes, importScope{start: c.StartByte(), imports: map[string]string{}})
+			v.importScopes = append(v.importScopes, importScope{start: c.StartByte(), imports: map[string][]classImport{}})
 			if body := c.ChildByFieldName("body"); body != nil {
 				v.readImportScopes(body)
 			}
@@ -287,8 +309,9 @@ func (v *PHPVisitor) readImportScopes(container *sitter.Node) {
 }
 
 // readTraitImports reads the classes of a use declaration, or of the group of one, whose names follow
-// prefix. Functions and constants are left aside.
-func (v *PHPVisitor) readTraitImports(n *sitter.Node, prefix string, imports map[string]string) {
+// prefix. Functions and constants are left aside: the keyword is on the first clause of a plain list
+// (use function a, b;), and on each clause of a group.
+func (v *PHPVisitor) readTraitImports(n *sitter.Node, prefix string, imports map[string][]classImport) {
 	for i := uint(0); i < n.ChildCount(); i++ {
 		switch c := n.Child(i); c.Kind() {
 		case "function", "const":
@@ -298,17 +321,20 @@ func (v *PHPVisitor) readTraitImports(n *sitter.Node, prefix string, imports map
 		case "namespace_use_group":
 			v.readTraitImports(c, prefix, imports)
 		case "namespace_use_clause":
-			v.readImportClause(c, prefix, imports)
+			if !v.readImportClause(c, prefix, imports) && n.Kind() == "namespace_use_declaration" {
+				return
+			}
 		}
 	}
 }
 
-func (v *PHPVisitor) readImportClause(clause *sitter.Node, prefix string, imports map[string]string) {
+// readImportClause records the class a clause imports. It returns false for a function or a constant.
+func (v *PHPVisitor) readImportClause(clause *sitter.Node, prefix string, imports map[string][]classImport) bool {
 	var nameNode *sitter.Node
 	for i := uint(0); i < clause.ChildCount(); i++ {
 		switch c := clause.Child(i); c.Kind() {
 		case "function", "const":
-			return
+			return false
 		case "name", "qualified_name":
 			if nameNode == nil {
 				nameNode = c
@@ -316,22 +342,24 @@ func (v *PHPVisitor) readImportClause(clause *sitter.Node, prefix string, import
 		}
 	}
 	if nameNode == nil {
-		return
+		return true
 	}
 	class := prefix + strings.TrimPrefix(v.getContent(nameNode), `\`)
 	alias := class[strings.LastIndex(class, `\`)+1:]
 	if aliasNode := clause.ChildByFieldName("alias"); aliasNode != nil {
 		alias = v.getContent(aliasNode)
 	}
-	imports[strings.ToLower(alias)] = class
+	alias = strings.ToLower(alias)
+	imports[alias] = append(imports[alias], classImport{at: clause.StartByte(), class: class})
+	return true
 }
 
-func resolveImportedName(raw string, imports map[string]string, namespace string) string {
+func resolveImportedName(raw string, imports importsBefore, namespace string) string {
 	if strings.HasPrefix(raw, `\`) {
 		return strings.TrimPrefix(raw, `\`)
 	}
 	first, rest, qualified := strings.Cut(raw, `\`)
-	if imported, ok := imports[strings.ToLower(first)]; ok {
+	if imported, ok := imports.find(first); ok {
 		if qualified {
 			return imported + `\` + rest
 		}

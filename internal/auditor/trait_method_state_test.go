@@ -554,6 +554,7 @@ func TestResolveDependencyMutations_TraitImports(t *testing.T) {
 		"namespace":     `use App\Support;|Support\Writer`,
 		"qualified":     `|\App\Support\Writer`,
 		"function":      `use App\Support\Writer; use function Vendor\Writer;|Writer`,
+		"functions":     `use App\Support\Writer; use function Vendor\noop, Vendor\Writer;|Writer`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			imports, trait, _ := strings.Cut(use, "|")
@@ -568,5 +569,30 @@ func TestResolveDependencyMutations_TraitImports(t *testing.T) {
 				t.Errorf("unexpected findings: %+v", found)
 			}
 		})
+	}
+}
+
+// An import applies to the classes declared after it.
+func TestResolveDependencyMutations_LaterImportsLeaveEarlierClassesAlone(t *testing.T) {
+	aud := NewAuditor(config.Config{})
+	results := auditTempFiles(t, aud, map[string]string{"Later.php": `<?php
+namespace Other;
+trait Writer { public function setValue(): int { return 1; } }
+
+namespace App;
+trait Writer {
+    private int $n = 0;
+    public function setValue(): void { $n = &$this->n; $n++; }
+}
+class Dep { use Writer; }
+class Caller {
+    public function __construct(private Dep $dep) {}
+    public function run(): void { $this->dep->setValue(); }
+}
+use Other\Writer;
+`}, []string{"Later.php"})
+	aud.ResolveDependencyMutations(results)
+	if got := callFindings(flattenFindings(results), "Caller")["run"].Severity; got != "ERROR" {
+		t.Errorf("severity %q, want ERROR: Dep uses App\\Writer", got)
 	}
 }
