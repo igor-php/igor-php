@@ -181,6 +181,13 @@ constant value.
 **Fix**: a property of the (reset) service, or a real cache. Acceptable only for a bounded
 memoization independent of the request.
 
+**False positive**: Igor already leaves alone a local `static` inside a closure the function returns
+directly, a read-only constant lookup table (`static $map = ['a' => 1]; return $map[$k] ?? null;`),
+and a stateless lazy initialization (`$parser ??= new Parser()`, `if (!$parser)` / `if ($parser === null)`,
+or after `if ($parser) { return $parser; }`) built only from constants (no `$this`, parameters,
+superglobals, calls or container classes) and never mutated (`$var[$k] = ...`, `++`, `unset()`,
+references or mutator calls).
+
 ## SuperglobalsUsage
 
 **Messages**: `Usage of PHP Superglobal $_GET|$_POST|$_SERVER|$_COOKIE|$_FILES|$_SESSION|$_REQUEST is discouraged in Worker mode.`

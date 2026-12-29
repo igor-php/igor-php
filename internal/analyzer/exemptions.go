@@ -380,3 +380,776 @@ func hasChildKind(n *sitter.Node, kind string) bool {
 func sameNode(a, b *sitter.Node) bool {
 	return a != nil && b != nil && a.StartByte() == b.StartByte() && a.EndByte() == b.EndByte()
 }
+
+// isStatelessLocalStatic reports a local `static $var` in a function or method that cannot carry
+// per-request state across requests: either a read-only constant lookup table, or a variable
+// initialized once with a stateless value (constant or constant-built non-container object) and
+// never mutated, aliased by reference, or unset afterwards.
+func (v *PHPVisitor) isStatelessLocalStatic(decl *sitter.Node) bool {
+	scope := enclosingFunctionForStatic(decl)
+	if scope == nil || hasChildKind(scope, "reference_modifier") {
+		return false
+	}
+	body := scope.ChildByFieldName("body")
+	nameNode := decl.ChildByFieldName("name")
+	if body == nil || nameNode == nil || nameNode.Kind() != "variable_name" {
+		return false
+	}
+	varName := v.getContent(nameNode)
+	if v.isParameterOf(scope, varName) {
+		return false
+	}
+
+	initVal := decl.ChildByFieldName("value")
+	nullInit := initVal == nil || isNullLiteral(v, initVal)
+	constInit := !nullInit && v.isNonEmptyStaticConstant(initVal)
+	if !nullInit && !constInit {
+		return false
+	}
+
+	scan := v.scanLocalStaticUses(body, decl, varName)
+	if !scan.ok {
+		return false
+	}
+	if nullInit {
+		return scan.lazyWrites == 1
+	}
+	return scan.lazyWrites == 0 && scan.reads > 0
+}
+
+type staticVarScan struct {
+	ok         bool
+	lazyWrites int
+	reads      int
+}
+
+func enclosingFunctionForStatic(n *sitter.Node) *sitter.Node {
+	for p := n.Parent(); p != nil; p = p.Parent() {
+		switch p.Kind() {
+		case "method_declaration", "function_definition":
+			return p
+		case "anonymous_function", "arrow_function", "class_declaration", "anonymous_class":
+			return nil
+		}
+	}
+	return nil
+}
+
+func (v *PHPVisitor) isParameterOf(fn *sitter.Node, varName string) bool {
+	params := fn.ChildByFieldName("parameters")
+	if params == nil {
+		return false
+	}
+	for i := uint(0); i < params.NamedChildCount(); i++ {
+		if name := params.NamedChild(i).ChildByFieldName("name"); name != nil && v.getContent(name) == varName {
+			return true
+		}
+	}
+	return false
+}
+
+func unwrapParens(n *sitter.Node) *sitter.Node {
+	for n != nil && n.Kind() == "parenthesized_expression" && n.NamedChildCount() == 1 {
+		n = n.NamedChild(0)
+	}
+	return n
+}
+
+func wrapParensUp(n *sitter.Node) *sitter.Node {
+	for n != nil && n.Parent() != nil && n.Parent().Kind() == "parenthesized_expression" {
+		n = n.Parent()
+	}
+	return n
+}
+
+func isNullLiteral(v *PHPVisitor, n *sitter.Node) bool {
+	n = unwrapParens(n)
+	return n != nil && (n.Kind() == "null" || strings.EqualFold(strings.TrimSpace(v.getContent(n)), "null"))
+}
+
+func isVarNode(v *PHPVisitor, n *sitter.Node, varName string) bool {
+	n = unwrapParens(n)
+	return n != nil && n.Kind() == "variable_name" && v.getContent(n) == varName
+}
+
+func (v *PHPVisitor) isNonEmptyStaticConstant(n *sitter.Node) bool {
+	n = unwrapParens(n)
+	if n == nil || (n.Kind() == "array_creation_expression" && n.NamedChildCount() == 0) {
+		return false
+	}
+	return v.isStaticConstantExpr(n)
+}
+
+func (v *PHPVisitor) isStaticConstantExpr(n *sitter.Node) bool {
+	n = unwrapParens(n)
+	if n == nil {
+		return false
+	}
+	switch n.Kind() {
+	case "integer", "float", "string", "boolean", "null", "nowdoc":
+		return true
+	case "encapsed_string":
+		return isLiteral(n)
+	case "name", "qualified_name":
+		c := strings.ToLower(strings.TrimPrefix(v.getContent(n), `\`))
+		return c != "exit" && c != "die"
+	case "class_constant_access_expression":
+		return isStaticClassConstant(n)
+	case "unary_op_expression":
+		return v.isConstantUnaryOp(n)
+	case "binary_expression":
+		return v.isStaticConstantExpr(n.ChildByFieldName("left")) && v.isStaticConstantExpr(n.ChildByFieldName("right"))
+	case "array_creation_expression":
+		return v.isStaticConstantArray(n)
+	}
+	return false
+}
+
+func isStaticClassConstant(n *sitter.Node) bool {
+	if n.NamedChildCount() != 2 {
+		return false
+	}
+	scope, cst := n.NamedChild(0), n.NamedChild(1)
+	switch scope.Kind() {
+	case "name", "qualified_name", "relative_scope":
+		return cst.Kind() == "name"
+	}
+	return false
+}
+
+func (v *PHPVisitor) isConstantUnaryOp(n *sitter.Node) bool {
+	if !hasChildKind(n, "-") && !hasChildKind(n, "+") && !hasChildKind(n, "~") && !hasChildKind(n, "!") {
+		return false
+	}
+	return v.isStaticConstantExpr(lastNamedChild(n))
+}
+
+func (v *PHPVisitor) isStaticConstantArray(n *sitter.Node) bool {
+	for i := uint(0); i < n.NamedChildCount(); i++ {
+		elem := n.NamedChild(i)
+		if elem.Kind() == "variadic_unpacking" || elem.Kind() == "by_ref" {
+			return false
+		}
+		for j := uint(0); j < elem.NamedChildCount(); j++ {
+			c := elem.NamedChild(j)
+			if c.Kind() == "variadic_unpacking" || c.Kind() == "by_ref" || !v.isStaticConstantExpr(c) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func (v *PHPVisitor) isStatelessStaticValue(n *sitter.Node) bool {
+	n = unwrapParens(n)
+	if n == nil {
+		return false
+	}
+	switch n.Kind() {
+	case "object_creation_expression":
+		return v.isStatelessObjectCreation(n)
+	case "array_creation_expression":
+		return v.isStatelessStaticArray(n)
+	}
+	return v.isStaticConstantExpr(n)
+}
+
+func (v *PHPVisitor) isStatelessStaticArray(n *sitter.Node) bool {
+	if n.NamedChildCount() == 0 {
+		return false
+	}
+	for i := uint(0); i < n.NamedChildCount(); i++ {
+		elem := n.NamedChild(i)
+		if elem.Kind() == "variadic_unpacking" || elem.Kind() == "by_ref" {
+			return false
+		}
+		for j := uint(0); j < elem.NamedChildCount(); j++ {
+			c := elem.NamedChild(j)
+			if c.Kind() == "variadic_unpacking" || c.Kind() == "by_ref" || !v.isStatelessStaticValue(c) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func (v *PHPVisitor) isStatelessObjectCreation(n *sitter.Node) bool {
+	hasClassName := false
+	for i := uint(0); i < n.NamedChildCount(); i++ {
+		c := n.NamedChild(i)
+		switch c.Kind() {
+		case "name", "qualified_name":
+			hasClassName = true
+			short := strings.ToLower(v.getContent(c))
+			if idx := strings.LastIndex(short, `\`); idx >= 0 {
+				short = short[idx+1:]
+			}
+			if isMutableContainerClass(short) {
+				return false
+			}
+		case "arguments":
+			if !v.areStatelessCreationArgs(c) {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return hasClassName
+}
+
+func isMutableContainerClass(short string) bool {
+	if containerClasses[short] || strings.HasSuffix(short, "collection") {
+		return true
+	}
+	switch short {
+	case "stdclass", "weakmap", "splpriorityqueue", "splheap", "splminheap", "splmaxheap":
+		return true
+	}
+	return false
+}
+
+func (v *PHPVisitor) areStatelessCreationArgs(args *sitter.Node) bool {
+	for i := uint(0); i < args.NamedChildCount(); i++ {
+		arg := args.NamedChild(i)
+		if arg.Kind() != "argument" {
+			return false
+		}
+		val := lastNamedChild(arg)
+		if val == nil || val.Kind() == "variadic_unpacking" || val.Kind() == "by_ref" || !v.isStatelessStaticValue(val) {
+			return false
+		}
+	}
+	return true
+}
+
+func (v *PHPVisitor) scanLocalStaticUses(body, decl *sitter.Node, varName string) staticVarScan {
+	tracked := v.collectStaticVarAliases(body, varName)
+	scan := staticVarScan{ok: true}
+
+	var walk func(n *sitter.Node, active map[string]bool, inClosure bool)
+	walk = func(n *sitter.Node, active map[string]bool, inClosure bool) {
+		if n == nil || !scan.ok {
+			return
+		}
+		switch n.Kind() {
+		case "class_declaration", "function_definition", "method_declaration", "declaration_list":
+			return
+		case "dynamic_variable_name":
+			scan.ok = false
+			return
+		case "function_call_expression":
+			if v.builtinName(n) == "extract" {
+				scan.ok = false
+				return
+			}
+		case "anonymous_function":
+			captured, ok := v.capturedTrackedVars(n, active)
+			if !ok {
+				scan.ok = false
+				return
+			}
+			if len(captured) > 0 {
+				scan.reads += len(captured)
+				walk(n.ChildByFieldName("body"), captured, true)
+			}
+			return
+		case "arrow_function":
+			unshadowed := v.unshadowedTrackedVars(n, active)
+			if len(unshadowed) > 0 {
+				walk(n.ChildByFieldName("body"), unshadowed, true)
+			}
+			return
+		case "variable_name":
+			if active[v.getContent(n)] {
+				v.classifyStaticVarNode(n, body, decl, varName, active, inClosure, &scan)
+			}
+			return
+		}
+		for i := uint(0); i < n.ChildCount(); i++ {
+			walk(n.Child(i), active, inClosure)
+		}
+	}
+
+	walk(body, tracked, false)
+	return scan
+}
+
+func (v *PHPVisitor) collectStaticVarAliases(body *sitter.Node, varName string) map[string]bool {
+	tracked := map[string]bool{varName: true}
+	changed := true
+	for changed {
+		changed = false
+		walkSameScope(body, func(n *sitter.Node) {
+			if n.Kind() != "assignment_expression" {
+				return
+			}
+			left := n.ChildByFieldName("left")
+			right := unwrapParens(n.ChildByFieldName("right"))
+			if left == nil || right == nil || left.Kind() != "variable_name" || right.Kind() != "variable_name" {
+				return
+			}
+			lName, rName := v.getContent(left), v.getContent(right)
+			if tracked[rName] && !tracked[lName] {
+				tracked[lName] = true
+				changed = true
+			}
+		})
+	}
+	return tracked
+}
+
+func (v *PHPVisitor) capturedTrackedVars(closure *sitter.Node, active map[string]bool) (map[string]bool, bool) {
+	captured := make(map[string]bool)
+	for i := uint(0); i < closure.NamedChildCount(); i++ {
+		clause := closure.NamedChild(i)
+		if clause.Kind() != "anonymous_function_use_clause" {
+			continue
+		}
+		for j := uint(0); j < clause.NamedChildCount(); j++ {
+			item := clause.NamedChild(j)
+			switch item.Kind() {
+			case "by_ref":
+				if name := lastNamedChild(item); name != nil && active[v.getContent(name)] {
+					return nil, false
+				}
+			case "variable_name":
+				if name := v.getContent(item); active[name] {
+					captured[name] = true
+				}
+			}
+		}
+	}
+	return captured, true
+}
+
+func (v *PHPVisitor) unshadowedTrackedVars(arrow *sitter.Node, active map[string]bool) map[string]bool {
+	out := make(map[string]bool, len(active))
+	for k := range active {
+		out[k] = true
+	}
+	if params := arrow.ChildByFieldName("parameters"); params != nil {
+		for i := uint(0); i < params.NamedChildCount(); i++ {
+			if name := params.NamedChild(i).ChildByFieldName("name"); name != nil {
+				delete(out, v.getContent(name))
+			}
+		}
+	}
+	return out
+}
+
+func (v *PHPVisitor) classifyStaticVarNode(curr, body, decl *sitter.Node, varName string, active map[string]bool, inClosure bool, scan *staticVarScan) {
+	name := v.getContent(curr)
+	p := curr.Parent()
+	switch {
+	case p != nil && p.Kind() == "static_variable_declaration" && sameNode(p.ChildByFieldName("name"), curr):
+		if inClosure || name != varName || !sameNode(p, decl) {
+			scan.ok = false
+		}
+	case p != nil && (p.Kind() == "assignment_expression" || p.Kind() == "augmented_assignment_expression") && sameNode(p.ChildByFieldName("left"), curr):
+		if inClosure {
+			scan.ok = false
+			return
+		}
+		if name != varName {
+			right := unwrapParens(p.ChildByFieldName("right"))
+			if p.Kind() != "assignment_expression" || right == nil || right.Kind() != "variable_name" || !active[v.getContent(right)] {
+				scan.ok = false
+			}
+			return
+		}
+		rhs, ok := v.lazyStaticWriteValue(p, varName, body)
+		if !ok || !v.isStatelessStaticValue(rhs) {
+			scan.ok = false
+			return
+		}
+		scan.lazyWrites++
+	default:
+		if !v.isReadOnlyStaticUse(curr) {
+			scan.ok = false
+			return
+		}
+		scan.reads++
+	}
+}
+
+func (v *PHPVisitor) isReadOnlyStaticUse(curr *sitter.Node) bool {
+	chain := curr
+	for chain.Parent() != nil {
+		parent := chain.Parent()
+		switch parent.Kind() {
+		case "parenthesized_expression":
+			chain = parent
+			continue
+		case "subscript_expression":
+			if sameNode(parent.Child(0), chain) {
+				if parent.NamedChildCount() < 2 {
+					return false
+				}
+				chain = parent
+				continue
+			}
+		case "member_access_expression", "nullsafe_member_access_expression":
+			if sameNode(parent.ChildByFieldName("object"), chain) {
+				chain = parent
+				continue
+			}
+		case "member_call_expression", "nullsafe_member_call_expression":
+			if sameNode(parent.ChildByFieldName("object"), chain) {
+				ok, done := v.checkStaticMemberCall(parent)
+				if !ok {
+					return false
+				}
+				if done {
+					return true
+				}
+				chain = parent
+				continue
+			}
+		}
+		break
+	}
+	return v.isSafeStaticChainParent(chain)
+}
+
+func (v *PHPVisitor) checkStaticMemberCall(call *sitter.Node) (ok, done bool) {
+	methodNode := call.ChildByFieldName("name")
+	if methodNode == nil || methodNode.Kind() != "name" {
+		return false, false
+	}
+	method := v.getContent(methodNode)
+	if IsMutatorName(method) {
+		return false, false
+	}
+	return true, isTaintBreakerMethod(method)
+}
+
+func (v *PHPVisitor) isSafeStaticChainParent(chain *sitter.Node) bool {
+	top := chain.Parent()
+	if top == nil {
+		return true
+	}
+	switch top.Kind() {
+	case "by_ref", "reference_assignment_expression", "update_expression", "unset_statement", "global_declaration":
+		return false
+	case "assignment_expression", "augmented_assignment_expression":
+		left := top.ChildByFieldName("left")
+		if sameNode(left, chain) {
+			return false
+		}
+		if left != nil && left.Kind() == "list_literal" && len(referenceTargets(left)) > 0 && sameNode(top.ChildByFieldName("right"), chain) {
+			return false
+		}
+	case "foreach_statement":
+		for _, target := range foreachTargets(top) {
+			if sameNode(target, chain) {
+				return false
+			}
+		}
+		if top.NamedChildCount() > 0 && sameNode(top.NamedChild(0), chain) && foreachByRef(top, v.getContent) {
+			return false
+		}
+	case "argument":
+		if v.isByRefCallArgument(top) {
+			return false
+		}
+	}
+	return !inDestructuringTarget(chain)
+}
+
+func inDestructuringTarget(n *sitter.Node) bool {
+	cur := n
+	for cur != nil && cur.Parent() != nil {
+		p := cur.Parent()
+		switch p.Kind() {
+		case "list_literal":
+			for _, t := range destructuringTargets(p) {
+				if sameNode(t, cur) {
+					return true
+				}
+			}
+			return false
+		case "pair":
+			if p.Parent() != nil && p.Parent().Kind() == "foreach_statement" {
+				return true
+			}
+			if p.NamedChildCount() == 2 && sameNode(p.NamedChild(0), cur) {
+				return false
+			}
+			cur = p
+		case "array_element_initializer", "array_creation_expression":
+			cur = p
+		case "assignment_expression", "augmented_assignment_expression":
+			return cur != n && sameNode(p.ChildByFieldName("left"), cur)
+		case "foreach_statement":
+			for _, t := range foreachTargets(p) {
+				if sameNode(t, cur) {
+					return true
+				}
+			}
+			return false
+		default:
+			return false
+		}
+	}
+	return false
+}
+
+func (v *PHPVisitor) lazyStaticWriteValue(assign *sitter.Node, varName string, fnBody *sitter.Node) (*sitter.Node, bool) {
+	if assign.Kind() == "augmented_assignment_expression" {
+		if !hasChildKind(assign, "??=") || !v.inTopLevelOrUninitializedIf(assign, varName, fnBody) {
+			return nil, false
+		}
+		return assign.ChildByFieldName("right"), true
+	}
+	if assign.Kind() != "assignment_expression" {
+		return nil, false
+	}
+
+	right := unwrapParens(assign.ChildByFieldName("right"))
+	if right != nil && right.Kind() == "binary_expression" {
+		op := v.getContent(right.ChildByFieldName("operator"))
+		if (op == "??" || op == "?:") && isVarNode(v, right.ChildByFieldName("left"), varName) && v.inTopLevelOrUninitializedIf(assign, varName, fnBody) {
+			return right.ChildByFieldName("right"), true
+		}
+	}
+
+	wrapped := wrapParensUp(assign)
+	if bin := wrapped.Parent(); bin != nil && bin.Kind() == "binary_expression" {
+		op := v.getContent(bin.ChildByFieldName("operator"))
+		if (op == "??" || op == "?:") && sameNode(bin.ChildByFieldName("right"), wrapped) && isVarNode(v, bin.ChildByFieldName("left"), varName) && v.inTopLevelOrUninitializedIf(bin, varName, fnBody) {
+			return assign.ChildByFieldName("right"), true
+		}
+	}
+
+	if v.isGuardedLazyAssign(assign, varName, fnBody) {
+		return assign.ChildByFieldName("right"), true
+	}
+	return nil, false
+}
+
+func (v *PHPVisitor) enclosingLazyStatement(expr *sitter.Node) *sitter.Node {
+	cur := expr
+	for cur != nil && cur.Parent() != nil {
+		p := cur.Parent()
+		switch p.Kind() {
+		case "parenthesized_expression":
+			cur = p
+		case "subscript_expression":
+			if !sameNode(p.Child(0), cur) || p.NamedChildCount() < 2 {
+				return nil
+			}
+			cur = p
+		case "member_access_expression", "nullsafe_member_access_expression":
+			if !sameNode(p.ChildByFieldName("object"), cur) {
+				return nil
+			}
+			cur = p
+		case "member_call_expression", "nullsafe_member_call_expression":
+			if !sameNode(p.ChildByFieldName("object"), cur) {
+				return nil
+			}
+			ok, _ := v.checkStaticMemberCall(p)
+			if !ok {
+				return nil
+			}
+			cur = p
+		case "expression_statement", "return_statement":
+			return p
+		default:
+			return nil
+		}
+	}
+	return nil
+}
+
+func (v *PHPVisitor) inTopLevelOrUninitializedIf(expr *sitter.Node, varName string, fnBody *sitter.Node) bool {
+	stmt := v.enclosingLazyStatement(expr)
+	if stmt == nil {
+		return false
+	}
+	return sameNode(stmt.Parent(), fnBody) || v.isOnlyInitInGuardBranch(stmt, varName, fnBody)
+}
+
+func (v *PHPVisitor) isGuardedLazyAssign(assign *sitter.Node, varName string, fnBody *sitter.Node) bool {
+	stmt := v.enclosingLazyStatement(assign)
+	if stmt == nil {
+		return false
+	}
+	if v.isOnlyInitInGuardBranch(stmt, varName, fnBody) {
+		return true
+	}
+	return sameNode(stmt.Parent(), fnBody) && v.hasEarlyReturnStaticGuard(fnBody, stmt, varName)
+}
+
+func nonCommentChildren(n *sitter.Node) []*sitter.Node {
+	if n == nil {
+		return nil
+	}
+	var out []*sitter.Node
+	for i := uint(0); i < n.NamedChildCount(); i++ {
+		if c := n.NamedChild(i); c.Kind() != "comment" {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func isReturnWithVarStmt(v *PHPVisitor, stmt *sitter.Node, varName string) bool {
+	if stmt == nil || stmt.Kind() != "return_statement" || stmt.NamedChildCount() == 0 {
+		return false
+	}
+	return v.mentionsLocal(lastNamedChild(stmt), map[string]bool{varName: true})
+}
+
+func ifReturnsVar(v *PHPVisitor, branch *sitter.Node, varName string) bool {
+	if branch == nil {
+		return false
+	}
+	switch branch.Kind() {
+	case "return_statement":
+		return isReturnWithVarStmt(v, branch, varName)
+	case "else_clause":
+		return ifReturnsVar(v, branch.ChildByFieldName("body"), varName)
+	case "compound_statement":
+		stmts := nonCommentChildren(branch)
+		return len(stmts) == 1 && isReturnWithVarStmt(v, stmts[0], varName)
+	}
+	return false
+}
+
+func (v *PHPVisitor) isOnlyInitInGuardBranch(stmt *sitter.Node, varName string, fnBody *sitter.Node) bool {
+	holder := stmt.Parent()
+	if holder == nil {
+		return false
+	}
+	if holder.Kind() != "compound_statement" {
+		return v.isGuardBranch(holder, stmt, varName, fnBody)
+	}
+	if !isInitOnlyBlock(v, holder, stmt, varName) {
+		return false
+	}
+	return v.isGuardBranch(holder.Parent(), holder, varName, fnBody)
+}
+
+func isInitOnlyBlock(v *PHPVisitor, block, stmt *sitter.Node, varName string) bool {
+	stmts := nonCommentChildren(block)
+	switch len(stmts) {
+	case 1:
+		return sameNode(stmts[0], stmt)
+	case 2:
+		return sameNode(stmts[0], stmt) && isReturnWithVarStmt(v, stmts[1], varName)
+	}
+	return false
+}
+
+func (v *PHPVisitor) isGuardBranch(parent, branch *sitter.Node, varName string, fnBody *sitter.Node) bool {
+	if parent == nil {
+		return false
+	}
+	switch parent.Kind() {
+	case "if_statement":
+		return sameNode(parent.Parent(), fnBody) && sameNode(parent.ChildByFieldName("body"), branch) &&
+			v.validUninitializedIf(parent, varName)
+	case "else_clause":
+		return v.validInitializedElse(parent, fnBody, varName)
+	}
+	return false
+}
+
+func (v *PHPVisitor) validInitializedElse(elseClause, fnBody *sitter.Node, varName string) bool {
+	ifStmt := elseClause.Parent()
+	if ifStmt == nil || ifStmt.Kind() != "if_statement" || !sameNode(ifStmt.Parent(), fnBody) {
+		return false
+	}
+	if hasChildKind(ifStmt, "else_if_clause") || !ifReturnsVar(v, ifStmt.ChildByFieldName("body"), varName) {
+		return false
+	}
+	return v.isInitializedGuard(ifStmt.ChildByFieldName("condition"), varName)
+}
+
+func (v *PHPVisitor) validUninitializedIf(ifStmt *sitter.Node, varName string) bool {
+	if hasChildKind(ifStmt, "else_if_clause") || !v.isUninitializedGuard(ifStmt.ChildByFieldName("condition"), varName) {
+		return false
+	}
+	alt := ifStmt.ChildByFieldName("alternative")
+	return alt == nil || ifReturnsVar(v, alt, varName)
+}
+
+func (v *PHPVisitor) hasEarlyReturnStaticGuard(fnBody, assignStmt *sitter.Node, varName string) bool {
+	for _, stmt := range nonCommentChildren(fnBody) {
+		if stmt.StartByte() >= assignStmt.StartByte() {
+			break
+		}
+		if stmt.Kind() != "if_statement" || hasChildKind(stmt, "else_clause") || hasChildKind(stmt, "else_if_clause") {
+			continue
+		}
+		if v.isInitializedGuard(stmt.ChildByFieldName("condition"), varName) && ifReturnsVar(v, stmt.ChildByFieldName("body"), varName) {
+			return true
+		}
+	}
+	return false
+}
+
+func (v *PHPVisitor) isBuiltinVarCheck(n *sitter.Node, varName, fnName string) bool {
+	n = unwrapParens(n)
+	if n == nil || n.Kind() != "function_call_expression" {
+		return false
+	}
+	fn := n.ChildByFieldName("function")
+	if fn == nil || !strings.EqualFold(strings.TrimPrefix(v.getContent(fn), `\`), fnName) {
+		return false
+	}
+	args := n.ChildByFieldName("arguments")
+	if args == nil || args.NamedChildCount() != 1 {
+		return false
+	}
+	arg := args.NamedChild(0)
+	return arg.Kind() == "argument" && arg.ChildByFieldName("name") == nil && isVarNode(v, lastNamedChild(arg), varName)
+}
+
+func (v *PHPVisitor) isNullComparison(n *sitter.Node, varName string, wantEqual bool) bool {
+	n = unwrapParens(n)
+	if n == nil || n.Kind() != "binary_expression" {
+		return false
+	}
+	op := n.ChildByFieldName("operator")
+	if op == nil {
+		return false
+	}
+	opText := v.getContent(op)
+	eq := opText == "===" || opText == "=="
+	neq := opText == "!==" || opText == "!="
+	if (wantEqual && !eq) || (!wantEqual && !neq) {
+		return false
+	}
+	left, right := n.ChildByFieldName("left"), n.ChildByFieldName("right")
+	return (isVarNode(v, left, varName) && isNullLiteral(v, right)) || (isNullLiteral(v, left) && isVarNode(v, right, varName))
+}
+
+func (v *PHPVisitor) isUninitializedGuard(cond *sitter.Node, varName string) bool {
+	cond = unwrapParens(cond)
+	if cond == nil {
+		return false
+	}
+	if cond.Kind() == "unary_op_expression" && hasChildKind(cond, "!") {
+		operand := unwrapParens(lastNamedChild(cond))
+		return isVarNode(v, operand, varName) || v.isBuiltinVarCheck(operand, varName, "isset")
+	}
+	return v.isNullComparison(cond, varName, true) || v.isBuiltinVarCheck(cond, varName, "is_null") || v.isBuiltinVarCheck(cond, varName, "empty")
+}
+
+func (v *PHPVisitor) isInitializedGuard(cond *sitter.Node, varName string) bool {
+	cond = unwrapParens(cond)
+	if cond == nil {
+		return false
+	}
+	if isVarNode(v, cond, varName) || v.isBuiltinVarCheck(cond, varName, "isset") || v.isNullComparison(cond, varName, false) {
+		return true
+	}
+	if cond.Kind() == "unary_op_expression" && hasChildKind(cond, "!") {
+		operand := unwrapParens(lastNamedChild(cond))
+		return v.isBuiltinVarCheck(operand, varName, "is_null") || v.isBuiltinVarCheck(operand, varName, "empty")
+	}
+	return false
+}

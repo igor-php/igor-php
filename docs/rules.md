@@ -204,6 +204,8 @@ Declaring local static variables inside methods, which persist across the PHP pr
 static $counter = 0;
 ```
 
+Igor does not report a local `static` variable inside a closure the function returns directly (each call creates a fresh closure with its own static variable), a read-only constant lookup table (`static $map = ['a' => 1]; return $map[$k] ?? null;`), or a stateless lazy initialization (`$parser ??= new Parser()`, `if ($parser === null) { $parser = new Parser(); }`, or `if ($parser) { return $parser; } return $parser = new Parser();`) built from constants alone—with no `$this`, method parameters, superglobals, calls or mutable container classes—and never mutated, bound by reference or unset afterwards.
+
 ### PHP Superglobals (`SuperglobalsUsage`)
 
 **Impact:** 🟡 Warning

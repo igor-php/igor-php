@@ -1,0 +1,197 @@
+<?php
+
+namespace App\StaticLazy;
+
+final class Parser
+{
+    public const STRICT = 1;
+
+    public function __construct(int $mode = 0, string $encoding = 'utf-8') {}
+
+    public function parse(string $input): array
+    {
+        return [$input];
+    }
+}
+
+final class Bag
+{
+    public function add(string $item): void {}
+}
+
+final class StatelessLocalStatics
+{
+    private object $dep;
+
+    public function __construct(object $dep)
+    {
+        $this->dep = $dep;
+    }
+
+    public function rizeUriTemplate(string $uri): array
+    {
+        static $parser; // not reported
+        if ($parser) {
+            return $parser->parse($uri);
+        }
+
+        return ($parser = new Parser())->parse($uri);
+    }
+
+    protected function createNodeParser(): Parser
+    {
+        static $parser; // not reported
+        if ($parser) {
+            return $parser;
+        }
+
+        return $parser = new Parser();
+    }
+
+    public function nullCoalesceAssign(): Parser
+    {
+        static $parser = null; // not reported
+
+        return $parser ??= new Parser(Parser::STRICT, 'utf-8');
+    }
+
+    public function strictNullGuard(): Parser
+    {
+        static $parser = null; // not reported
+        if ($parser === null) {
+            $parser = new Parser();
+        }
+
+        return $parser;
+    }
+
+    public function yodaNullGuard(): Parser
+    {
+        static $parser = null; // not reported
+        if (null === $parser) {
+            $parser = new Parser();
+        }
+
+        return $parser;
+    }
+
+    public function negatedVarGuard(): Parser
+    {
+        static $parser; // not reported
+        if (!$parser) {
+            $parser = new Parser();
+        }
+
+        return $parser;
+    }
+
+    public function negatedIssetGuard(): Parser
+    {
+        static $parser = null; // not reported
+        if (!isset($parser)) {
+            $parser = new Parser();
+        }
+
+        return $parser;
+    }
+
+    public function constantLookupTable(string $key): ?int
+    {
+        static $map = ['a' => 1, 'b' => 2]; // not reported
+
+        return $map[$key] ?? null;
+    }
+
+    public function parameterCaptured(string $requestInput): Parser
+    {
+        static $parser = null; // reported
+
+        return $parser ??= new Parser(0, $requestInput);
+    }
+
+    public function thisPropertyCaptured(): object
+    {
+        static $parser = null; // reported
+
+        return $parser ??= new \ReflectionObject($this->dep);
+    }
+
+    public function callInInitializer(): object
+    {
+        static $parser = null; // reported
+
+        return $parser ??= new Parser(time());
+    }
+
+    public function containerClass(): \ArrayObject
+    {
+        static $items = null; // reported
+
+        return $items ??= new \ArrayObject();
+    }
+
+    public function keyedCache(string $key, string $val): string
+    {
+        static $cache = []; // reported
+        $cache[$key] = $val;
+
+        return $cache[$key];
+    }
+
+    public function incrementedCounter(): int
+    {
+        static $counter = 0; // reported
+        $counter++;
+
+        return $counter;
+    }
+
+    public function mutatedAfterLazyInit(string $item): Bag
+    {
+        static $bag = null; // reported
+        $bag ??= new Bag();
+        $bag->add($item);
+
+        return $bag;
+    }
+
+    public function unsetEntry(string $key): array
+    {
+        static $map = ['a' => 1, 'b' => 2]; // reported
+        unset($map[$key]);
+
+        return $map;
+    }
+
+    public function referenceBound(): array
+    {
+        static $map = ['a' => 1]; // reported
+        $ref = &$map;
+
+        return $ref;
+    }
+
+    public function byRefBuiltin(): ?int
+    {
+        static $map = ['a' => 1]; // reported
+
+        return array_pop($map);
+    }
+
+    public function unguardedOverwrite(): Parser
+    {
+        static $parser = null; // reported
+        $parser = new Parser();
+
+        return $parser;
+    }
+
+    public function runOnceSideEffect(): void
+    {
+        static $booted = null; // reported
+        if (!$booted) {
+            $booted = true;
+            $this->createNodeParser();
+        }
+    }
+}

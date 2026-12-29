@@ -187,10 +187,7 @@ func (v *PHPVisitor) walk(n *sitter.Node) {
 	case "variable_name":
 		v.handleVariable(n)
 	case "static_variable_declaration":
-		// A closure returned to the caller gets its own static variables each time it is created
-		if !inReturnedClosure(n) {
-			v.addFinding(n, symbol.RuleLocalStaticVariable, "Usage of local static variable is dangerous in Worker mode.", "Static variables persist across requests.", "ERROR")
-		}
+		v.handleStaticVariableDeclaration(n)
 	default:
 		v.handleGlobalStateNode(n, nodeType)
 	}
@@ -213,6 +210,17 @@ func (v *PHPVisitor) walk(n *sitter.Node) {
 	}
 	v.inEndOfRequestListener = oldEndOfRequest
 	leaveGlobalScope()
+}
+
+func (v *PHPVisitor) handleStaticVariableDeclaration(n *sitter.Node) {
+	// A closure returned to the caller gets its own static variables each time it is created
+	switch {
+	case inReturnedClosure(n):
+	case v.isStatelessLocalStatic(n):
+		v.markSource(n, SourceExempt)
+	default:
+		v.addFinding(n, symbol.RuleLocalStaticVariable, "Usage of local static variable is dangerous in Worker mode.", "Static variables persist across requests.", "ERROR")
+	}
 }
 
 func (v *PHPVisitor) handleTypeDeclaration(n *sitter.Node) {
