@@ -1,6 +1,8 @@
 package auditor
 
 import (
+	"maps"
+	"slices"
 	"strings"
 
 	sitter "github.com/tree-sitter/go-tree-sitter"
@@ -91,8 +93,10 @@ func (a *Auditor) existsCheck(cond *sitter.Node, content []byte, lines []string,
 		return branchUnknown
 	}
 	class, isClass := strings.CutSuffix(text(args.NamedChild(0)), "::class")
-	member := strings.Trim(text(args.NamedChild(1)), `'"`)
-	if !isClass {
+	literal := text(args.NamedChild(1))
+	member := strings.Trim(literal, `'"`)
+	if !isClass || (literal != "'"+member+"'" && literal != `"`+member+`"`) || strings.Contains(member, "$") {
+		// method_exists(Lib::class, $method): the member is not known
 		return branchUnknown
 	}
 	exists := a.declaresMember(resolveDeclaredType(class, lines, namespace, ""), strings.ToLower(strings.TrimPrefix(text(function), `\`)), member)
@@ -158,8 +162,8 @@ func mergeClassDecls(decls []classDecl) classDecl {
 	for _, d := range decls[1:] {
 		mergeTypes(merged.methods, d.methods)
 		mergeTypes(merged.props, d.props)
-		if !strings.EqualFold(normalizeClassName(merged.parent), normalizeClassName(d.parent)) || strings.Join(merged.traits, ",") != strings.Join(d.traits, ",") {
-			merged.parent, merged.traits = "", nil
+		if !strings.EqualFold(normalizeClassName(merged.parent), normalizeClassName(d.parent)) || !sameTraits(merged, d) {
+			merged.parent, merged.traits, merged.aliases, merged.insteadof = "", nil, nil, nil
 			// What the parents declare is unknown: the class cannot pass for one without state
 			merged.undeclaredProps = true
 		}
@@ -178,6 +182,11 @@ func mergeClassDecls(decls []classDecl) classDecl {
 		}
 	}
 	return merged
+}
+
+// sameTraits reports two declarations that take the same methods from the same traits.
+func sameTraits(a, b classDecl) bool {
+	return slices.Equal(a.traits, b.traits) && maps.Equal(a.aliases, b.aliases) && maps.Equal(a.insteadof, b.insteadof)
 }
 
 func mergeTypes(into, from map[string]string) {
