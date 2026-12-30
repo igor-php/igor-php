@@ -409,3 +409,82 @@ final class StatelessLocalStatics
         return $parser;
     }
 }
+
+final class BoundClosures
+{
+    private string $locale = 'en';
+
+    public function bound(Request $from, Request $to): void
+    {
+        static $copy; // not reported
+
+        $copy ??= \Closure::bind(static function ($to, $from) { $to->session = $from->session; }, null, Request::class);
+        $copy($to, $from);
+    }
+
+    public function boundArrow(Request $request): void
+    {
+        static $formats; // not reported
+        $formats ??= \Closure::bind(static fn (Request $r) => $r->formats = null, null, Request::class);
+        $formats($request);
+    }
+
+    public function staticArrow(array $rows): array
+    {
+        static $first = null; // not reported
+        $first ??= static fn (array $row): string => $row[0];
+
+        return [$first($rows[0])];
+    }
+
+    public function boundToTheClass(): void
+    {
+        static $reset; // not reported
+        $reset ??= \Closure::bind(static fn () => self::$formats, null, Request::class);
+        $reset();
+    }
+
+    public function capturesByUse(Request $request): void
+    {
+        static $copy; // reported: keeps the request of the first call
+        $copy ??= \Closure::bind(static function ($to) use ($request) { $to->session = $request->session; }, null, Request::class);
+        $copy(new Request());
+    }
+
+    public function capturesInArrow(Request $request): void
+    {
+        static $copy; // reported: an arrow function captures the variables it reads
+        $copy ??= \Closure::bind(static fn ($to) => $to->session = $request->session, null, Request::class);
+        $copy(new Request());
+    }
+
+    public function boundToAnObject(Request $request): void
+    {
+        static $copy; // reported: bound to the first request
+        $copy ??= \Closure::bind(function () { return $this->session; }, $request, Request::class);
+        $copy();
+    }
+
+    public function notStatic(): string
+    {
+        static $locale; // reported: a closure that is not static keeps $this
+        $locale ??= fn () => $this->locale;
+
+        return $locale();
+    }
+
+    public function counts(): int
+    {
+        static $next; // reported: the closure has a state of its own
+        $next ??= static function (): int { static $n = 0; return ++$n; };
+
+        return $next();
+    }
+
+    public function boundToAComputedScope(Request $request): void
+    {
+        static $copy; // reported: the scope is the class of the first request
+        $copy ??= \Closure::bind(static fn ($r) => $r->session, null, $request::class);
+        $copy($request);
+    }
+}

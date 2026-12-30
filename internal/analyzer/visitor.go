@@ -118,6 +118,7 @@ type PHPVisitor struct {
 	resetted     map[string]bool
 	// resetBy lists the reset methods that write each property
 	resetBy           map[string][]string
+	constructorOnly   map[string]bool // private methods called by the constructor alone, in lower case
 	engine            Engine
 	dependencies      []string
 	nonSharedServices NonSharedServiceMap
@@ -197,7 +198,7 @@ func (v *PHPVisitor) walk(n *sitter.Node) {
 	oldClass, oldMethod, oldIsRes, oldIsReadonly, oldReadonlyProps, oldDeclaredProps, oldIsWorkerSafeClass, oldIsWorkerSafeMethod, oldFinallyCleaned := v.curClass, v.curMethod, v.isReset, v.isReadonlyClass, v.readonlyProps, v.declaredProps, v.isWorkerSafeClass, v.isWorkerSafeMethod, v.finallyCleaned
 	oldSaveRestore, oldEndOfRequest, oldCleared, oldLocalVarTypes := v.saveRestore, v.inEndOfRequestListener, v.endOfRequestCleared, v.localVarTypes
 	oldDoctrineEntityProps, oldDoctrineEntityOrder := v.doctrineEntityProps, v.doctrineEntityOrder
-	oldResetMethods, oldResetBy := v.resetMethods, v.resetBy
+	oldResetMethods, oldResetBy, oldConstructorOnly := v.resetMethods, v.resetBy, v.constructorOnly
 	v.leaveListenerForCallback(nodeType)
 	oldMutated, oldResetted, oldResetClassCalls, oldResetClassArgs := v.mutated, v.resetted, v.resetClassCalls, v.resetClassArgs
 	leaveGlobalScope := v.enterGlobalScope(n)
@@ -257,7 +258,7 @@ func (v *PHPVisitor) walk(n *sitter.Node) {
 			v.performResetCheck(n)
 		}
 		v.curClass, v.isReset, v.isReadonlyClass, v.readonlyProps, v.declaredProps, v.isWorkerSafeClass = oldClass, oldIsRes, oldIsReadonly, oldReadonlyProps, oldDeclaredProps, oldIsWorkerSafeClass
-		v.resetMethods, v.resetBy = oldResetMethods, oldResetBy
+		v.resetMethods, v.resetBy, v.constructorOnly = oldResetMethods, oldResetBy, oldConstructorOnly
 		v.endOfRequestCleared, v.doctrineEntityProps, v.doctrineEntityOrder = oldCleared, oldDoctrineEntityProps, oldDoctrineEntityOrder
 		v.mutated, v.resetted, v.resetClassCalls, v.resetClassArgs = oldMutated, oldResetted, oldResetClassCalls, oldResetClassArgs
 	case "method_declaration", "function_definition":
@@ -570,6 +571,7 @@ func (v *PHPVisitor) handleClass(n *sitter.Node) {
 	}
 	v.resetMethods = v.resetMethodsOf(n, fullName)
 	v.isReadonlyClass = strings.Contains(classHeader, "readonly")
+	v.constructorOnly = v.scanConstructorOnlyMethods(n)
 
 	v.mutated = make(map[string]mutationInfo)
 	v.resetClassCalls, v.resetClassArgs = nil, nil
@@ -1262,6 +1264,9 @@ func (v *PHPVisitor) handleMutation(n *sitter.Node) {
 		return
 	}
 	if v.skipsMutations() {
+		if v.inConstructorHelper() {
+			v.markSource(n, SourceExempt)
+		}
 		return
 	}
 	if targets := writeTargets(n); targets != nil {
@@ -1439,7 +1444,7 @@ func (v *PHPVisitor) processStateStaticRule(n *sitter.Node) (string, dangerousFu
 // skipsMutations reports code whose writes are not reported: a readonly class, a constructor
 // (it sets the initial state), code outside a method, or a class of a safe namespace.
 func (v *PHPVisitor) skipsMutations() bool {
-	if v.isReadonlyClass || v.curMethod == "__construct" || (v.curMethod == "" && v.curClass != "AnonymousClass" && v.curClass != "") {
+	if v.isReadonlyClass || v.curMethod == "__construct" || v.inConstructorHelper() || (v.curMethod == "" && v.curClass != "AnonymousClass" && v.curClass != "") {
 		return true
 	}
 	fullName := v.curClass
@@ -1519,6 +1524,9 @@ func (v *PHPVisitor) handleAssignment(n *sitter.Node) {
 
 	// Standard mutation detection on left side
 	if left != nil {
+		if v.inConstructorHelper() {
+			v.markExempt(n, left)
+		}
 		before := len(v.findings)
 		v.handleMutation(left)
 		v.tagKeyedCacheWrite(n, left, before)
@@ -2206,6 +2214,11 @@ func (v *PHPVisitor) detectSingletonMutation(n *sitter.Node, propName, methodNam
 		rootFQCN = v.typeClass(typeName)
 	}
 	receiverFQCN := v.resolveCallReceiverFQCN(obj, rootFQCN)
+	if isImmutableDate(receiverFQCN) {
+		// $this->start->setTimezone($zone) gives back another date
+		v.markSourceCall(n, methodName, SourceExempt)
+		return
+	}
 	knownFrameworkLeak := v.isPersistentFrameworkMutation(obj, receiverFQCN, methodName)
 	isResettable := !knownFrameworkLeak && v.isSafeOrResettableDependencyCall(obj, rootFQCN, methodName)
 

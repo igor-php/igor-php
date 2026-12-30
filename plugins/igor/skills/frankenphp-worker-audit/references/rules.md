@@ -238,6 +238,7 @@ memoization independent of the request.
 
 **False positive**: Igor already leaves alone a local `static` inside a closure the function returns
 directly, a read-only constant lookup table (`static $map = ['a' => 1]; return $map[$k] ?? null;`),
+a static closure that captures nothing (`$f ??= \Closure::bind(static fn (...) => ..., null, Foo::class)`),
 and a lazy initialization built only from constants (`$parser ??= new Parser()`, `if (!$parser)` /
 `if ($parser === null)`, or after `if ($parser) { return $parser; }`) whose class is readable and
 declares no property, itself or through its traits and parents. An object that has properties stays

@@ -64,6 +64,19 @@ var unmarkedChanges = map[string][]string{
 		`inheritance_reset_test.php App\Service\ConcreteChildAdapter::setSale`,
 		`inheritance_reset_test.php App\Service\ConcreteChildAdapterWithLocalLeak::setSale`,
 	},
+	"a closure kept in a local static, called with an object the method receives": {
+		`local_static_lazy_init.php App\StaticLazy\BoundClosures::bound`,
+		`local_static_lazy_init.php App\StaticLazy\BoundClosures::boundArrow`,
+		`local_static_lazy_init.php App\StaticLazy\BoundClosures::boundToTheClass`,
+		`local_static_lazy_init.php App\StaticLazy\BoundClosures::capturesByUse`,
+		`local_static_lazy_init.php App\StaticLazy\BoundClosures::capturesInArrow`,
+		`local_static_lazy_init.php App\StaticLazy\BoundClosures::boundToAnObject`,
+		`local_static_lazy_init.php App\StaticLazy\BoundClosures::boundToAComputedScope`,
+	},
+	"a method called by a computed name, or on a clone": {
+		`constructor_helpers.php App\Service\DynamicCalls::run`,
+		`constructor_helpers.php App\Service\HelpersCalledLater::handle`,
+	},
 	"a readonly property assigned": {
 		`readonly_test.php App\Service\SafeReadonlyService::doSomething`,
 		`readonly_test.php App\Service\MixedService::update`,
