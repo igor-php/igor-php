@@ -15,7 +15,7 @@
         "MissingResetTag ERROR": 2,
         "ProcessStateMutation WARNING": 8,
         "StaleDependency ERROR": 1,
-        "StateMutation ERROR": 296,
+        "StateMutation ERROR": 295,
         "StateMutation WARNING": 10,
         "SuperglobalsUsage WARNING": 31,
         "TempFileLeak WARNING": 2

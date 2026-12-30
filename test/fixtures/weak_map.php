@@ -1,0 +1,104 @@
+<?php
+
+namespace App\EventListener;
+
+use Doctrine\ORM\EntityManagerInterface;
+use Symfony\Component\HttpFoundation\Request;
+use Symfony\Component\HttpFoundation\Response;
+use Symfony\Component\HttpKernel\Event\RequestEvent;
+
+/** The lines marked "reported" may keep an entry for the life of the worker, the others cannot. */
+final class WeakMaps
+{
+    private \WeakMap $contexts;
+    private ?\WeakMap $responses = null;
+    private static \WeakMap $shared;
+    private \SplObjectStorage $storage;
+    private array $list = [];
+
+    public function __construct(private EntityManagerInterface $em)
+    {
+        $this->contexts = new \WeakMap();
+    }
+
+    public function requestKey(Request $request, string $context): void
+    {
+        $this->contexts[$request] = $context;
+        $this->contexts[$request]['host'] = $context;
+        $this->contexts[$request] = [...$this->contexts[$request] ?? [], $context];
+        self::$shared[$request] ??= $context;
+        unset($this->contexts[$request]);
+    }
+
+    public function eventKey(RequestEvent $event, Response $response): void
+    {
+        $this->contexts[$event] = true;
+        $this->contexts[$event->getRequest()] = $this->context();
+        $this->responses[$response] ??= false;
+    }
+
+    public function localKey(RequestEvent $event): void
+    {
+        $request = $event->getRequest();
+        $this->contexts[$request] = true;
+    }
+
+    public function localKeyChanged(RequestEvent $event, bool $main): void
+    {
+        $key = $event->getRequest();
+        if ($main) {
+            $key = $this->em;
+        }
+        $this->contexts[$key] = true; // reported
+    }
+
+    public function closureKey(Request $request): \Closure
+    {
+        return function (object $request): void {
+            $this->contexts[$request] = true; // reported: another $request
+        };
+    }
+
+    public function replaced(): void
+    {
+        $this->responses = new \WeakMap();
+    }
+
+    public function serviceKey(string $sql): void
+    {
+        $this->contexts[$this->em][] = $sql; // reported: the entity manager lives as long as the worker
+    }
+
+    public function selfKey(string $value): void
+    {
+        $this->contexts[$this] = $value; // reported
+    }
+
+    public function unknownKey(object $key, $other): void
+    {
+        $this->contexts[$key] = true; // reported
+        $this->contexts[$other] = true; // reported
+        unset($this->contexts[$key]); // reported
+    }
+
+    public function changedKey(Request $request): void
+    {
+        $request = $this->em;
+        $this->contexts[$request] = true; // reported
+    }
+
+    public function valueHoldsItsKey(Request $request, RequestEvent $event): void
+    {
+        $this->contexts[$request] = $request; // reported
+        $this->contexts[$request] = static fn () => $request->getUri(); // reported
+        $this->contexts[$request] = new Context($request); // reported
+        $this->contexts[$event->getRequest()] = $event; // reported
+    }
+
+    public function anotherMap(Request $request, \WeakMap $map): void
+    {
+        $this->responses = $map; // reported
+        $this->storage[$request] = true; // reported
+        $this->list[$request->getUri()] = true; // reported
+    }
+}

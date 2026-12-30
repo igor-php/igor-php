@@ -736,9 +736,15 @@ func (v *PHPVisitor) handleUnset(n *sitter.Node) {
 	}
 	for i := uint(0); i < n.NamedChildCount(); i++ {
 		// unset($this->items[$key]) takes an entry out of the property: a write like another
-		if target := n.NamedChild(i); target.Kind() == "subscript_expression" {
-			v.handlePropertyWrite(target, n)
+		target := n.NamedChild(i)
+		if target.Kind() != "subscript_expression" {
+			continue
 		}
+		if !v.inResetMethod() && v.requestBoundKey(target) != nil {
+			v.markSource(propertyOf(target), SourceExempt)
+			continue
+		}
+		v.handlePropertyWrite(target, n)
 	}
 	if !v.inResetMethod() {
 		v.noteUnset(n)
@@ -1305,9 +1311,7 @@ func (v *PHPVisitor) handleMutation(n *sitter.Node) {
 // that is where the summary of the method locates the change. statement is the call, the unset()
 // or the foreach that writes it.
 func (v *PHPVisitor) handlePropertyWrite(target, statement *sitter.Node) {
-	for target != nil && target.Kind() == "subscript_expression" {
-		target = target.Child(0)
-	}
+	target = propertyOf(target)
 	if target == nil || (target.Kind() != "member_access_expression" && target.Kind() != "scoped_property_access_expression") {
 		return
 	}
@@ -1321,6 +1325,14 @@ func (v *PHPVisitor) handlePropertyWrite(target, statement *sitter.Node) {
 	default:
 		v.handleMutation(target)
 	}
+}
+
+// propertyOf returns the property an entry belongs to: $this->items for $this->items['a']['b'].
+func propertyOf(entry *sitter.Node) *sitter.Node {
+	for entry != nil && entry.Kind() == "subscript_expression" {
+		entry = entry.Child(0)
+	}
+	return entry
 }
 
 // iteratedByReference returns what a foreach iterates when it binds a variable by reference

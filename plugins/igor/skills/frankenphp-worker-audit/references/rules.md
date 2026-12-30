@@ -38,7 +38,9 @@ In a `finally` block, an `array_pop()`, an `array_shift()` or the `unset()` of a
 
 **False positive**: the value is computed once from configuration (lazy init at boot), the class
 is not shared (a DTO or entity scanned without the container map), or the write is cleaned up in
-`finally`. An empty value (`null`, `[]`, `''`) written in a `ResponseEvent`, `FinishRequestEvent`
+`finally`. A `\WeakMap` entry keyed by an object that ends with the request is safe too: igor skips
+requests, responses and kernel events, check the other keys by hand (a service or an enum case never
+ends). An empty value (`null`, `[]`, `''`) written in a `ResponseEvent`, `FinishRequestEvent`
 or `TerminateEvent` listener is already not reported: it is the end-of-request clear.
 The writes that fill a property that listener empties on every main-request path are WARNINGs
 (`emptied at the end of each request by onKernelResponse()`): a real leak only where the code runs
