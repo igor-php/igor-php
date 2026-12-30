@@ -122,14 +122,14 @@ Some services are audited but never run while the worker serves a request. In th
 
 | Reason | What is folded |
 |---|---|
-| `console` | Services tagged `console.command` |
+| `console` | Services tagged `console.command`, and those Symfony inlined into them |
 | `profiler` | Services tagged `data_collector` |
-| `cache warmer` / `cache clearer` | Services tagged `kernel.cache_warmer` / `kernel.cache_clearer` |
+| `cache warmer` / `cache clearer` | Services tagged `kernel.cache_warmer` / `kernel.cache_clearer`, and those Symfony inlined into them |
 | `routing loader` / `translation loader` | Services tagged `routing.loader` / `translation.loader` |
 | `debug` | Decorators (`container.decorator`) whose id starts with `debug.` or whose class starts with `Traceable` |
 | `kernel boot` | The Symfony `Kernel` (and `MicroKernelTrait`) methods that build or load the container. `boot()` (which resets the services between requests), `handle()`, `reboot()` and `shutdown()` run in the worker and stay reported. |
 
-- Services are classified by their container tags (exported by `IgorPhpBundle`), not by path. A class that also backs a service running during a request is never folded.
+- Services are classified by their container tags (exported by `IgorPhpBundle`), not by path. A private service Symfony inlined into the only service using it runs when that one does. What the Messenger commands own is never folded: `messenger:consume` is a long-running worker. A class that also backs a service running during a request is never folded.
 - Folded findings do not count in the summary or the exit code. **`--show-all`** lists them, marked `[OUT OF REQUEST: <reason>]`, and counts them again.
 - The JSON and LLM exports always contain every finding, with an `out_of_request` field naming the reason. `--generate-baseline` omits folded out-of-request findings by default unless `--show-all` is passed.
 - Dev-mode workers still run the profiler and the debug decorators: use `--show-all` when you audit a worker that serves the dev environment.

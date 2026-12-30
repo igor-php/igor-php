@@ -57,6 +57,7 @@ func outOfRequestFiles(aud *auditor.Auditor) map[string]string {
 func outOfRequestBy(aud *auditor.Auditor, key func(symbol.SymfonyService) (string, bool)) map[string]string {
 	categories := make(map[string]string)
 	inRequest := make(map[string]bool)
+	reasons := auditor.OutOfRequestCategories(aud.Container().Definitions)
 	for id, def := range aud.Container().Definitions {
 		if skip, _ := shouldSkipServiceMeta(id, def, aud); skip {
 			continue
@@ -65,7 +66,7 @@ func outOfRequestBy(aud *auditor.Auditor, key func(symbol.SymfonyService) (strin
 		if !ok {
 			continue
 		}
-		category := outOfRequestCategory(id, def)
+		category := reasons[id]
 		if category == "" {
 			inRequest[k] = true
 			continue

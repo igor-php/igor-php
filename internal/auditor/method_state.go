@@ -133,14 +133,16 @@ func (a *Auditor) RecordSourceMarks(className string, marks analyzer.SourceMarks
 // dealt with in the class or trait making it: reported there, or left alone on purpose
 // (#[WorkerSafe], a reset, a lazy initialization). It becomes a warning when one of those classes
 // cannot be read (a class or trait igor does not audit, an interface nothing audited implements, or
-// a magic method), and stays an error for a change nothing reports where it happens. It reports
+// a magic method), unless the container names it and reading it apart settles the call, and stays an error for a change nothing reports where it happens. It reports
 // whether it changed anything.
 func (a *Auditor) ResolveDependencyMutations(results []symbol.AuditStatus) bool {
 	bound := a.bindDependencies(results)
+	unaudited := a.readUnaudited(bound)
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
 	sources := a.reportedSources(results)
+	unauditedSources := unaudited.mergeSources(sources)
 	changed := false
 	for i := range results {
 		kept := results[i].Findings[:0]
@@ -150,7 +152,7 @@ func (a *Auditor) ResolveDependencyMutations(results []symbol.AuditStatus) bool 
 		for _, f := range results[i].Findings {
 			if f.Callee != nil {
 				hint := ""
-				switch a.readCall(f.Callee, bound[bindingOf(f)], sources) {
+				switch a.callVerdict(f.Callee, bound[bindingOf(f)], sources, unauditedSources, unaudited) {
 				case callSettled:
 					changed = true
 					continue
@@ -190,6 +192,16 @@ func (a *Auditor) ResolveDependencyMutations(results []symbol.AuditStatus) bool 
 		results[i].Findings = kept
 	}
 	return changed
+}
+
+// callVerdict reads the called method in the audited classes, then with the classes the audit
+// leaves out when an unaudited parent or trait kept it from settling.
+func (a *Auditor) callVerdict(callee *symbol.CallRef, bound boundClass, sources, unauditedSources map[string]analyzer.SourceMarks, unaudited *unauditedReader) callVerdict {
+	verdict := a.readCall(callee, bound, sources)
+	if (verdict == callUnread || verdict == callChanges) && unaudited.settles(callee, bound, unauditedSources) {
+		return callSettled
+	}
+	return verdict
 }
 
 // mergeNotReset keeps the first of two findings on the same property, with the methods of both.
@@ -501,7 +513,7 @@ func (a *Auditor) readOn(receiver string, callee *symbol.CallRef, sources map[st
 		marks := sources[declaring]
 		// Below #[WorkerSafe], only the caller's own state handed down as an argument still matters
 		node.argsOnly = node.argsOnly || state.WorkerSafe
-		if shared.hits(state) || (!node.argsOnly && !settled(marks, state)) {
+		if shared.hits(state) || (!node.argsOnly && a.changesOwnState(node.receiver, marks, state)) {
 			return callChanges
 		}
 		if !a.pushCalls(node, owner, state, shared, marks, push) {
@@ -509,6 +521,19 @@ func (a *Auditor) readOn(receiver string, callee *symbol.CallRef, sources map[st
 		}
 	}
 	return callSettled
+}
+
+// changesOwnState reports whether the method, called on an object of class receiver, makes a change
+// that is not dealt with where it is made.
+func (a *Auditor) changesOwnState(receiver string, marks analyzer.SourceMarks, state analyzer.MethodState) bool {
+	return !settled(marks, state) || (state.InheritsManager && !a.inheritsDoctrineManager(receiver))
+}
+
+// inheritsDoctrineManager reports whether the getEntityManager() of class is one it inherits from a
+// Doctrine class. One an audited class or trait declares may give anything.
+func (a *Auditor) inheritsDoctrineManager(class string) bool {
+	_, _, _, declared, stoppedAt := a.resolveMethodState(class, "getentitymanager")
+	return !declared && strings.HasPrefix(stoppedAt, `Doctrine\`) && a.IsSafeNamespace(stoppedAt)
 }
 
 func unreadVerdict(called bool) callVerdict {
