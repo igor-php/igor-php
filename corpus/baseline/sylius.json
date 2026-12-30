@@ -1,10 +1,10 @@
 {
     "project": "sylius",
     "commit": "bb6b6eed37d8b4f2fdd42bffed591495136425cd",
-    "files": 51,
+    "files": 35,
     "counts": {
-        "DetectSingletonMutation ERROR": 3,
-        "DetectSingletonMutation WARNING": 24,
+        "DetectSingletonMutation ERROR": 2,
+        "DetectSingletonMutation WARNING": 7,
         "MissingResetTag ERROR": 5,
         "ProcessStateMutation WARNING": 1,
         "StaleDependency ERROR": 1,
