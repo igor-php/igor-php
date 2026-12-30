@@ -66,7 +66,7 @@ An ERROR means igor read the method and found a change that nothing else reports
 
 A property the method binds to a local by reference is such a change: `$first = &$this->rows[0]` or `[&$first] = $this->rows`. The binding alone counts, whether or not the method then writes `$first`.
 
-A WARNING means igor could not read the method and goes by its name. That happens when the class is not audited (vendor code, or another file when igor audits a single file), when an interface or an abstract class has no audited implementation, when the method comes from an unaudited trait or parent, or when a subclass igor could not read may override it. The advice names the method: read it yourself.
+A WARNING means igor could not read the method and goes by its name. That happens when the class is not audited (vendor code, or another file when igor audits a single file) and the container does not name it or reading it did not clear the call, when an interface or an abstract class has no audited implementation, when the method comes from an unaudited trait or parent, or when a subclass igor could not read may override it. The advice names the method: read it yourself.
 
 **False positive**: the dependency is reset between requests. Igor already ignores dependencies it knows are resettable (Symfony `kernel.reset`), but without the container map it cannot know.
 

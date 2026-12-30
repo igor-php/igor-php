@@ -67,10 +67,12 @@ func (a *Auditor) requestEntryPoints() []EntryPoint {
 	}
 	laravel := a.Bridge.FrameworkName() == FrameworkLaravel
 
+	defs := a.Container().Definitions
+	outOfRequest := OutOfRequestCategories(defs)
 	var entries []EntryPoint
-	for id, def := range a.Container().Definitions {
+	for id, def := range defs {
 		class := normalizeClassName(def.Class)
-		if class == "" || def.IsExcluded() || OutOfRequestCategory(id, def) != "" || isDevOnlyClass(class) {
+		if class == "" || def.IsExcluded() || outOfRequest[id] != "" || isDevOnlyClass(class) {
 			continue
 		}
 		if laravel {
