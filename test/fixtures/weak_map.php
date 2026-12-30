@@ -127,6 +127,28 @@ final class WeakMaps
         $this->contexts[$request][] = $sql; // reported
     }
 
+    public function closures(Request $request, string $name): void
+    {
+        $this->contexts[$request] = static fn () => !$request->isSecure(); // reported
+        $this->contexts[$request] = static fn () => $this->contexts[$request]; // reported
+        $this->contexts[$request] = static function () use ($request) { return 1; }; // reported
+        $this->contexts[$request] = static fn (Request $other) => $other->getHost().$name;
+        $this->contexts[$request] = static function (Request $request) { return $request->getHost(); };
+    }
+
+    public function referenceOfAnotherFunction(Request $request): void
+    {
+        $read = static function (object $request) { $alias = &$request; return $alias; };
+        $this->contexts[$request] = true;
+    }
+
+    public function referenceCapturedByAClosure(Request $request): void
+    {
+        $replace = function () use (&$request) { $request = $this->em; };
+        $replace();
+        $this->contexts[$request] = true; // reported
+    }
+
     public function keyReplacedInAForeach(Request $request): void
     {
         foreach ([&$request] as &$item) {

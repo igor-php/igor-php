@@ -175,6 +175,13 @@ func (v *PHPVisitor) weakMapScopeOf(fn *sitter.Node) *weakMapScope {
 	var walk func(n *sitter.Node)
 	walk = func(n *sitter.Node) {
 		switch n.Kind() {
+		case "arrow_function", "function_definition", "class_declaration", "anonymous_class":
+			return // their variables are their own
+		case "anonymous_function":
+			if captured := useClause(n); captured != nil {
+				walk(captured)
+			}
+			return
 		case "reference_assignment_expression":
 			scope.references[v.baseVariable(n.ChildByFieldName("left"))] = true
 			scope.references[v.baseVariable(n.ChildByFieldName("right"))] = true
@@ -209,6 +216,9 @@ func (v *PHPVisitor) holdsKey(value, key *sitter.Node) bool {
 // refersTo reports whether an expression reads one of the holders, or a variable the function never
 // wrote (a closure's captured one).
 func (v *PHPVisitor) refersTo(n *sitter.Node, holders map[string]bool, writes map[string][]uint) bool {
+	if n != nil && (n.Kind() == "anonymous_function" || n.Kind() == "arrow_function") {
+		return v.captures(n, holders, writes)
+	}
 	if n == nil || v.requestBoundKey(n) != nil {
 		return false // $this->failures[$request]
 	}
@@ -228,6 +238,40 @@ func (v *PHPVisitor) refersTo(n *sitter.Node, holders map[string]bool, writes ma
 		}
 	}
 	return false
+}
+
+// captures reports whether a closure keeps one of the holders: what its use() lists, or any variable an
+// arrow function reads, whatever it returns.
+func (v *PHPVisitor) captures(fn *sitter.Node, holders map[string]bool, writes map[string][]uint) bool {
+	body := fn.ChildByFieldName("body")
+	if fn.Kind() == "anonymous_function" {
+		if body = useClause(fn); body == nil {
+			return false
+		}
+	}
+	kept := false
+	var walk func(n *sitter.Node)
+	walk = func(n *sitter.Node) {
+		if n.Kind() == "variable_name" && v.parameterNamed(fn, v.getContent(n)) == nil {
+			kept = kept || v.refersTo(n, holders, writes)
+		}
+		for i := uint(0); i < n.NamedChildCount(); i++ {
+			walk(n.NamedChild(i))
+		}
+	}
+	if body != nil {
+		walk(body)
+	}
+	return kept
+}
+
+func useClause(fn *sitter.Node) *sitter.Node {
+	for i := uint(0); i < fn.NamedChildCount(); i++ {
+		if c := fn.NamedChild(i); c.Kind() == "anonymous_function_use_clause" {
+			return c
+		}
+	}
+	return nil
 }
 
 // isScalarExpression reports an expression that is never an object, whatever its operands hold:
