@@ -390,6 +390,21 @@ return $this->lexer ??= new Lexer();
 public function clear() { $this->instances = []; }
 ```
 
+### Request-keyed WeakMap
+
+PHP drops an entry of a `\WeakMap` together with its key. An entry whose key ends with the request is therefore not reported: a Symfony, Laravel or PSR-7 request, a response, or an event of the HttpKernel component, when igor knows its class from the declared type of a parameter or the return type of a getter. Nor is the `unset()` of such an entry, or `$this->map = new \WeakMap()`.
+
+```php
+private \WeakMap $contexts;
+
+$this->contexts[$request] = $context;               // not reported
+$this->contexts[$event->getRequest()] = $context;   // not reported
+$this->queries[$this->entityManager][] = $sql;      // reported: the key lives as long as the worker
+$this->contexts[$request] = new Context($request);  // reported: the value keeps its own key alive
+```
+
+Any other key stays reported (`object $key`, a Doctrine metadata, a service): igor cannot tell that it ends with the request. A value that refers to its key does too, because PHP only collects such an entry since 8.3.
+
 ### End-of-request Clears
 
 *(Symfony)* A property emptied (`null`, `[]`, `''`) by a listener of an end-of-request event is not reported: a method whose first parameter is typed `ResponseEvent`, `FinishRequestEvent` or `TerminateEvent` runs once each request is handled, and the write drops that request's data before the next one. The writes that store the data in the other methods stay reported, as do `false` and `0` (they can switch a feature off for the next requests), and a method whose parameter is nullable or a union.

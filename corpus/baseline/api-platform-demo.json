@@ -8,7 +8,7 @@
         "LocalStaticVariable ERROR": 1,
         "MagicMethodDestruct ERROR": 2,
         "ProcessStateMutation WARNING": 3,
-        "StateMutation ERROR": 174,
+        "StateMutation ERROR": 173,
         "SuperglobalsUsage WARNING": 13,
         "UnsafeStateRestore ERROR": 1
     }
