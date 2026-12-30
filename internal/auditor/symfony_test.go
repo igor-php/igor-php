@@ -592,16 +592,21 @@ func TestAuditor_ResetMethods(t *testing.T) {
 		"app.twice.b": {Class: `App\Twice`, Shared: true, Resettable: true, Tags: tag("clear")},
 		"app.same.a":  {Class: `App\Same`, Shared: true, Resettable: true, Tags: tag("clear")},
 		"app.same.b":  {Class: `App\Same`, Shared: true, Resettable: true, Tags: tag("clear")},
+		// on-invalid="ignore": Symfony writes the method with a leading ?
+		"app.optional": {Class: `App\Optional`, Shared: true, Resettable: true, Tags: tag("?reset")},
+		"app.mixed":    {Class: `App\Mixed`, Shared: true, Resettable: true, Tags: tag("?resetGlobals", "reset")},
 		// A map written before the method was exported
 		"app.old": {Class: `App\Old`, Shared: true, Resettable: true, Tags: []any{map[string]any{"name": "kernel.reset"}}},
 	}}}
 	for class, want := range map[string]string{
-		`App\Tagged`:  "[[onClear]]",
-		`\App\Tagged`: "[[onClear]]",
-		`App\Twice`:   "[[clear] [clear reset]]",
-		`App\Same`:    "[[clear]]",
-		`App\Old`:     "[[]]",
-		`App\Unknown`: "[]",
+		`App\Tagged`:   "[[onClear]]",
+		`\App\Tagged`:  "[[onClear]]",
+		`App\Twice`:    "[[clear] [clear reset]]",
+		`App\Same`:     "[[clear]]",
+		`App\Optional`: "[[reset]]",
+		`App\Mixed`:    "[[reset resetGlobals]]",
+		`App\Old`:      "[[]]",
+		`App\Unknown`:  "[]",
 	} {
 		if got := fmt.Sprint(a.ResetMethods(class)); got != want {
 			t.Errorf("ResetMethods(%q) = %s, want %s", class, got, want)

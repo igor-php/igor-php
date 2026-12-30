@@ -118,3 +118,19 @@ final class Facade {
 		t.Errorf("onClear() clears the order: it is not shared, got %+v", f.Callee)
 	}
 }
+
+// A tag may name a method the class does not have (on-invalid="ignore"): Symfony then skips the
+// service, and its state stays reported.
+func TestResetMethods_MissingMethodResetsNothing(t *testing.T) {
+	code := []byte(`<?php
+namespace App;
+final class Breaker {
+    private array $failures = [];
+    public function fail(string $service): void { $this->failures[] = $service; }
+}`)
+	engine := &mockEngine{resetMethods: map[string][][]string{`App\Breaker`: {{"reset"}}}}
+	findings := parseAndVisitWithEngine(t, code, engine, nil)
+	if len(findings) != 1 || findings[0].Rule != symbol.RuleIncompleteReset {
+		t.Errorf("expected one IncompleteReset finding, got %+v", findings)
+	}
+}

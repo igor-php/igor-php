@@ -172,7 +172,7 @@ public function __construct(RequestStack $requestStack)
 
 Class implements `ResetInterface` (or its service is tagged `kernel.reset`) but some of its mutated properties are not cleared inside `reset()`.
 
-*(Symfony)* When the `kernel.reset` tag names another method (`method: onClear`), igor checks that method instead, and the message names it. This needs the service map: with the Igor bundle, run `cache:clear` after updating igor, so that the map carries the method. `reset()` then only counts when a tagged method calls `$this->reset()`.
+*(Symfony)* When the `kernel.reset` tag names another method (`method: onClear`), igor checks that method instead, and the message names it. This needs the service map: with the Igor bundle, run `cache:clear` after updating igor, so that the map carries the method. `reset()` then only counts when a tagged method calls `$this->reset()`. An optional method (`on-invalid="ignore"`, exported as `?reset`) is checked like any other: when the class does not have it, Symfony resets nothing and the properties stay reported.
 
 A call such as `$this->manager->setStatus($order)` on an injected dependency is judged as in any other class (see [Dependency Mutation](#dependency-mutation-detectsingletonmutation)): nothing is reported when the called method changes nothing. An argument that `reset()` clears on every path (`null`, `[]`, `''`, or `unset()`) is not state the service keeps. When the call does change the dependency, the finding is an `IncompleteReset` if `reset()` could replace the property, and a `DetectSingletonMutation` if it is `readonly`.
 
