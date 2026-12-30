@@ -7,7 +7,7 @@
         "IncompleteReset WARNING": 8,
         "LocalStaticVariable ERROR": 1,
         "MagicMethodDestruct ERROR": 2,
-        "ProcessStateMutation WARNING": 3,
+        "ProcessStateMutation WARNING": 1,
         "StateMutation ERROR": 174,
         "SuperglobalsUsage WARNING": 13,
         "UnsafeStateRestore ERROR": 1

@@ -829,14 +829,16 @@ class BalancedWorkerHelper {
 
 // A change is balanced when nothing can skip its restore: neither an exit nor a call that may throw.
 func TestSaveRestoreProcessStateFixture(t *testing.T) {
-	content, err := os.ReadFile("../../test/fixtures/process_state_balanced.php")
-	if err != nil {
-		t.Fatal(err)
-	}
-	reported := processStateLines(t, content)
-	for i, line := range strings.Split(string(content), "\n") {
-		if want := strings.Contains(line, "// reported"); reported[i+1] != want {
-			t.Errorf("line %d: reported %v, want %v: %s", i+1, reported[i+1], want, strings.TrimSpace(line))
+	for _, name := range []string{"process_state_balanced.php", "process_state_handlers.php"} {
+		content, err := os.ReadFile("../../test/fixtures/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reported := processStateLines(t, content)
+		for i, line := range strings.Split(string(content), "\n") {
+			if want := strings.Contains(line, "// reported"); reported[i+1] != want {
+				t.Errorf("%s:%d: reported %v, want %v: %s", name, i+1, reported[i+1], want, strings.TrimSpace(line))
+			}
 		}
 	}
 }
@@ -853,6 +855,11 @@ func TestSaveRestoreProcessStateIsBounded(t *testing.T) {
 	code.WriteString("}\n}\n")
 	if got := len(processStateLines(t, []byte(code.String()))); got != calls {
 		t.Errorf("%d buffers reported, want %d", got, calls)
+	}
+
+	handlers := strings.NewReplacer("ob_start()", "set_error_handler($h)", "ob_end_clean()", "restore_error_handler()").Replace(code.String())
+	if got := len(processStateLines(t, []byte(handlers))); got != calls {
+		t.Errorf("%d error handlers reported, want %d", got, calls)
 	}
 }
 

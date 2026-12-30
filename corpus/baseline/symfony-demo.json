@@ -5,7 +5,7 @@
     "counts": {
         "IncompleteReset WARNING": 7,
         "MagicMethodDestruct ERROR": 1,
-        "ProcessStateMutation WARNING": 3,
+        "ProcessStateMutation WARNING": 1,
         "StateMutation ERROR": 23
     }
 }
