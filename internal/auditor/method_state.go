@@ -133,10 +133,11 @@ func (a *Auditor) RecordSourceMarks(className string, marks analyzer.SourceMarks
 // dealt with in the class or trait making it: reported there, or left alone on purpose
 // (#[WorkerSafe], a reset, a lazy initialization). It becomes a warning when one of those classes
 // cannot be read (a class or trait igor does not audit, an interface nothing audited implements, or
-// a magic method), and stays an error for a change nothing reports where it happens. It reports
+// a magic method), unless the container names it and reading it apart settles the call, and stays an error for a change nothing reports where it happens. It reports
 // whether it changed anything.
 func (a *Auditor) ResolveDependencyMutations(results []symbol.AuditStatus) bool {
 	bound := a.bindDependencies(results)
+	unaudited := a.readUnaudited(bound)
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
@@ -150,7 +151,11 @@ func (a *Auditor) ResolveDependencyMutations(results []symbol.AuditStatus) bool 
 		for _, f := range results[i].Findings {
 			if f.Callee != nil {
 				hint := ""
-				switch a.readCall(f.Callee, bound[bindingOf(f)], sources) {
+				verdict := a.readCall(f.Callee, bound[bindingOf(f)], sources)
+				if verdict == callUnread && unaudited.settles(f.Callee, bound[bindingOf(f)], sources) {
+					verdict = callSettled
+				}
+				switch verdict {
 				case callSettled:
 					changed = true
 					continue

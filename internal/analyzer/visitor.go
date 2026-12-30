@@ -1542,7 +1542,7 @@ func (v *PHPVisitor) handleAssignment(n *sitter.Node) {
 
 			if v.isRightSideShared(right) {
 				v.localSharedVars[leftContent] = true
-			} else if v.wrapsSharedState(right, v.isRightSideShared) {
+			} else if v.isRightSideWrapper(right) {
 				v.localWrapperVars[leftContent] = true
 			}
 		}
@@ -1718,6 +1718,41 @@ func (v *PHPVisitor) staticCallReturnType(call *sitter.Node) string {
 	return v.engine.GetMethodReturnType(class, v.getContent(name))
 }
 
+// chosenValues gives the values a ternary or a binary expression may evaluate to, and whether n is
+// one of them. The condition of a ternary only counts when it is also its value ($a ?: $b), and an
+// operator other than ?? and + (which joins arrays) gives a scalar, whatever its operands hold.
+func (v *PHPVisitor) chosenValues(n *sitter.Node) (values []*sitter.Node, chooses bool) {
+	switch n.Kind() {
+	case "conditional_expression":
+		first := n.ChildByFieldName("body")
+		if first == nil {
+			first = n.ChildByFieldName("condition")
+		}
+		return []*sitter.Node{first, n.ChildByFieldName("alternative")}, true
+	case "binary_expression":
+		if op := n.ChildByFieldName("operator"); op != nil && (op.Kind() == "??" || op.Kind() == "+") {
+			return []*sitter.Node{n.ChildByFieldName("left"), n.ChildByFieldName("right")}, true
+		}
+		return nil, true
+	}
+	return nil, false
+}
+
+// isRightSideWrapper reports an assigned value that is, or may be, a new value built around shared
+// state (see wrapsSharedState).
+func (v *PHPVisitor) isRightSideWrapper(right *sitter.Node) bool {
+	if right == nil {
+		return false
+	}
+	if values, chooses := v.chosenValues(right); chooses {
+		return slices.ContainsFunc(values, v.isRightSideWrapper)
+	}
+	if right.Kind() == "parenthesized_expression" {
+		return v.isRightSideWrapper(lastNamedChild(right))
+	}
+	return v.wrapsSharedState(right, v.isRightSideShared)
+}
+
 // isRightSideShared reports whether an assigned value is the shared service's own state: $this,
 // an object reached from it or from a static property, a self::/static:: call, or a local variable
 // already tracked as shared, a call given any of these (current($this->queues) may return one of
@@ -1728,9 +1763,11 @@ func (v *PHPVisitor) isRightSideShared(right *sitter.Node) bool {
 	if right == nil {
 		return false
 	}
+	if values, chooses := v.chosenValues(right); chooses {
+		return slices.ContainsFunc(values, v.isRightSideShared)
+	}
 	switch right.Kind() {
-	case "parenthesized_expression", "conditional_expression", "binary_expression",
-		"array_creation_expression", "array_element_initializer", "pair":
+	case "parenthesized_expression", "array_creation_expression", "array_element_initializer", "pair":
 		// [$this->queue] is a new array, but the queue in it is still shared
 		for i := uint(0); i < right.ChildCount(); i++ {
 			if v.isRightSideShared(right.Child(i)) {

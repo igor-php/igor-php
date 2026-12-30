@@ -1419,7 +1419,29 @@ func (s *stateSummarizer) safeObject(obj *sitter.Node) (class string, safe bool)
 	if inferred := v.inferFrameworkGetterType(obj); inferred != "" && isPersistentFrameworkStateType(inferred) {
 		return "", false
 	}
-	return s.safeClass(v.resolveReceiverType(obj))
+	class = v.resolveReceiverType(obj)
+	if class == "" && v.isTraitEntityManager(obj) {
+		class = `Doctrine\ORM\EntityManagerInterface`
+	}
+	return s.safeClass(class)
+}
+
+// isTraitEntityManager reports $this->getEntityManager() in a trait that does not declare it: the
+// repository using the trait inherits it from Doctrine, which the trait alone does not say.
+func (v *PHPVisitor) isTraitEntityManager(obj *sitter.Node) bool {
+	holder, method, ok := v.memberTarget(obj)
+	if !ok || !strings.HasSuffix(obj.Kind(), "member_call_expression") || !isThisVariable(v, holder) || method != "getEntityManager" {
+		return false
+	}
+	for n := obj.Parent(); n != nil; n = n.Parent() {
+		switch n.Kind() {
+		case "trait_declaration":
+			return true
+		case "class_declaration", "anonymous_class", "enum_declaration":
+			return false
+		}
+	}
+	return false
 }
 
 // safeClass checks whether class names a single class in a safe namespace (excluding unions and

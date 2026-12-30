@@ -46,6 +46,8 @@ Igor reads the method on the class the container injects into the caller (includ
 | Makes a change that nothing reports where it happens, or changes an object the caller handed over from its own state | 🔴 Error |
 | Cannot be read | 🟡 Warning |
 
+With `ignore_vendors`, or when a single file is audited, igor still reads the method when the container names the injected class: a repository inheriting an `add()` from a bundle that only writes to the database is dropped. Nothing is reported on the classes read that way, and a change found there keeps the warning.
+
 Igor checks each write on its own: a finding that sits next to it for something else (another property, another statement on the same line) does not cover it. Removing a whole property with `unset($this->items)` is covered when the writes to that property are reported. Removing one entry (`unset($this->items[$key])`) is a write of its own, reported as a `StateMutation` in the class that makes it.
 
 A local bound to a property by reference is a change that nothing reports where it happens. That covers `$first = &$this->rows[0]` and a destructuring by reference: `[&$first] = $this->rows`, `list()`, keyed and nested forms, on a static property too. The binding alone counts: whatever is written to `$first` afterwards is written to the property. A call to that method from another service stays an error.
