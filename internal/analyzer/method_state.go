@@ -1,6 +1,7 @@
 package analyzer
 
 import (
+	"slices"
 	"sort"
 	"strings"
 
@@ -63,6 +64,10 @@ type MethodState struct {
 	// WorkerSafe is true for a method marked #[WorkerSafe], or whose class is: its author vouches
 	// for what it does to its object, not for what it does to the arguments.
 	WorkerSafe bool
+	// InheritsManager is true for a method of a trait that takes $this->getEntityManager(), which
+	// the trait does not declare, for the one of a Doctrine repository: the auditor checks it on
+	// the class using the trait.
+	InheritsManager bool
 	// SelfCalls are the methods called on $this, self:: or static:: (Class is empty; Self marks
 	// self::, which resolves from the class declaring the method, not from the instance).
 	SelfCalls []MethodCallRef
@@ -819,7 +824,7 @@ func (s *stateSummarizer) hold(n, left, right *sitter.Node) {
 		if s.holdsOwnState(right) {
 			s.tainted[name] = true
 		}
-		s.wrappers[name] = v.wrapsSharedState(right, s.holdsOwnState)
+		s.wrappers[name] = v.mayWrapSharedState(right, s.holdsOwnState)
 		s.holdSafeObject(n, name, right)
 		if s.unconditional(n) {
 			// $cursor = $this->quiet at the top of the body replaces whatever $cursor held
@@ -1222,9 +1227,11 @@ func (s *stateSummarizer) holdsOwnState(n *sitter.Node) bool {
 	if n == nil {
 		return false
 	}
+	if values, chooses := s.v.chosenValues(n); chooses {
+		return slices.ContainsFunc(values, s.holdsOwnState)
+	}
 	switch n.Kind() {
-	case "array_creation_expression", "array_element_initializer", "pair", "parenthesized_expression",
-		"conditional_expression", "binary_expression":
+	case "array_creation_expression", "array_element_initializer", "pair", "parenthesized_expression":
 		for i := uint(0); i < n.ChildCount(); i++ {
 			if s.holdsOwnState(n.Child(i)) {
 				return true
@@ -1421,13 +1428,14 @@ func (s *stateSummarizer) safeObject(obj *sitter.Node) (class string, safe bool)
 	}
 	class = v.resolveReceiverType(obj)
 	if class == "" && v.isTraitEntityManager(obj) {
+		s.st.InheritsManager = true
 		class = `Doctrine\ORM\EntityManagerInterface`
 	}
 	return s.safeClass(class)
 }
 
 // isTraitEntityManager reports $this->getEntityManager() in a trait that does not declare it: the
-// repository using the trait inherits it from Doctrine, which the trait alone does not say.
+// repository using the trait should inherit it from Doctrine (see MethodState.InheritsManager).
 func (v *PHPVisitor) isTraitEntityManager(obj *sitter.Node) bool {
 	holder, method, ok := v.memberTarget(obj)
 	if !ok || !strings.HasSuffix(obj.Kind(), "member_call_expression") || !isThisVariable(v, holder) || method != "getEntityManager" {
@@ -1862,12 +1870,8 @@ func (v *PHPVisitor) derivesFromOwnState(n *sitter.Node) bool {
 			c := v.getContent(n)
 			return c == "$this" || c == "$GLOBALS"
 		case "conditional_expression", "binary_expression":
-			for i := uint(0); i < n.ChildCount(); i++ {
-				if v.derivesFromOwnState(n.Child(i)) {
-					return true
-				}
-			}
-			return false
+			values, _ := v.chosenValues(n)
+			return slices.ContainsFunc(values, v.derivesFromOwnState)
 		default:
 			return false
 		}

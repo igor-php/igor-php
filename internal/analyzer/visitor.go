@@ -1542,7 +1542,7 @@ func (v *PHPVisitor) handleAssignment(n *sitter.Node) {
 
 			if v.isRightSideShared(right) {
 				v.localSharedVars[leftContent] = true
-			} else if v.isRightSideWrapper(right) {
+			} else if v.mayWrapSharedState(right, v.isRightSideShared) {
 				v.localWrapperVars[leftContent] = true
 			}
 		}
@@ -1738,19 +1738,19 @@ func (v *PHPVisitor) chosenValues(n *sitter.Node) (values []*sitter.Node, choose
 	return nil, false
 }
 
-// isRightSideWrapper reports an assigned value that is, or may be, a new value built around shared
+// mayWrapSharedState reports an assigned value that is, or may be, a new value built around shared
 // state (see wrapsSharedState).
-func (v *PHPVisitor) isRightSideWrapper(right *sitter.Node) bool {
+func (v *PHPVisitor) mayWrapSharedState(right *sitter.Node, shared func(*sitter.Node) bool) bool {
 	if right == nil {
 		return false
 	}
 	if values, chooses := v.chosenValues(right); chooses {
-		return slices.ContainsFunc(values, v.isRightSideWrapper)
+		return slices.ContainsFunc(values, func(value *sitter.Node) bool { return v.mayWrapSharedState(value, shared) })
 	}
 	if right.Kind() == "parenthesized_expression" {
-		return v.isRightSideWrapper(lastNamedChild(right))
+		return v.mayWrapSharedState(lastNamedChild(right), shared)
 	}
-	return v.wrapsSharedState(right, v.isRightSideShared)
+	return v.wrapsSharedState(right, shared)
 }
 
 // isRightSideShared reports whether an assigned value is the shared service's own state: $this,

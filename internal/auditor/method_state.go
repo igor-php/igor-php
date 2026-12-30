@@ -506,7 +506,7 @@ func (a *Auditor) readOn(receiver string, callee *symbol.CallRef, sources map[st
 		marks := sources[declaring]
 		// Below #[WorkerSafe], only the caller's own state handed down as an argument still matters
 		node.argsOnly = node.argsOnly || state.WorkerSafe
-		if shared.hits(state) || (!node.argsOnly && !settled(marks, state)) {
+		if shared.hits(state) || (!node.argsOnly && a.changesOwnState(node.receiver, marks, state)) {
 			return callChanges
 		}
 		if !a.pushCalls(node, owner, state, shared, marks, push) {
@@ -514,6 +514,19 @@ func (a *Auditor) readOn(receiver string, callee *symbol.CallRef, sources map[st
 		}
 	}
 	return callSettled
+}
+
+// changesOwnState reports whether the method, called on an object of class receiver, makes a change
+// that is not dealt with where it is made.
+func (a *Auditor) changesOwnState(receiver string, marks analyzer.SourceMarks, state analyzer.MethodState) bool {
+	return !settled(marks, state) || (state.InheritsManager && !a.inheritsDoctrineManager(receiver))
+}
+
+// inheritsDoctrineManager reports whether the getEntityManager() of class is one it inherits from a
+// Doctrine class. One an audited class or trait declares may give anything.
+func (a *Auditor) inheritsDoctrineManager(class string) bool {
+	_, _, _, declared, stoppedAt := a.resolveMethodState(class, "getentitymanager")
+	return !declared && strings.HasPrefix(stoppedAt, `Doctrine\`) && a.IsSafeNamespace(stoppedAt)
 }
 
 func unreadVerdict(called bool) callVerdict {
