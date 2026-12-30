@@ -65,7 +65,8 @@ func (v *PHPVisitor) setForTry(method, set, tryStmt *sitter.Node) bool {
 	if p := set.Parent(); p != nil && p.Kind() == "assignment_expression" {
 		stmt = p // $previous = set_error_handler(...)
 	}
-	return isFirstStatementOfTry(stmt, tryStmt) ||
+	// In the try, an argument that throws would run the restore before the handler is set
+	return (isFirstStatementOfTry(stmt, tryStmt) && v.isSilent(set, set.StartByte()+1, set.EndByte())) ||
 		(v.beforeTryOnSamePath(method, set, tryStmt) && v.isSilent(method, set.EndByte(), tryStmt.StartByte()))
 }
 
@@ -73,16 +74,37 @@ func (v *PHPVisitor) setForTry(method, set, tryStmt *sitter.Node) bool {
 func (v *PHPVisitor) isSilent(n *sitter.Node, from, to uint) bool {
 	silent := true
 	walkSameScope(n, func(c *sitter.Node) {
-		if !silent || c.StartByte() < from || c.StartByte() >= to {
-			return
+		if silent && c.StartByte() >= from && c.StartByte() < to {
+			silent = v.isSilentNode(c)
 		}
-		if c.Kind() == "function_call_expression" {
-			silent = silentFunctions[v.builtinName(c)]
-			return
-		}
-		silent = v.isQuietNode(c)
 	})
 	return silent
+}
+
+func (v *PHPVisitor) isSilentNode(n *sitter.Node) bool {
+	switch n.Kind() {
+	case "function_call_expression":
+		return silentFunctions[v.builtinName(n)] || hasVariadicPlaceholder(n)
+	case "member_call_expression", "scoped_call_expression":
+		if hasVariadicPlaceholder(n) {
+			return true // $this->handleError(...) only creates a callable
+		}
+	case "member_access_expression":
+		return v.isThisProperty(n)
+	case "binary_expression":
+		// The other operators convert their operands: an array gives a warning or an error
+		op := n.ChildByFieldName("operator")
+		return op != nil && slices.Contains([]string{"===", "!==", "&&", "||", "and", "or"}, strings.ToLower(v.getContent(op)))
+	case "subscript_expression", "nullsafe_member_access_expression", "scoped_property_access_expression", "list_literal",
+		"foreach_statement", "echo_statement", "print_intrinsic", "cast_expression", "augmented_assignment_expression",
+		"update_expression", "match_expression":
+		return false
+	case "unary_op_expression":
+		return strings.HasPrefix(v.getContent(n), "!")
+	case "encapsed_string", "heredoc":
+		return isLiteral(n)
+	}
+	return v.isQuietNode(n)
 }
 
 // scanIniRestores finds the settings changed by ini_set() that a finally block sets back to the value
@@ -121,7 +143,8 @@ func (v *PHPVisitor) scanIniRestores(body *sitter.Node, sr *saveRestore) {
 
 func (v *PHPVisitor) checkIniRestore(w, fin, tryStmt *sitter.Node, saves []localCallSave, calls []*sitter.Node, sr *saveRestore) {
 	setting, value := v.iniSetCall(w)
-	if value.Kind() == "cast_expression" {
+	// Any other cast may change the setting: (bool) '14' gives '1'
+	if kind := value.ChildByFieldName("type"); value.Kind() == "cast_expression" && kind != nil && strings.EqualFold(v.getContent(kind), "string") {
 		value = unwrapExpr(value.ChildByFieldName("value"))
 	}
 	if value == nil || value.Kind() != "variable_name" || !v.iniRestoreIsReached(sr.method, w, fin, v.getContent(value)) {
@@ -137,11 +160,21 @@ func (v *PHPVisitor) checkIniRestore(w, fin, tryStmt *sitter.Node, saves []local
 		return
 	}
 	sr.exemptCalls[w.StartByte()] = true
+	sr.exemptCalls[save.call.StartByte()] = true
+	if check := enclosingIf(w); check != nil && check.StartByte() >= fin.StartByte() && v.iniGetCall(save.call) == "" {
+		// if (false !== $previous) restores nothing when the call that saved it failed, even if a later one worked
+		return
+	}
+	v.exemptIniCalls(setting, save.call, fin, tryStmt, calls, sr)
+}
+
+// exemptIniCalls accepts the changes of a setting between the call that saved it and its restore.
+func (v *PHPVisitor) exemptIniCalls(setting string, saved, fin, tryStmt *sitter.Node, calls []*sitter.Node, sr *saveRestore) {
 	for _, c := range calls {
-		if target, _ := v.iniSetCall(c); target != setting || c.StartByte() < save.call.StartByte() || c.EndByte() > fin.StartByte() || enclosingFinally(c, sr.method) != nil {
+		if target, _ := v.iniSetCall(c); target != setting || c.StartByte() < saved.StartByte() || c.EndByte() > fin.StartByte() || enclosingFinally(c, sr.method) != nil {
 			continue
 		}
-		if sameNode(c, save.call) || inTryBeforeFinally(c, tryStmt, fin) || v.changedBeforeTry(sr.method, c, tryStmt) {
+		if inTryBeforeFinally(c, tryStmt, fin) || v.changedBeforeTry(sr.method, c, tryStmt) {
 			sr.exemptCalls[c.StartByte()] = true
 		}
 	}

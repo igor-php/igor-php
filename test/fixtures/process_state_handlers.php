@@ -315,4 +315,81 @@ class RestoredHandlers
         }
         ini_set('precision', '12'); // reported
     }
+
+    public function firstOfTheTryWithACallable(): void
+    {
+        try {
+            set_error_handler($this->handleError(...));
+            $this->run(1);
+        } finally {
+            restore_error_handler();
+        }
+    }
+
+    public function handlerBuiltInTheTry(): void
+    {
+        try {
+            set_error_handler($this->makeHandler()); // reported: makeHandler() may throw, and the restore removes another handler
+            $this->run(1);
+        } finally {
+            restore_error_handler();
+        }
+    }
+
+    public function readsAMissingKeyBeforeTheTry(array $options): void
+    {
+        set_error_handler(static fn ($t, $m) => throw new \ErrorException($m)); // reported: a missing key calls the handler
+        $value = $options['missing'];
+        try {
+            $this->run($value);
+        } finally {
+            restore_error_handler();
+        }
+    }
+
+    public function readsAMissingKeyBeforeTheRestore(array $options): void
+    {
+        set_error_handler(static fn ($t, $m) => throw new \ErrorException($m)); // reported: a missing key calls the handler
+        try {
+            $this->run(1);
+        } finally {
+            $value = $options['missing'];
+            restore_error_handler();
+        }
+    }
+
+    public function castChangesTheSetting(): void
+    {
+        $previous = ini_set('precision', '17'); // reported: (bool) '14' gives '1'
+        try {
+            $this->run(1);
+        } finally {
+            ini_set('precision', (bool) $previous); // reported
+        }
+    }
+
+    public function failedSave(): void
+    {
+        $previous = ini_set('memory_limit', '1');
+        try {
+            ini_set('memory_limit', '-1'); // reported: not restored when the first call failed
+            $this->run(1);
+        } finally {
+            if (false !== $previous) {
+                ini_set('memory_limit', $previous);
+            }
+        }
+    }
+
+    public function changedTwice(): void
+    {
+        $previous = ini_get('memory_limit');
+        try {
+            ini_set('memory_limit', '1G');
+            ini_set('memory_limit', '-1');
+            $this->run(1);
+        } finally {
+            ini_set('memory_limit', $previous);
+        }
+    }
 }
