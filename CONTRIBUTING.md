@@ -104,7 +104,7 @@ make test
   ```
 
 #### Regression corpus
-The labs are small and synthetic. The regression corpus runs igor on real open-source applications, pinned to a commit in `corpus/projects.json` (Symfony: `symfony/demo`, Part-DB and `api-platform/demo`; Laravel: solidtime on Octane with Inertia and Filament, UNIT3D on Octane with Livewire, and laravel.io with Livewire and Filament), to catch the false positives and missed leaks the labs cannot show:
+The labs are small and synthetic. The regression corpus runs igor on real open-source applications, pinned to a commit in `corpus/projects.json` (Symfony: `symfony/demo`, Part-DB, `api-platform/demo` and Sylius, audited with `ignore_vendors`; Laravel: solidtime on Octane with Inertia and Filament, UNIT3D on Octane with Livewire, and laravel.io with Livewire and Filament), to catch the false positives and missed leaks the labs cannot show:
 
 ```bash
 make corpus                  # every project
@@ -118,9 +118,16 @@ For each project, `scripts/corpus.sh` clones it at its commit, runs `composer in
 
 The `Corpus` workflow (`.github/workflows/corpus.yml`) runs it on every pull request, one job per project, with `scripts/corpus.sh --strict`, without cache (Part-DB installs and runs in about a minute on a GitHub runner): there, a difference with the baseline fails the job too. When the change is intended, run `make corpus-update`, commit the baselines and explain the new counts in your pull request, as for the labs snapshots. The job summary shows the table, and the full reports are uploaded as the `corpus-<project>` artifact.
 
-The projects are installed once in `IGOR_CORPUS_DIR` (default `~/.cache/igor-php/corpus`), so only the first run pays for `composer install`; the full report of each run is in `results/` there. It needs `git`, `composer`, `go`, `jq` and `php`: the local PHP runs every project, so run each project with a PHP version its lock accepts: `make corpus PROJECT=part-db` works with PHP 8.4, `api-platform/demo` and laravel.io need PHP 8.5, and solidtime requires PHP 8.3 exactly, so no single local PHP runs `make corpus` on every project. Each project runs its own code (`composer install`, `cache:clear`): keep them pinned to a commit.
+The projects are installed once in `IGOR_CORPUS_DIR` (default `~/.cache/igor-php/corpus`), so only the first run pays for `composer install`; the full report of each run is in `results/` there. It needs `git`, `composer`, `go`, `jq` and `php`: the local PHP runs every project, so run each project with a PHP version its lock accepts: `make corpus PROJECT=part-db` works with PHP 8.4, `api-platform/demo` and laravel.io need PHP 8.5, the corpus installs Sylius for PHP 8.3, and solidtime requires PHP 8.3 exactly, so no single local PHP runs `make corpus` on every project. Each project runs its own code (`composer install`, `cache:clear`): keep them pinned to a commit.
 
 A project entry can also set `"framework": "laravel"`, `setup` commands (`cp .env.example .env`, `php artisan key:generate`, or `composer require laravel/octane:<version>` for a Laravel application without Octane, which igor requires: laravel.io) and `env` variables, for the applications that need them to boot; `root` when the application is in a subdirectory of the repository (`"root": "api"` for `api-platform/demo`); and `php`, the PHP version the `Corpus` workflow installs for it (8.4 by default) when its lock requires another one.
+
+A project that commits no `composer.lock` (Sylius) needs `versions`: a file of `corpus/versions/` with one `package:version` per line, which `scripts/corpus.sh` passes to `composer update --with`. Without it, a new release of a dependency could change the findings and fail the workflow on an unrelated pull request. To move the project to another commit, resolve its dependencies again in a checkout of that commit, with the PHP version of its entry, and rewrite the file:
+
+```bash
+composer update --no-install --no-scripts
+jq -r '(.packages + .["packages-dev"])[] | "\(.name):\(.version)"' composer.lock | LC_ALL=C sort
+```
 
 ### 3. Linting
 We use `golangci-lint` to maintain Go code quality:

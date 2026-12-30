@@ -23,6 +23,21 @@
     "memory": "1G"
   },
   {
+    "name": "sylius",
+    "repo": "https://github.com/Sylius/Sylius.git",
+    "commit": "bb6b6eed37d8b4f2fdd42bffed591495136425cd",
+    "framework": "symfony",
+    "php": "8.3",
+    "memory": "1G",
+    "versions": "corpus/versions/sylius.txt",
+    "env": {
+      "DATABASE_URL": "mysql://root@127.0.0.1/sylius?serverVersion=8.4.0"
+    },
+    "setup": [
+      "echo '{\"exclude\": [\"src/Sylius/Behat\", \"tests\"], \"ignore_vendors\": true}' > igor.json"
+    ]
+  },
+  {
     "name": "solidtime",
     "repo": "https://github.com/solidtime-io/solidtime.git",
     "commit": "9c4e9f373acebe07e160baa0a3d0a7c0122efab2",

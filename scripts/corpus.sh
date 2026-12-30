@@ -66,9 +66,23 @@ prepare() {
     # Restore the project's own files: the steps below change composer.json and the bundles
     git -C "$dir" checkout -q -f "$commit" || { echo "  ❌ cannot check out $commit" >&2; return 1; }
 
-    echo "  ⚙ composer install"
-    (cd "$app" && COMPOSER_MEMORY_LIMIT=-1 composer install --no-interaction --no-progress --no-scripts -q) \
-        || { echo "  ❌ composer install failed" >&2; return 1; }
+    # A project without composer.lock is installed at the versions listed in its file: without them, a
+    # new release of a dependency would change the findings
+    local versions pins=() line
+    versions=$(jq -r '.versions // ""' <<<"$project")
+    if [ -n "$versions" ]; then
+        while IFS= read -r line; do
+            [ -n "$line" ] && pins+=(--with "$line")
+        done <"$ROOT/$versions" || { echo "  ❌ cannot read $versions" >&2; return 1; }
+        echo "  ⚙ composer update, at the versions of $versions"
+        (cd "$app" && rm -f composer.lock \
+            && COMPOSER_MEMORY_LIMIT=-1 composer update "${pins[@]}" --no-interaction --no-progress --no-scripts -q) \
+            || { echo "  ❌ composer update failed" >&2; return 1; }
+    else
+        echo "  ⚙ composer install"
+        (cd "$app" && COMPOSER_MEMORY_LIMIT=-1 composer install --no-interaction --no-progress --no-scripts -q) \
+            || { echo "  ❌ composer install failed" >&2; return 1; }
+    fi
 
     # igor from this checkout, as a user installs it: composer require --dev igor-php/igor-php
     echo "  ⚙ installing igor from the checkout"
