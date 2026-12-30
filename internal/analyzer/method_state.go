@@ -1,6 +1,7 @@
 package analyzer
 
 import (
+	"slices"
 	"sort"
 	"strings"
 
@@ -1142,13 +1143,16 @@ func (s *stateSummarizer) paramIndexes(n *sitter.Node) []int {
 	return out
 }
 
-// alias records that the local name holds the given parameters.
+// alias records that the local name holds the given parameters, each of them once: $x = $x->withY() would
+// otherwise double the list at each assignment.
 func (s *stateSummarizer) alias(name string, indexes []int) {
 	for _, index := range indexes {
 		if _, ok := s.params[name]; ok {
 			return
 		}
-		s.aliases[name] = append(s.aliases[name], index)
+		if !slices.Contains(s.aliases[name], index) {
+			s.aliases[name] = append(s.aliases[name], index)
+		}
 	}
 }
 
