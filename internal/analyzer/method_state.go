@@ -1382,9 +1382,19 @@ func (s *stateSummarizer) memberCall(n *sitter.Node) {
 	}
 }
 
-// onImmutableDate reports a receiver typed DateTimeImmutable: none of its methods changes it.
+// onImmutableDate reports a receiver typed as an immutable date: none of its methods changes it.
 func (s *stateSummarizer) onImmutableDate(obj *sitter.Node) bool {
-	return strings.EqualFold(strings.TrimPrefix(s.v.resolveReceiverType(obj), "\\"), "DateTimeImmutable")
+	return isImmutableDate(s.v.resolveReceiverType(obj))
+}
+
+// isImmutableDate reports DateTimeImmutable and the DatePoint of Symfony. Not CarbonImmutable: its
+// setTestNow() and setLocale() are static, and can be called on an instance.
+func isImmutableDate(class string) bool {
+	switch strings.ToLower(strings.TrimPrefix(class, "\\")) {
+	case "datetimeimmutable", `symfony\component\clock\datepoint`:
+		return true
+	}
+	return false
 }
 
 // onSafeNamespace reports a receiver whose class, resolved through the return types of the calls

@@ -595,10 +595,13 @@ func (v *PHPVisitor) isStaticConstantArray(n *sitter.Node) bool {
 	return true
 }
 
-// isStatelessLazyValue reports an object or an array worth building once. A plain value written by the
+// isStatelessLazyValue reports an object, an array or a closure worth building once. A plain value written by the
 // first call is a flag ($done ??= true): it changes what the next requests run.
 func (v *PHPVisitor) isStatelessLazyValue(n *sitter.Node) bool {
 	n = unwrapParens(n)
+	if v.isStatelessClosure(n) {
+		return true
+	}
 	if n == nil || (n.Kind() != "object_creation_expression" && n.Kind() != "array_creation_expression") {
 		return false
 	}
@@ -885,6 +888,9 @@ func (v *PHPVisitor) classifyStaticVarNode(curr, body, decl *sitter.Node, varNam
 }
 
 func (v *PHPVisitor) isReadOnlyStaticUse(curr *sitter.Node) bool {
+	if isCalled(curr) {
+		return true
+	}
 	chain := curr
 	for chain.Parent() != nil {
 		parent := chain.Parent()

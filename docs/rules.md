@@ -267,6 +267,7 @@ Igor does not report a local `static` variable that cannot carry anything from o
 - one declared inside a closure the function returns directly: each call creates a new closure with its own static variable;
 - a constant lookup table that is only read (`static $map = ['a' => 1]; return $map[$k] ?? null;`);
 - an object built once from constants (`$parser ??= new Parser()`, `if ($parser === null) { $parser = new Parser(); }`, or `if ($parser) { return $parser; } return $parser = new Parser();`), when igor can read its class and neither the class, its traits nor its parents declare or use a property. Nothing may depend on whether the object is already built: a flag (`if (!$done) { $this->log(); } $done ??= true;`) stays reported. An object with properties stays reported, even if nothing seems to change it: its name and its methods do not tell what it keeps. So does a class of PHP itself, such as `new \DateTimeImmutable()`, which freezes the time of the first call.
+- a static closure built once (`$copy ??= \Closure::bind(static function ($to, $from) { ... }, null, Request::class)`), bound or not, that captures no variable: no `use`, no outer variable in an arrow function, no static variable of its own. A closure that is not static keeps `$this`, and one bound to an object keeps that object: they stay reported.
 
 The finding also stays when the variable is written again, unset, bound by reference, returned by reference, passed to a function or method other than the usual read-only PHP functions (the parameter may be taken by reference), or in scope of an `include`, an `eval()` or an `extract()`.
 
@@ -389,6 +390,12 @@ Two writes that cannot carry state from one request to the next are not reported
 return $this->lexer ??= new Lexer();
 public function clear() { $this->instances = []; }
 ```
+
+### Constructor Helpers & Immutable Dates
+
+A private method that only the constructor calls (`$this->setOptions($options)`) writes the state once, when the service is built, like the constructor itself: its writes are not reported. They are as soon as something else may call it: another method, a closure, another object of the class, a trait, a callable (`[$this, 'setOptions']`, `$this->setOptions(...)`) or a method name computed at runtime. A protected or public method stays reported.
+
+A setter called on a `\DateTimeImmutable` or on Symfony's `DatePoint` (`$this->start->setTimezone($zone)`) gives back another object and is not a mutation of the dependency. On a `\DateTime`, a `\DateTimeInterface` or a Carbon date, it stays reported.
 
 ### End-of-request Clears
 
