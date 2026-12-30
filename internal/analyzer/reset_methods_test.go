@@ -173,6 +173,29 @@ final class Store implements ResetInterface {
 			public function open(): void { $this->count++; $this->open = true; }
 			public function clear(): void { $this->items = []; $this->token = null; $this->count = 0; $this->open = false; }
 			public function reset(): void { $this->clear(); $this->last = ''; }`, nil},
+		"refilled on a condition": {`public function clear(): void { $this->items = []; $this->token = null; }
+			private function fill(): void { $this->items[] = 'first'; }
+			public function reset(): void { $this->clear(); if ($this->default) { $this->fill(); } $this->last = ''; }`, []string{"items"}},
+		"refilled through another method": {`public function clear(): void { $this->items = []; $this->token = null; $this->boot(); }
+			private function boot(): void { $this->fill(); }
+			private function fill(): void { array_push($this->items, 'first'); }
+			public function reset(): void { $this->clear(); $this->last = ''; }`, []string{"items"}},
+		"emptied again on a condition": {`public function clear(): void { $this->items = []; $this->token = null; }
+			public function reset(): void { $this->clear(); if ($this->default) { $this->clear(); } $this->last = ''; }`, nil},
+		"entry added to the argument": {`public function setItems(array $items): void { $items[] = $this->find(); $this->items = $items; $this->token = null; }
+			public function reset(): void { $this->setItems([]); $this->last = ''; }`, []string{"items"}},
+		"argument filled by reference": {`public function setItems(array $items): void { array_push($items, $this->find()); $this->items = $items; $this->token = null; }
+			public function reset(): void { $this->setItems([]); $this->last = ''; }`, []string{"items"}},
+		"default filled by reference": {`private array $defaults = [];
+			public function addDefault(string $item): void { array_push($this->defaults, $item); }
+			public function setItems(array $items): void { $this->items = $items; $this->token = null; }
+			public function reset(): void { $this->setItems($this->defaults); $this->last = ''; }`, []string{"defaults", "items"}},
+		"default changed by a foreach": {`private array $defaults = ['a'];
+			public function change(string $item): void { foreach ($this->defaults as &$default) { $default = $item; } }
+			public function setItems(array $items): void { $this->items = $items; $this->token = null; }
+			public function reset(): void { $this->setItems($this->defaults); $this->last = ''; }`, []string{"defaults", "items"}},
+		"main request guard": {`public function clear($event): void { if (!$event->isMainRequest()) { return; } $this->items = []; $this->token = null; }
+			public function reset(): void { $this->clear($this->event); $this->last = ''; }`, []string{"items", "token"}},
 		"calls itself": {`public function reset(): void { $this->reset(); $this->last = ''; }`, []string{"items", "token"}},
 	}
 	for name, c := range cases {

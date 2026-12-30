@@ -151,12 +151,13 @@ func (v *PHPVisitor) clearedOnEveryPath(block *sitter.Node) map[string]bool {
 		}
 		// A later write, even conditional or in a return, may fill it again
 		v.forgetRefilled(stmt, cleared)
+		v.forgetFilledByCalls(stmt, cleared)
 		switch {
 		case stmt.Kind() == "return_statement":
 			return finish()
 		case !hasExit(stmt):
 			continue
-		case stmt.Kind() == "if_statement" && v.isMainRequestGuard(stmt):
+		case stmt.Kind() == "if_statement" && v.resetDelegation.class == nil && v.isMainRequestGuard(stmt):
 			continue
 		case stmt.Kind() == "if_statement":
 			exit, ok := v.earlyReturnClears(stmt)
@@ -306,15 +307,24 @@ func (v *PHPVisitor) forgetRefilled(n *sitter.Node, cleared map[string]bool) {
 	switch n.Kind() {
 	case "anonymous_function", "arrow_function":
 		return
-	case "assignment_expression", "augmented_assignment_expression", "reference_assignment_expression":
-		v.forgetTarget(n.ChildByFieldName("left"), cleared)
-	case "update_expression":
-		for i := uint(0); i < n.NamedChildCount(); i++ {
-			v.forgetTarget(n.NamedChild(i), cleared)
-		}
 	}
+	v.forgetWrite(n, cleared)
 	for i := uint(0); i < n.NamedChildCount(); i++ {
 		v.forgetRefilled(n.NamedChild(i), cleared)
+	}
+}
+
+// forgetWrite removes the properties that a node writes itself, its children left aside, or that it
+// gives a reference to. unset() fills nothing.
+func (v *PHPVisitor) forgetWrite(n *sitter.Node, cleared map[string]bool) {
+	if n.Kind() == "unset_statement" {
+		return
+	}
+	for _, target := range v.writtenTargets(n) {
+		v.forgetTarget(target, cleared)
+	}
+	if n.Kind() == "reference_assignment_expression" {
+		v.forgetTarget(n.ChildByFieldName("right"), cleared)
 	}
 }
 
