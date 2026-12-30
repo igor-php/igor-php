@@ -212,7 +212,7 @@ func (v *PHPVisitor) checkStaleDependencies(classNode *sitter.Node, fullName str
 }
 
 // scanResetMethodClears returns the properties unconditionally cleared to null, [], an empty string or unset() in reset(),
-// or in the methods the kernel.reset tags name, for every service of the class.
+// or in the methods the kernel.reset tags name, for every service of the class. A method of the class they call counts too.
 func (v *PHPVisitor) scanResetMethodClears(body *sitter.Node) map[string]bool {
 	if body == nil {
 		return nil
@@ -226,7 +226,7 @@ func (v *PHPVisitor) scanResetMethodClears(body *sitter.Node) map[string]bool {
 		nameNode := member.ChildByFieldName("name")
 		methodBody := member.ChildByFieldName("body")
 		if nameNode != nil && methodBody != nil && v.isResetMethod(v.getContent(nameNode)) {
-			for prop := range v.clearedOnEveryPath(methodBody) {
+			for prop := range v.clearedByReset(body, methodBody) {
 				clearedBy[prop] = append(clearedBy[prop], v.getContent(nameNode))
 			}
 		}

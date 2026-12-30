@@ -118,3 +118,93 @@ final class Facade {
 		t.Errorf("onClear() clears the order: it is not shared, got %+v", f.Callee)
 	}
 }
+
+// reset() often hands the work to a method of the class: what that method empties on every path counts.
+func TestResetMethods_DelegateToAMethod(t *testing.T) {
+	const head = `<?php
+namespace App;
+use Symfony\Contracts\Service\ResetInterface;
+final class Store implements ResetInterface {
+    private array $items = [];
+    private ?string $token = null;
+    private string $default;
+    private string $last = '';
+    public function __construct(string $default) { $this->default = $default; }
+    public function add(string $item): void { $this->items[] = $item; $this->token = $item; }
+    public function remember(string $last): void { $this->last = $last; }
+    `
+	cases := map[string]struct {
+		code string
+		want []string // the properties still reported
+	}{
+		"clears both": {`public function clear(): void { $this->items = []; $this->token = null; }
+			public function reset(): void { $this->clear(); $this->last = ''; }`, nil},
+		"clears one": {`private function clear(): void { $this->items = []; }
+			public function reset(): void { $this->clear(); $this->last = ''; }`, []string{"token"}},
+		"empty argument": {`public function setToken(?string $token): void { if ($token) { $this->check($token); } $this->items = []; $this->token = $token; }
+			public function reset(): void { $this->setToken(null); $this->last = ''; }`, nil},
+		"default argument": {`public function setToken(?string $token = null): void { $this->items = []; $this->token = $token; }
+			public function reset(): void { $this->setToken(); $this->last = ''; }`, nil},
+		"initial value": {`public function setToken(?string $token): void { $this->items = []; $this->token = $token; }
+			public function reset(): void { $this->setToken($this->default); $this->last = ''; }`, nil},
+		"another mutable property": {`public function setToken(?string $token): void { $this->items = []; $this->token = $token; }
+			public function reset(): void { $this->setToken($this->last); $this->last = ''; }`, []string{"token"}},
+		"argument changed by the method": {`public function setToken(?string $token): void { $this->items = []; $token ??= $this->find(); $this->token = $token; }
+			public function reset(): void { $this->setToken(null); $this->last = ''; }`, []string{"token"}},
+		"argument computed": {`public function setToken(?string $token): void { $this->items = []; $this->token = $token; }
+			public function reset(): void { $this->setToken($this->find()); $this->last = ''; }`, []string{"token"}},
+		"clears on a condition": {`public function clear(): void { if ($this->default) { $this->items = []; } $this->token = null; }
+			public function reset(): void { $this->clear(); $this->last = ''; }`, []string{"items"}},
+		"returns before it clears": {`public function clear(): void { if ($this->default) { return; } $this->items = []; $this->token = null; }
+			public function reset(): void { $this->clear(); $this->last = ''; }`, []string{"items", "token"}},
+		"called on a condition": {`public function clear(): void { $this->items = []; $this->token = null; }
+			public function reset(): void { if ($this->default) { $this->clear(); } $this->last = ''; }`, []string{"items", "token"}},
+		"called after a return": {`public function clear(): void { $this->items = []; $this->token = null; }
+			public function reset(): void { $this->last = ''; if ($this->default) { return; } $this->clear(); }`, []string{"items", "token"}},
+		"called on another object": {`public function clear(): void { $this->items = []; $this->token = null; }
+			public function reset(): void { $this->other->clear(); $this->last = ''; }`, []string{"items", "token"}},
+		"refilled by the next call": {`public function clear(): void { $this->items = []; $this->token = null; }
+			private function fill(): void { $this->items[] = 'first'; }
+			public function reset(): void { $this->clear(); $this->fill(); $this->last = ''; }`, []string{"items"}},
+		"two levels": {`public function clear(): void { $this->empty(); }
+			private function empty(): void { $this->items = []; $this->token = null; }
+			public function reset(): void { $this->clear(); $this->last = ''; }`, []string{"items", "token"}},
+		"back to zero": {`private int $count = 0; private bool $open = false;
+			public function open(): void { $this->count++; $this->open = true; }
+			public function clear(): void { $this->items = []; $this->token = null; $this->count = 0; $this->open = false; }
+			public function reset(): void { $this->clear(); $this->last = ''; }`, nil},
+		"calls itself": {`public function reset(): void { $this->reset(); $this->last = ''; }`, []string{"items", "token"}},
+	}
+	for name, c := range cases {
+		var got []string
+		for _, f := range parseAndVisitWithEngine(t, []byte(head+c.code+"\n}"), &mockEngine{}, nil) {
+			if f.Rule == symbol.RuleIncompleteReset {
+				got = append(got, strings.Split(f.Message, "'")[1])
+			}
+		}
+		slices.Sort(got)
+		if !slices.Equal(got, c.want) {
+			t.Errorf("%s: reported %q, want %q", name, got, c.want)
+		}
+	}
+}
+
+// A stale dependency emptied through a method of the class is per-request state too.
+func TestResetMethods_DelegateClearsStaleDependency(t *testing.T) {
+	code := `<?php
+namespace App;
+use Symfony\Component\HttpFoundation\Request;
+use Symfony\Contracts\Service\ResetInterface;
+final class Holder implements ResetInterface {
+    private ?Request $request = null;
+    public function setRequest(?Request $request): void { %s$this->request = $request; }
+    public function reset(): void { $this->setRequest(null); }
+}`
+	if findings := parseAndVisitWithEngine(t, []byte(strings.Replace(code, "%s", "", 1)), &mockEngine{}, nil); len(findings) != 0 {
+		t.Errorf("expected no finding, got %+v", findings)
+	}
+	kept := strings.Replace(code, "%s", "if ($request) ", 1)
+	if findings := parseAndVisitWithEngine(t, []byte(kept), &mockEngine{}, nil); len(findings) == 0 {
+		t.Error("setRequest(null) keeps the request: expected a finding")
+	}
+}

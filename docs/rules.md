@@ -174,6 +174,8 @@ Class implements `ResetInterface` (or its service is tagged `kernel.reset`) but 
 
 *(Symfony)* When the `kernel.reset` tag names another method (`method: onClear`), igor checks that method instead, and the message names it. This needs the service map: with the Igor bundle, run `cache:clear` after updating igor, so that the map carries the method. `reset()` then only counts when a tagged method calls `$this->reset()`.
 
+A method of the same class that `reset()` calls counts as well, one level deep: `$this->clear();`, or `$this->setToken(null);` when `setToken()` stores its argument. Only what that method empties on every path is reset. A call under an `if`, a `clear()` that may return before it empties the property, or an argument other than an empty value, a constant or a property that only the constructor writes, keeps the finding.
+
 A call such as `$this->manager->setStatus($order)` on an injected dependency is judged as in any other class (see [Dependency Mutation](#dependency-mutation-detectsingletonmutation)): nothing is reported when the called method changes nothing. An argument that `reset()` clears on every path (`null`, `[]`, `''`, or `unset()`) is not state the service keeps. When the call does change the dependency, the finding is an `IncompleteReset` if `reset()` could replace the property, and a `DetectSingletonMutation` if it is `readonly`.
 
 ```php

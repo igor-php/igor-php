@@ -118,6 +118,7 @@ type PHPVisitor struct {
 	resetted     map[string]bool
 	// resetBy lists the reset methods that write each property
 	resetBy           map[string][]string
+	resetDelegation   resetDelegation
 	engine            Engine
 	dependencies      []string
 	nonSharedServices NonSharedServiceMap
@@ -1963,7 +1964,14 @@ func (v *PHPVisitor) performResetCheck(class *sitter.Node) {
 		fullName = v.namespace + "\\" + v.curClass
 	}
 
-	v.dropResetArguments(v.scanResetMethodClears(v.getClassBody(class)))
+	cleared := v.scanResetMethodClears(v.getClassBody(class))
+	v.dropResetArguments(cleared)
+	for prop, everyService := range cleared {
+		// Emptied by a method that reset() calls: noteReset only saw the writes of reset() itself
+		if everyService {
+			v.resetted[prop] = true
+		}
+	}
 
 	for prop, info := range v.mutated {
 		if v.workerSafeProps[prop] {

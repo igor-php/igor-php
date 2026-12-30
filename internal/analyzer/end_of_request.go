@@ -146,6 +146,9 @@ func (v *PHPVisitor) clearedOnEveryPath(block *sitter.Node) map[string]bool {
 			}
 			continue
 		}
+		if v.followResetCall(stmt, cleared) {
+			continue
+		}
 		// A later write, even conditional or in a return, may fill it again
 		v.forgetRefilled(stmt, cleared)
 		switch {
@@ -197,7 +200,7 @@ func (v *PHPVisitor) clearStatements(stmt *sitter.Node) ([]string, bool) {
 		return nil, false
 	}
 	left, right := assignment.ChildByFieldName("left"), assignment.ChildByFieldName("right")
-	if left == nil || right == nil || !v.isClearedValue(right) {
+	if left == nil || right == nil || (!v.isClearedValue(right) && !v.isResetValue(right)) {
 		return nil, false
 	}
 	switch {
