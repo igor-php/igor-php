@@ -208,3 +208,29 @@ final class Holder implements ResetInterface {
 		t.Error("setRequest(null) keeps the request: expected a finding")
 	}
 }
+
+// The calls of one reset method are followed up to a limit, so that a generated file stays fast to read.
+func TestResetMethods_DelegationIsBounded(t *testing.T) {
+	code := `<?php
+namespace App;
+use Symfony\Contracts\Service\ResetInterface;
+final class Holder implements ResetInterface {
+    private array $items = [];
+    public function add(string $item): void { $this->items[] = $item; }
+    private function noop(): void {}
+    private function clear(): void { $this->items = []; }
+    public function reset(): void { %s$this->clear(); }
+}`
+	for calls, want := range map[int]int{maxFollowedResetCalls - 1: 0, maxFollowedResetCalls: 1} {
+		src := strings.Replace(code, "%s", strings.Repeat("$this->noop(); ", calls), 1)
+		got := 0
+		for _, f := range parseAndVisitWithEngine(t, []byte(src), &mockEngine{}, nil) {
+			if f.Rule == symbol.RuleIncompleteReset {
+				got++
+			}
+		}
+		if got != want {
+			t.Errorf("%d calls before clear(): %d findings, want %d", calls, got, want)
+		}
+	}
+}

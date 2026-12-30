@@ -6,12 +6,18 @@ import (
 	sitter "github.com/tree-sitter/go-tree-sitter"
 )
 
+// maxFollowedResetCalls bounds the methods read for one reset method: each call reads the class again,
+// so a generated file with thousands of calls would take minutes. The next calls are not followed.
+const maxFollowedResetCalls = 50
+
 // resetDelegation is the state of the scan of a reset method that follows the methods it calls.
 type resetDelegation struct {
 	// class is the body of the class whose methods are followed, nil when calls are not followed
 	class *sitter.Node
 	// params are the parameters of the followed method that hold the value a property starts with
 	params map[string]bool
+	// followed is the number of calls already followed in the reset method
+	followed int
 }
 
 // clearedByReset is clearedOnEveryPath for a reset method: it also follows, one level deep, a
@@ -26,8 +32,8 @@ func (v *PHPVisitor) clearedByReset(class, block *sitter.Node) map[string]bool {
 // followResetCall updates the cleared properties with what a method of the class called by a reset
 // method does to them. It returns false when the statement is no such call.
 func (v *PHPVisitor) followResetCall(stmt *sitter.Node, cleared map[string]bool) bool {
-	class := v.resetDelegation.class
-	if class == nil || stmt.Kind() != "expression_statement" || stmt.NamedChildCount() != 1 {
+	class, followed := v.resetDelegation.class, v.resetDelegation.followed
+	if class == nil || followed >= maxFollowedResetCalls || stmt.Kind() != "expression_statement" || stmt.NamedChildCount() != 1 {
 		return false
 	}
 	call := stmt.NamedChild(0)
@@ -45,7 +51,7 @@ func (v *PHPVisitor) followResetCall(stmt *sitter.Node, cleared map[string]bool)
 	body := method.ChildByFieldName("body")
 	v.resetDelegation = resetDelegation{params: v.initialParams(class, method, call)}
 	props := v.clearedOnEveryPath(body)
-	v.resetDelegation = resetDelegation{class: class}
+	v.resetDelegation = resetDelegation{class: class, followed: followed + 1}
 
 	v.forgetRefilled(body, cleared)
 	for prop := range props {
