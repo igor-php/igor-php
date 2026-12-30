@@ -15,7 +15,8 @@ func TestWeakMapFixture(t *testing.T) {
 		t.Fatal(err)
 	}
 	engine := &mockEngine{methodReturnTypes: map[string]string{
-		`Symfony\Component\HttpKernel\Event\RequestEvent::getRequest`: `Symfony\Component\HttpFoundation\Request`,
+		`Symfony\Component\HttpKernel\Event\RequestEvent::getRequest`:     `Symfony\Component\HttpFoundation\Request`,
+		`Symfony\Component\HttpKernel\Event\RequestEvent::eventOrManager`: `Symfony\Component\HttpKernel\Event\RequestEvent|Doctrine\ORM\EntityManagerInterface`,
 	}}
 	reported := map[int]bool{}
 	for _, f := range parseAndVisitWithEngine(t, content, engine, nil) {

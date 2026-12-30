@@ -22,6 +22,9 @@ var requestBoundTypes = map[string]bool{
 	`psr\http\message\serverrequestinterface`:           true,
 }
 
+// maxKeyLookups bounds the locals followed to find the class of a key: two getters may read each other.
+const maxKeyLookups = 5
+
 const kernelEventNamespace = `symfony\component\httpkernel\event\`
 
 // isWeakMapWrite reports a write that a \WeakMap property forgets with the request: an entry whose key
@@ -50,7 +53,10 @@ func (v *PHPVisitor) requestBoundKey(entry *sitter.Node) *sitter.Node {
 			return nil
 		}
 		key := entry.NamedChild(1)
-		class := strings.ToLower(strings.TrimPrefix(v.keyClass(key), `\`))
+		class := strings.ToLower(strings.TrimPrefix(v.keyClass(key, 0), `\`))
+		if strings.ContainsAny(class, "|&") {
+			return nil // RequestEvent|EntityManagerInterface may be either
+		}
 		if requestBoundTypes[class] || strings.HasPrefix(class, kernelEventNamespace) {
 			return key
 		}
@@ -60,8 +66,12 @@ func (v *PHPVisitor) requestBoundKey(entry *sitter.Node) *sitter.Node {
 }
 
 // keyClass returns the class of a key, or "" when it is not known for sure: a parameter by its
-// declared type, a local by the only value it is given, a getter by its return type.
-func (v *PHPVisitor) keyClass(n *sitter.Node) string {
+// declared type, a local by the only value it is given, a getter by its return type. depth counts the
+// locals already followed.
+func (v *PHPVisitor) keyClass(n *sitter.Node, depth int) string {
+	if depth > maxKeyLookups {
+		return ""
+	}
 	switch n.Kind() {
 	case "variable_name":
 		name := v.getContent(n)
@@ -69,16 +79,16 @@ func (v *PHPVisitor) keyClass(n *sitter.Node) string {
 		if fn == nil || name == "$this" {
 			return ""
 		}
-		writes := map[string][]uint{}
-		v.recordAssigns(fn.ChildByFieldName("body"), writes)
-		param := v.parameterNamed(fn, name)
+		writes, param := v.stopsOf(fn).writes, v.parameterNamed(fn, name)
 		switch {
+		case v.weakMapScopeOf(fn).references[name]:
+			return "" // $alias = &$request may replace it
 		case param != nil && len(writes[name]) == 0:
 			if t := param.ChildByFieldName("type"); t != nil && param.Kind() != "variadic_parameter" {
 				return v.typeClass(v.getContent(t))
 			}
 		case param == nil && len(writes[name]) == 1:
-			return v.assignedClass(fn, name)
+			return v.assignedClass(fn, name, depth+1)
 		}
 		return ""
 	case "member_call_expression", "nullsafe_member_call_expression":
@@ -88,7 +98,7 @@ func (v *PHPVisitor) keyClass(n *sitter.Node) string {
 		}
 		class := v.resolveReceiverType(obj)
 		if obj.Kind() == "variable_name" {
-			class = v.keyClass(obj)
+			class = v.keyClass(obj, depth)
 		}
 		if class == "" {
 			return ""
@@ -99,13 +109,13 @@ func (v *PHPVisitor) keyClass(n *sitter.Node) string {
 }
 
 // assignedClass returns the class of the value a function gives a local: $request = $event->getRequest().
-func (v *PHPVisitor) assignedClass(fn *sitter.Node, local string) string {
+func (v *PHPVisitor) assignedClass(fn *sitter.Node, local string, depth int) string {
 	class := ""
 	walkSameScope(fn.ChildByFieldName("body"), func(n *sitter.Node) {
 		left, right := n.ChildByFieldName("left"), n.ChildByFieldName("right")
 		if n.Kind() == "assignment_expression" && left != nil && right != nil && left.Kind() == "variable_name" &&
 			v.getContent(left) == local && right.Kind() == "member_call_expression" && v.baseVariable(right) != local {
-			class = v.keyClass(right)
+			class = v.keyClass(right, depth)
 		}
 	})
 	return class
@@ -148,28 +158,192 @@ func (v *PHPVisitor) isNewWeakMap(n *sitter.Node) bool {
 		strings.EqualFold(strings.TrimPrefix(v.resolveFQCN(v.getContent(n.NamedChild(0))), `\`), "WeakMap")
 }
 
+// weakMapScope is what the entries of a function are judged with, read once per function.
+type weakMapScope struct {
+	fn uint
+	// references are the variables bound by reference: something else may replace what they hold
+	references map[string]bool
+	// holders are, for each key, the variables that may refer to it
+	holders map[string]map[string]bool
+}
+
+func (v *PHPVisitor) weakMapScopeOf(fn *sitter.Node) *weakMapScope {
+	if v.weakMapScope != nil && v.weakMapScope.fn == fn.StartByte() {
+		return v.weakMapScope
+	}
+	scope := &weakMapScope{fn: fn.StartByte(), references: map[string]bool{}, holders: map[string]map[string]bool{}}
+	var walk func(n *sitter.Node)
+	walk = func(n *sitter.Node) {
+		switch n.Kind() {
+		case "reference_assignment_expression":
+			scope.references[v.baseVariable(n.ChildByFieldName("left"))] = true
+			scope.references[v.baseVariable(n.ChildByFieldName("right"))] = true
+		case "by_ref":
+			scope.references[v.baseVariable(n)] = true
+		case "global_declaration":
+			for i := uint(0); i < n.NamedChildCount(); i++ {
+				scope.references[v.getContent(n.NamedChild(i))] = true
+			}
+		}
+		for i := uint(0); i < n.NamedChildCount(); i++ {
+			walk(n.NamedChild(i))
+		}
+	}
+	if body := fn.ChildByFieldName("body"); body != nil {
+		walk(body)
+	}
+	v.weakMapScope = scope
+	return scope
+}
+
 // holdsKey reports a value that may refer to the key of its entry: before PHP 8.3, the garbage
 // collector never frees such an entry. Reading the map with that key is not a reference to it.
 func (v *PHPVisitor) holdsKey(value, key *sitter.Node) bool {
-	if value == nil {
-		return false
-	}
-	if v.requestBoundKey(value) != nil {
-		return false // $this->failures[$request]
-	}
-	if value.Kind() == "variable_name" {
-		name := v.getContent(value)
-		return name != "$this" && name == v.baseVariable(key)
-	}
-	if value.Kind() == key.Kind() && compactCode(v.getContent(value)) == compactCode(v.getContent(key)) {
+	fn := enclosingFunction(key)
+	if fn == nil {
 		return true
 	}
-	for i := uint(0); i < value.NamedChildCount(); i++ {
-		if v.holdsKey(value.NamedChild(i), key) {
+	return v.refersTo(value, v.keyHolders(fn, key), v.stopsOf(fn).writes)
+}
+
+// refersTo reports whether an expression reads one of the holders, or a variable the function never
+// wrote (a closure's captured one).
+func (v *PHPVisitor) refersTo(n *sitter.Node, holders map[string]bool, writes map[string][]uint) bool {
+	if n == nil || v.requestBoundKey(n) != nil {
+		return false // $this->failures[$request]
+	}
+	if v.isScalarExpression(n) {
+		return false
+	}
+	if n.Kind() == "variable_name" {
+		name := v.getContent(n)
+		if known, listed := holders[name]; listed {
+			return known
+		}
+		return name != "$this" && len(writes[name]) == 0
+	}
+	for i := uint(0); i < n.NamedChildCount(); i++ {
+		if v.refersTo(n.NamedChild(i), holders, writes) {
 			return true
 		}
 	}
 	return false
+}
+
+// isScalarExpression reports an expression that is never an object, whatever its operands hold:
+// $check('public') || $check('private'), 'id-'.$request->getId(), (string) $uri.
+func (v *PHPVisitor) isScalarExpression(n *sitter.Node) bool {
+	switch n.Kind() {
+	case "binary_expression":
+		op := n.ChildByFieldName("operator")
+		return op != nil && v.getContent(op) != "??" && v.getContent(op) != "+" // two arrays may be added
+	case "unary_op_expression":
+		return true
+	case "cast_expression":
+		kind := n.ChildByFieldName("type")
+		if kind == nil {
+			return false
+		}
+		switch strings.ToLower(v.getContent(kind)) {
+		case "string", "int", "integer", "bool", "boolean", "float", "double":
+			return true
+		}
+	}
+	return false
+}
+
+// keyHolders returns the variables of a function that may refer to a key: the one it is read from, the
+// parameters that may be or hold any object, and what is built from them or receives them
+// ($context = new Context($request), $context->setRequest($request)). A scalar parameter is false.
+func (v *PHPVisitor) keyHolders(fn, key *sitter.Node) map[string]bool {
+	scope, base := v.weakMapScopeOf(fn), v.baseVariable(key)
+	if known, ok := scope.holders[base]; ok {
+		return known
+	}
+	holders := map[string]bool{}
+	params := fn.ChildByFieldName("parameters")
+	for i := uint(0); params != nil && i < params.NamedChildCount(); i++ {
+		if name := v.parameterVarName(params.NamedChild(i)); name != "" {
+			holders[name] = !v.isScalarParameter(params.NamedChild(i))
+		}
+	}
+	holders[base] = true
+	scope.holders[base] = holders
+
+	growth := holderGrowth{v: v, base: base, holders: holders, writes: v.stopsOf(fn).writes, grown: true}
+	for growth.grown {
+		growth.grown = false
+		walkSameScope(fn.ChildByFieldName("body"), growth.read)
+	}
+	return holders
+}
+
+// holderGrowth adds to the holders of a key the variables that a function builds from them.
+type holderGrowth struct {
+	v       *PHPVisitor
+	base    string
+	holders map[string]bool
+	writes  map[string][]uint
+	grown   bool
+}
+
+func (g *holderGrowth) hold(n *sitter.Node) {
+	if name := g.v.baseVariable(n); name != "" && name != "$this" && !g.holders[name] {
+		g.holders[name], g.grown = true, true
+	}
+}
+
+func (g *holderGrowth) read(n *sitter.Node) {
+	switch n.Kind() {
+	case "assignment_expression", "augmented_assignment_expression", "reference_assignment_expression":
+		left, right := n.ChildByFieldName("left"), n.ChildByFieldName("right")
+		if left == nil || right == nil {
+			return
+		}
+		if g.v.refersTo(right, g.holders, g.writes) {
+			for _, target := range flattenTargets(left) {
+				g.hold(target)
+			}
+		}
+		if left.Kind() == "variable_name" && g.v.getContent(left) == g.base {
+			g.hold(right) // $request = $event->getRequest(): the event refers to it
+		}
+	case "foreach_statement":
+		if g.v.refersTo(n.NamedChild(0), g.holders, g.writes) {
+			for _, target := range foreachTargets(n) {
+				g.hold(target)
+			}
+		}
+	case "member_call_expression", "nullsafe_member_call_expression", "scoped_call_expression", "function_call_expression":
+		args := n.ChildByFieldName("arguments")
+		if args == nil || !g.v.refersTo(args, g.holders, g.writes) {
+			return
+		}
+		if object := n.ChildByFieldName("object"); object != nil {
+			g.hold(object)
+		}
+		for i := uint(0); i < args.NamedChildCount(); i++ {
+			if value := lastNamedChild(args.NamedChild(i)); value != nil && value.Kind() == "variable_name" {
+				g.hold(value)
+			}
+		}
+	}
+}
+
+// isScalarParameter reports a parameter whose type holds no object: string, ?int, bool|float.
+func (v *PHPVisitor) isScalarParameter(param *sitter.Node) bool {
+	t := param.ChildByFieldName("type")
+	if t == nil {
+		return false
+	}
+	for _, part := range strings.Split(strings.TrimPrefix(strings.ToLower(v.getContent(t)), "?"), "|") {
+		switch strings.TrimSpace(part) {
+		case "string", "int", "float", "bool", "true", "false", "null":
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // baseVariable returns the variable an expression starts from: $event for $event->getRequest().

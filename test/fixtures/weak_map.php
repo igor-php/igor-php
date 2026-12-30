@@ -101,4 +101,49 @@ final class WeakMaps
         $this->storage[$request] = true; // reported
         $this->list[$request->getUri()] = true; // reported
     }
+
+    public function valueBuiltFromItsKey(Request $request, RequestEvent $event, Context $unknown, string $name): void
+    {
+        $context = new Context($request);
+        $this->contexts[$request] = $context; // reported
+        $wrapper = [$context];
+        $this->contexts[$request] = $wrapper; // reported
+        $filled = new Context($name);
+        $filled->setRequest($request);
+        $this->contexts[$request] = $filled; // reported
+        $this->contexts[$request] = $unknown; // reported: it may refer to the request
+        $current = $event->getRequest();
+        $this->contexts[$current] = new Context($event); // reported
+        $this->contexts[$request] = $unknown->isMain() || !$request->isSecure();
+        $this->contexts[$request] = 'host-'.$request->getHost();
+        $plain = new Context($name);
+        $this->contexts[$request] = $plain;
+    }
+
+    public function keyReplacedByReference(Request $request, string $sql): void
+    {
+        $alias = &$request;
+        $alias = $this->em;
+        $this->contexts[$request][] = $sql; // reported
+    }
+
+    public function keyReplacedInAForeach(Request $request): void
+    {
+        foreach ([&$request] as &$item) {
+            $item = $this->em;
+        }
+        $this->contexts[$request] = true; // reported
+    }
+
+    public function gettersOfEachOther(): void
+    {
+        $parent = $child->getParent();
+        $child = $parent->getChild();
+        $this->contexts[$child] = true; // reported
+    }
+
+    public function eitherType(RequestEvent $event): void
+    {
+        $this->contexts[$event->eventOrManager()] = true; // reported
+    }
 }

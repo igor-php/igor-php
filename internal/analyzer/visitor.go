@@ -74,7 +74,8 @@ type PHPVisitor struct {
 	// saveRestore is what the current method saves and puts back in a finally block
 	saveRestore saveRestore
 	// methodStops are the offsets of the last method read by stopsOf
-	methodStops *methodStops
+	methodStops  *methodStops
+	weakMapScope *weakMapScope
 	// firstExits is where each block read so far may first be left (see exitsBefore)
 	firstExits map[blockKey]uint
 	// methodGuards indexes the cache guards of the method last looked at
