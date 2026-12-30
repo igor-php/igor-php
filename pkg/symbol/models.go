@@ -241,11 +241,13 @@ func (s *SymfonyService) IsResettable() bool {
 }
 
 // ResetMethods returns the methods its kernel.reset tags name, or nil for a service without the tag
-// or a map that predates their export.
+// or a map that predates their export. The leading ? of an optional method (on-invalid="ignore"),
+// which Symfony skips when the class does not have it, is not part of the name.
 func (s *SymfonyService) ResetMethods() []string {
 	var methods []string
 	for _, params := range s.TagParameters("kernel.reset") {
-		if method, ok := params["method"].(string); ok && method != "" {
+		method, _ := params["method"].(string)
+		if method = strings.TrimPrefix(method, "?"); method != "" {
 			methods = append(methods, method)
 		}
 	}

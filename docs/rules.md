@@ -172,7 +172,7 @@ public function __construct(RequestStack $requestStack)
 
 Class implements `ResetInterface` (or its service is tagged `kernel.reset`) but some of its mutated properties are not cleared inside `reset()`.
 
-*(Symfony)* When the `kernel.reset` tag names another method (`method: onClear`), igor checks that method instead, and the message names it. This needs the service map: with the Igor bundle, run `cache:clear` after updating igor, so that the map carries the method. `reset()` then only counts when a tagged method calls `$this->reset()`.
+*(Symfony)* When the `kernel.reset` tag names another method (`method: onClear`), igor checks that method instead, and the message names it. This needs the service map: with the Igor bundle, run `cache:clear` after updating igor, so that the map carries the method. `reset()` then only counts when a tagged method calls `$this->reset()`. An optional method (`on-invalid="ignore"`, exported as `?reset`) is checked like any other: when the class does not have it, Symfony resets nothing and the properties stay reported.
 
 A method of the same class that `reset()` calls counts as well, one level deep: `$this->clear();`, or `$this->setToken(null);` when `setToken()` stores its argument. Only what that method empties on every path is reset. A call under an `if`, a `clear()` that may return before it empties the property, or an argument other than an empty value, a constant or a property that only the constructor writes, keeps the finding.
 
