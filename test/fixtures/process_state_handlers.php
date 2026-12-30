@@ -358,6 +358,28 @@ class RestoredHandlers
         }
     }
 
+    public function readsAKeyWithADefault(array $options): void
+    {
+        set_error_handler(static fn () => true);
+        $value = $options['a']['b'] ?? null;
+        try {
+            $this->run($value);
+        } finally {
+            restore_error_handler();
+        }
+    }
+
+    public function readsAMissingDefault(array $options): void
+    {
+        set_error_handler(static fn ($t, $m) => throw new \ErrorException($m)); // reported: the default may be missing
+        $value = $options['a'] ?? $options['b'];
+        try {
+            $this->run($value);
+        } finally {
+            restore_error_handler();
+        }
+    }
+
     public function castChangesTheSetting(): void
     {
         $previous = ini_set('precision', '17'); // reported: (bool) '14' gives '1'

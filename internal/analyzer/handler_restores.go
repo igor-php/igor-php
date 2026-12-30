@@ -94,8 +94,10 @@ func (v *PHPVisitor) isSilentNode(n *sitter.Node) bool {
 	case "binary_expression":
 		// The other operators convert their operands: an array gives a warning or an error
 		op := n.ChildByFieldName("operator")
-		return op != nil && slices.Contains([]string{"===", "!==", "&&", "||", "and", "or"}, strings.ToLower(v.getContent(op)))
-	case "subscript_expression", "nullsafe_member_access_expression", "scoped_property_access_expression", "list_literal",
+		return op != nil && slices.Contains([]string{"===", "!==", "&&", "||", "and", "or", "??"}, strings.ToLower(v.getContent(op)))
+	case "subscript_expression":
+		return isDefaultedRead(n)
+	case "nullsafe_member_access_expression", "scoped_property_access_expression", "list_literal",
 		"foreach_statement", "echo_statement", "print_intrinsic", "cast_expression", "augmented_assignment_expression",
 		"update_expression", "match_expression":
 		return false
@@ -105,6 +107,19 @@ func (v *PHPVisitor) isSilentNode(n *sitter.Node) bool {
 		return isLiteral(n)
 	}
 	return v.isQuietNode(n)
+}
+
+// isDefaultedRead reports an array entry read before ??, which raises no warning: $options['key'] ?? null.
+func isDefaultedRead(n *sitter.Node) bool {
+	p := n.Parent()
+	for p != nil && p.Kind() == "subscript_expression" && sameNode(p.NamedChild(0), n) {
+		n, p = p, p.Parent()
+	}
+	if p == nil || p.Kind() != "binary_expression" || !sameNode(p.ChildByFieldName("left"), n) {
+		return false
+	}
+	op := p.ChildByFieldName("operator")
+	return op != nil && op.Kind() == "??"
 }
 
 // scanIniRestores finds the settings changed by ini_set() that a finally block sets back to the value
