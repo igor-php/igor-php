@@ -74,7 +74,9 @@ var unmarkedChanges = map[string][]string{
 		`local_static_lazy_init.php App\StaticLazy\BoundClosures::boundToAComputedScope`,
 	},
 	"a method called by a computed name, or on a clone": {
+		`constructor_helpers.php App\Service\ComputedCallable::run`,
 		`constructor_helpers.php App\Service\DynamicCalls::run`,
+		`constructor_helpers.php App\Service\JoinedCallable::run`,
 		`constructor_helpers.php App\Service\HelpersCalledLater::handle`,
 	},
 	"a readonly property assigned": {

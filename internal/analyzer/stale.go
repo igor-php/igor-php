@@ -204,10 +204,20 @@ func (v *PHPVisitor) checkStaleDependencies(classNode *sitter.Node, fullName str
 		}
 	}
 
+	helperArgs := map[string]map[int]staleArgument{}
 	for _, ctor := range constructors {
 		nameNode := ctor.ChildByFieldName("name")
 		v.curMethod, v.isWorkerSafeMethod = v.getContent(nameNode), v.hasAttribute(ctor, "WorkerSafe")
-		v.checkStaleConstructorBody(ctor, fullName, propExtractors, reportedProps)
+		v.checkStaleConstructorBody(ctor, fullName, propExtractors, reportedProps, helperArgs)
+	}
+	// What the constructor reads through a private method is as old as what it reads itself
+	for i := uint(0); i < body.NamedChildCount(); i++ {
+		member := body.NamedChild(i)
+		name := member.ChildByFieldName("name")
+		if member.Kind() == "method_declaration" && name != nil && v.constructorOnly[strings.ToLower(v.getContent(name))] {
+			v.curMethod, v.isWorkerSafeMethod = v.getContent(name), v.hasAttribute(member, "WorkerSafe")
+			v.checkStaleConstructorBody(member, fullName, propExtractors, reportedProps, helperArgs)
+		}
 	}
 }
 
@@ -365,6 +375,7 @@ func (v *PHPVisitor) checkStaleProperty(n, typed *sitter.Node, nameKind string, 
 
 // staleConstructorScan tracks per-request sources and local variables across a constructor body.
 type staleConstructorScan struct {
+	helperArgs map[string]map[int]staleArgument // what the constructor passes to its private methods
 	v               *PHPVisitor
 	fullName        string
 	localExtractors map[string][]string
@@ -374,7 +385,7 @@ type staleConstructorScan struct {
 	reportedProps   map[string]bool
 }
 
-func (v *PHPVisitor) checkStaleConstructorBody(constructor *sitter.Node, fullName string, propExtractors map[string][]string, reportedProps map[string]bool) {
+func (v *PHPVisitor) checkStaleConstructorBody(constructor *sitter.Node, fullName string, propExtractors map[string][]string, reportedProps map[string]bool, helperArgs map[string]map[int]staleArgument) {
 	body := constructor.ChildByFieldName("body")
 	if body == nil {
 		return
@@ -387,7 +398,9 @@ func (v *PHPVisitor) checkStaleConstructorBody(constructor *sitter.Node, fullNam
 		authLocals:      make(map[string]bool),
 		extractedLocals: make(map[string]staleExtraction),
 		reportedProps:   reportedProps,
+		helperArgs:      helperArgs,
 	}
+	scan.receiveArguments(constructor)
 	scan.walkScope(body)
 }
 
@@ -437,7 +450,66 @@ func (v *PHPVisitor) parameterVarName(param *sitter.Node) string {
 	return ""
 }
 
+// staleArgument is what the constructor gives a parameter of a private method: a per-request value, or
+// a service that reads one.
+type staleArgument struct {
+	value   staleExtraction
+	stale   bool
+	classes []string
+}
+
+// passArguments records the arguments of a private method that only the constructor calls.
+func (s *staleConstructorScan) passArguments(call *sitter.Node) {
+	obj, name, args := call.ChildByFieldName("object"), call.ChildByFieldName("name"), call.ChildByFieldName("arguments")
+	if obj == nil || name == nil || args == nil || s.v.getContent(obj) != "$this" || !s.v.constructorOnly[strings.ToLower(s.v.getContent(name))] {
+		return
+	}
+	method := strings.ToLower(s.v.getContent(name))
+	if s.helperArgs[method] == nil {
+		s.helperArgs[method] = map[int]staleArgument{}
+	}
+	position := 0
+	for i := uint(0); i < args.NamedChildCount(); i++ {
+		arg := args.NamedChild(i)
+		if arg.Kind() != "argument" {
+			continue
+		}
+		known, value := s.helperArgs[method][position], lastNamedChild(arg)
+		if ext, ok := s.extractedFrom(value); ok {
+			known.value, known.stale = ext, true
+		}
+		known.classes = appendUniqueStrings(known.classes, s.directExtractorClasses(value)...)
+		s.helperArgs[method][position] = known
+		position++
+	}
+}
+
+// receiveArguments gives the parameters of such a method what the constructor passed.
+func (s *staleConstructorScan) receiveArguments(method *sitter.Node) {
+	name, params := method.ChildByFieldName("name"), method.ChildByFieldName("parameters")
+	if name == nil || params == nil {
+		return
+	}
+	passed, position := s.helperArgs[strings.ToLower(s.v.getContent(name))], 0
+	for i := uint(0); i < params.NamedChildCount(); i++ {
+		local := s.v.parameterVarName(params.NamedChild(i))
+		if local == "" {
+			continue
+		}
+		if arg := passed[position]; arg.stale {
+			s.extractedLocals[local] = arg.value
+		} else if len(arg.classes) > 0 {
+			s.localExtractors[local] = appendUniqueStrings(s.localExtractors[local], arg.classes...)
+		}
+		position++
+	}
+}
+
 func (s *staleConstructorScan) visitNode(n *sitter.Node) func() {
+	if n.Kind() == "member_call_expression" {
+		s.passArguments(n)
+		return nil
+	}
 	if n.Kind() == "foreach_statement" {
 		return s.trackForeach(n)
 	}

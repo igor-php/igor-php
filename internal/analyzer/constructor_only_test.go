@@ -54,3 +54,36 @@ final class Period {
 		}
 	}
 }
+
+// A per-request value is as stale when a private method of the constructor stores it.
+func TestConstructorHelpersKeepStaleValues(t *testing.T) {
+	const head = `<?php
+namespace App;
+use Symfony\Component\HttpFoundation\RequestStack;
+final class Locale {
+    private ?string $locale;
+    `
+	for name, c := range map[string]struct {
+		code string
+		want int
+	}{
+		"read in the method": {`public function __construct(RequestStack $stack) { $this->init($stack); }
+			private function init(RequestStack $stack): void { $this->locale = $stack->getCurrentRequest()?->getLocale(); }`, 1},
+		"service without a type": {`public function __construct(RequestStack $stack) { $this->init($stack); }
+			private function init($stack): void { $this->locale = $stack->getCurrentRequest()?->getLocale(); }`, 1},
+		"read in the constructor": {`public function __construct(RequestStack $stack) { $this->init('a', $stack->getCurrentRequest()?->getLocale()); }
+			private function init(string $name, ?string $locale): void { $this->locale = $locale; }`, 1},
+		"another argument": {`public function __construct(RequestStack $stack, string $name) { $this->init($name, $stack->getCurrentRequest()?->getLocale()); }
+			private function init(string $name, ?string $locale): void { $this->locale = $name; }`, 0},
+	} {
+		got := 0
+		for _, f := range parseAndVisitWithEngine(t, []byte(head+c.code+"\n}"), &mockEngine{}, nil) {
+			if f.Rule == symbol.RuleStaleDependency {
+				got++
+			}
+		}
+		if got != c.want {
+			t.Errorf("%s: %d stale values reported, want %d", name, got, c.want)
+		}
+	}
+}

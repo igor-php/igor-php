@@ -96,6 +96,64 @@ final class HelpersCalledLater
     }
 }
 
+final class HelperWithACallback
+{
+    private string $locale = 'en';
+
+    public function __construct()
+    {
+        $this->init();
+    }
+
+    private function init(): void
+    {
+        $this->locale = 'fr';
+        $this->callback = function (string $locale): void {
+            $this->locale = $locale; // reported: the callback may run in any request
+        };
+    }
+}
+
+final class ComputedCallable
+{
+    private array $a = [];
+
+    public function __construct(array $v)
+    {
+        $this->init($v);
+    }
+
+    public function run(string $method, array $v): void
+    {
+        call_user_func([$this, $method], $v);
+    }
+
+    private function init(array $v): void
+    {
+        $this->a = $v; // reported: run('init') may call it
+    }
+}
+
+final class JoinedCallable
+{
+    private array $a = [];
+
+    public function __construct(array $v)
+    {
+        $this->init($v);
+    }
+
+    public function run(array $v): void
+    {
+        call_user_func([$this, 'in'.'it'], $v);
+    }
+
+    private function init(array $v): void
+    {
+        $this->a = $v; // reported
+    }
+}
+
 final class DynamicCalls
 {
     private array $a = [];

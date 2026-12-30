@@ -41,11 +41,6 @@ func (v *PHPVisitor) scanConstructorOnlyMethods(class *sitter.Node) map[string]b
 	return methods
 }
 
-// inConstructorHelper reports whether the current method is one of them.
-func (v *PHPVisitor) inConstructorHelper() bool {
-	return v.constructorOnly[strings.ToLower(v.curMethod)]
-}
-
 // constructorCalls reads the calls of a class. methods holds the private methods nothing but the
 // constructor was seen to call, true once it did; dynamic is set by a call whose name is computed.
 type constructorCalls struct {
@@ -66,11 +61,40 @@ func (c *constructorCalls) walk(n *sitter.Node, inConstructor bool) {
 	case "string", "encapsed_string":
 		// [$this, 'init'], 'self::init'
 		text := strings.ToLower(unquote(c.v.getContent(n)))
-		delete(c.methods, text[strings.LastIndex(text, ":")+1:])
+		method := text[strings.LastIndex(text, ":")+1:]
+		delete(c.methods, method)
+		// 'self::'.$method, "self::$method"
+		c.dynamic = c.dynamic || strings.Contains(text, "::") && (method == "" || strings.Contains(method, "$"))
+	case "array_creation_expression":
+		c.dynamic = c.dynamic || c.isComputedCallable(n)
 	}
 	for i := uint(0); i < n.NamedChildCount(); i++ {
 		c.walk(n.NamedChild(i), inConstructor)
 	}
+}
+
+// isComputedCallable reports [$this, $method], or [self::class, 'in'.'it']: a callable, or what may be
+// one, whose method is not written as a plain string. The object may be a variable: $self = $this.
+func (c *constructorCalls) isComputedCallable(array *sitter.Node) bool {
+	var values []*sitter.Node
+	for i := uint(0); i < array.NamedChildCount(); i++ {
+		element := array.NamedChild(i)
+		if element.Kind() == "comment" {
+			continue
+		}
+		if element.NamedChildCount() != 1 {
+			return false // a key
+		}
+		values = append(values, unwrapParens(element.NamedChild(0)))
+	}
+	if len(values) != 2 || values[0] == nil || values[1] == nil || isLiteral(values[1]) {
+		return false
+	}
+	switch values[0].Kind() {
+	case "variable_name", "clone_expression", "object_creation_expression", "class_constant_access_expression":
+		return true
+	}
+	return false
 }
 
 func (c *constructorCalls) readCall(call *sitter.Node, inConstructor bool) {

@@ -117,13 +117,15 @@ type PHPVisitor struct {
 	unsets       []unsetNote
 	resetted     map[string]bool
 	// resetBy lists the reset methods that write each property
-	resetBy           map[string][]string
-	constructorOnly   map[string]bool // private methods called by the constructor alone, in lower case
-	engine            Engine
-	dependencies      []string
-	nonSharedServices NonSharedServiceMap
-	localSharedVars   map[string]bool
-	globalVars        map[string]bool // variables bound to the global scope by `global $x;` in the current function
+	resetBy         map[string][]string
+	constructorOnly map[string]bool // private methods called by the constructor alone, in lower case
+	// inConstructorHelper is set in one of them, its callbacks left aside: they may run later
+	inConstructorHelper bool
+	engine              Engine
+	dependencies        []string
+	nonSharedServices   NonSharedServiceMap
+	localSharedVars     map[string]bool
+	globalVars          map[string]bool // variables bound to the global scope by `global $x;` in the current function
 	// localWrapperVars are locals holding a new object built around shared state (clone, new,
 	// collect()): the local itself is fresh, the objects reached through it may not be.
 	localWrapperVars map[string]bool
@@ -199,6 +201,7 @@ func (v *PHPVisitor) walk(n *sitter.Node) {
 	oldSaveRestore, oldEndOfRequest, oldCleared, oldLocalVarTypes := v.saveRestore, v.inEndOfRequestListener, v.endOfRequestCleared, v.localVarTypes
 	oldDoctrineEntityProps, oldDoctrineEntityOrder := v.doctrineEntityProps, v.doctrineEntityOrder
 	oldResetMethods, oldResetBy, oldConstructorOnly := v.resetMethods, v.resetBy, v.constructorOnly
+	oldConstructorHelper := v.inConstructorHelper
 	v.leaveListenerForCallback(nodeType)
 	oldMutated, oldResetted, oldResetClassCalls, oldResetClassArgs := v.mutated, v.resetted, v.resetClassCalls, v.resetClassArgs
 	leaveGlobalScope := v.enterGlobalScope(n)
@@ -265,7 +268,7 @@ func (v *PHPVisitor) walk(n *sitter.Node) {
 		v.curMethod, v.isWorkerSafeMethod, v.finallyCleaned = oldMethod, oldIsWorkerSafeMethod, oldFinallyCleaned
 		v.saveRestore, v.localVarTypes = oldSaveRestore, oldLocalVarTypes
 	}
-	v.inEndOfRequestListener = oldEndOfRequest
+	v.inEndOfRequestListener, v.inConstructorHelper = oldEndOfRequest, oldConstructorHelper
 	leaveGlobalScope()
 	applyLocalType()
 }
@@ -493,6 +496,7 @@ func (v *PHPVisitor) handleMethodOrFunction(n *sitter.Node, nodeType string) {
 	}
 	v.isWorkerSafeMethod = v.hasAttribute(n, "WorkerSafe")
 	v.inEndOfRequestListener = nodeType == "method_declaration" && v.isEndOfRequestListener(n)
+	v.inConstructorHelper = nodeType == "method_declaration" && v.constructorOnly[strings.ToLower(v.curMethod)]
 	v.finallyCleaned = make(map[string]bool)
 	v.localSharedVars = make(map[string]bool)
 	v.localVarTypes = make(map[string]string)
@@ -1264,7 +1268,7 @@ func (v *PHPVisitor) handleMutation(n *sitter.Node) {
 		return
 	}
 	if v.skipsMutations() {
-		if v.inConstructorHelper() {
+		if v.inConstructorHelper {
 			v.markSource(n, SourceExempt)
 		}
 		return
@@ -1444,7 +1448,7 @@ func (v *PHPVisitor) processStateStaticRule(n *sitter.Node) (string, dangerousFu
 // skipsMutations reports code whose writes are not reported: a readonly class, a constructor
 // (it sets the initial state), code outside a method, or a class of a safe namespace.
 func (v *PHPVisitor) skipsMutations() bool {
-	if v.isReadonlyClass || v.curMethod == "__construct" || v.inConstructorHelper() || (v.curMethod == "" && v.curClass != "AnonymousClass" && v.curClass != "") {
+	if v.isReadonlyClass || v.curMethod == "__construct" || v.inConstructorHelper || (v.curMethod == "" && v.curClass != "AnonymousClass" && v.curClass != "") {
 		return true
 	}
 	fullName := v.curClass
@@ -1524,7 +1528,7 @@ func (v *PHPVisitor) handleAssignment(n *sitter.Node) {
 
 	// Standard mutation detection on left side
 	if left != nil {
-		if v.inConstructorHelper() {
+		if v.inConstructorHelper {
 			v.markExempt(n, left)
 		}
 		before := len(v.findings)
