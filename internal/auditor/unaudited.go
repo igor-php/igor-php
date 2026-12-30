@@ -2,6 +2,7 @@ package auditor
 
 import (
 	"maps"
+	"sort"
 
 	"github.com/igor-php/igor-php/internal/analyzer"
 	"github.com/igor-php/igor-php/pkg/symbol"
@@ -59,6 +60,7 @@ func (a *Auditor) readUnaudited(bound map[dependencyBinding]boundClass) *unaudit
 			queue = append(queue, b.class)
 		}
 	}
+	sort.Strings(queue)
 	seen := map[string]bool{}
 	for read := 0; len(queue) > 0 && read < maxUnauditedClasses; {
 		class := queue[len(queue)-1]
@@ -114,16 +116,20 @@ func unreported(marks analyzer.SourceMarks) analyzer.SourceMarks {
 	return kept
 }
 
-// settles reports whether the call changes nothing, or nothing its class does not deal with, once
-// the classes the audit leaves out are read too. audited are the marks of the audited classes.
-func (r *unauditedReader) settles(callee *symbol.CallRef, bound boundClass, audited map[string]analyzer.SourceMarks) bool {
-	if r == nil || !bound.exact {
-		return false
+// mergeSources adds the marks of the classes read apart to those of the audited classes, once for
+// the whole pass.
+func (r *unauditedReader) mergeSources(audited map[string]analyzer.SourceMarks) map[string]analyzer.SourceMarks {
+	if r == nil {
+		return nil
 	}
-	sources := maps.Clone(audited)
-	if sources == nil {
-		sources = map[string]analyzer.SourceMarks{}
-	}
+	sources := make(map[string]analyzer.SourceMarks, len(audited)+len(r.sources))
+	maps.Copy(sources, audited)
 	maps.Copy(sources, r.sources)
-	return r.known.readCall(callee, bound, sources) == callSettled
+	return sources
+}
+
+// settles reports whether the call changes nothing, or nothing its class does not deal with, once
+// the classes the audit leaves out are read too.
+func (r *unauditedReader) settles(callee *symbol.CallRef, bound boundClass, sources map[string]analyzer.SourceMarks) bool {
+	return r != nil && bound.exact && r.known.readCall(callee, bound, sources) == callSettled
 }

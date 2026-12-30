@@ -15,7 +15,7 @@ func TestResolveDependencyMutations_ReadsTheClassesTheAuditLeavesOut(t *testing.
 		return `<?php
 namespace App;
 class ` + class + ` {
-    public function __construct(private \Vendor\` + contract + ` $dep) {}
+    public function __construct(private ` + contract + ` $dep) {}
     public function run(object $o): void { $this->dep->` + call + `; }
 }`
 	}
@@ -40,17 +40,29 @@ class BaseStore extends \Doctrine\ORM\EntityRepository implements Store {
     private array $kept = [];
     private Registry $registry;
 }`,
+		"app_LocalTrait.php": `<?php
+namespace App;
+trait LocalTrait {
+    public function addFromLocalTrait(object $o): void { $this->getEntityManager()->persist($o); $this->getEntityManager()->flush(); }
+}`,
 		"app_AppStore.php": `<?php
 namespace App;
-class AppStore extends \Vendor\BaseStore {}`,
-		"app_Adds.php":      consumer("Adds", "Store", "add($o)"),
-		"app_Inherits.php":  consumer("Inherits", "BaseStore", "add($o)"),
-		"app_Keeps.php":     consumer("Keeps", "BaseStore", "addKept($o)"),
-		"app_Filtered.php":  consumer("Filtered", "BaseStore", "addFiltered($o)"),
-		"app_Vouched.php":   consumer("Vouched", "BaseStore", "addVouched($o)"),
-		"app_Through.php":   consumer("Through", "BaseStore", "addThrough($o)"),
-		"app_Undefined.php": consumer("Undefined", "BaseStore", "addMissing($o)"),
-		"app_Unbound.php":   consumer("Unbound", "Unknown", "add($o)"),
+class AppStore extends \Vendor\BaseStore {
+    use LocalTrait;
+    public function addParent(object $o): void { parent::add($o); }
+    public function addParentKept(object $o): void { parent::addKept($o); }
+}`,
+		"app_Adds.php":       consumer("Adds", `\Vendor\Store`, "add($o)"),
+		"app_Inherits.php":   consumer("Inherits", `\Vendor\BaseStore`, "add($o)"),
+		"app_LocalCalls.php": consumer("LocalCalls", `AppStore`, "addFromLocalTrait($o)"),
+		"app_Parent.php":     consumer("ParentCalls", `AppStore`, "addParent($o)"),
+		"app_ParentKept.php": consumer("ParentKept", `AppStore`, "addParentKept($o)"),
+		"app_Keeps.php":      consumer("Keeps", `\Vendor\BaseStore`, "addKept($o)"),
+		"app_Filtered.php":   consumer("Filtered", `\Vendor\BaseStore`, "addFiltered($o)"),
+		"app_Vouched.php":    consumer("Vouched", `\Vendor\BaseStore`, "addVouched($o)"),
+		"app_Through.php":    consumer("Through", `\Vendor\BaseStore`, "addThrough($o)"),
+		"app_Undefined.php":  consumer("Undefined", `\Vendor\BaseStore`, "addMissing($o)"),
+		"app_Unbound.php":    consumer("Unbound", `\Vendor\Unknown`, "add($o)"),
 	}
 	paths := writeFiles(t, t.TempDir(), files)
 	service := func(id string) []any { return []any{map[string]any{"type": "service", "id": id}} }
@@ -58,7 +70,12 @@ class AppStore extends \Vendor\BaseStore {}`,
 		"vendor.store": {Class: `Vendor\BaseStore`, Shared: true},
 		"app.store":    {Class: `App\AppStore`, Shared: true},
 	}
-	for class, dep := range map[string]string{"Adds": "vendor.store", "Inherits": "app.store", "Keeps": "vendor.store", "Vouched": "vendor.store", "Filtered": "vendor.store", "Through": "vendor.store", "Undefined": "vendor.store", "Unbound": "missing"} {
+	for class, dep := range map[string]string{
+		"Adds": "vendor.store", "Inherits": "app.store", "LocalCalls": "app.store",
+		"ParentCalls": "app.store", "ParentKept": "app.store", "Keeps": "vendor.store",
+		"Vouched": "vendor.store", "Filtered": "vendor.store", "Through": "vendor.store",
+		"Undefined": "vendor.store", "Unbound": "missing",
+	} {
 		defs[`App\`+class] = symbol.SymfonyService{Class: `App\` + class, Shared: true, Arguments: service(dep)}
 	}
 	aud := NewAuditor(config.Config{SafeNamespaces: []string{`Doctrine\`}, IgnoreVendors: true})
@@ -67,6 +84,7 @@ class AppStore extends \Vendor\BaseStore {}`,
 		ClassToFile: map[string]string{
 			`Vendor\Store`: paths["vendor_Store.php"], `Vendor\StoreTrait`: paths["vendor_StoreTrait.php"],
 			`Vendor\BaseStore`: paths["vendor_BaseStore.php"], `App\AppStore`: paths["app_AppStore.php"],
+			`App\LocalTrait`: paths["app_LocalTrait.php"],
 		},
 	}
 	var results []symbol.AuditStatus
@@ -93,6 +111,9 @@ class AppStore extends \Vendor\BaseStore {}`,
 	for _, c := range []struct{ file, want, why string }{
 		{"app_Adds.php", callDropped, "the trait of the injected class only writes to the database"},
 		{"app_Inherits.php", callDropped, "the audited class inherits the method from vendor/"},
+		{"app_LocalCalls.php", callDropped, "the audited trait reaches Doctrine through the vendor parent"},
+		{"app_Parent.php", callDropped, "the audited override delegates to a database-only vendor parent"},
+		{"app_ParentKept.php", callError, "the audited override delegates to an unreported vendor mutation"},
 		{"app_Vouched.php", callDropped, "the method is marked #[WorkerSafe]"},
 		{"app_Keeps.php", callWarning, "the object is kept, in a class nothing reports on"},
 		{"app_Filtered.php", callWarning, "the filter stays enabled on the shared entity manager"},

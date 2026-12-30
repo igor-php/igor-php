@@ -38,15 +38,20 @@ class Helper {
     public function addCompared(): void { $e = $this->flag === null; $e->setUser(1); }
     public function addShared(bool $o): void { $e = $o ? new A() : $this->holder->leaf(); $e->setUser(1); }
     public function addDefault(): void { $e = $this->holder->leaf() ?? new A(); $e->setUser(1); }
+    public function addParamCondition(Item $p): void { $e = $p->isReady() ? new A() : new B(); $e->setUser(1); }
+    public function addParamBranch(Item $p, bool $o): void { $e = $o ? new A() : $p; $e->setUser(1); }
 }
 class Caller {
+    private Item $item;
     public function __construct(private Helper $helper) {}
     public function fresh(): void { $this->helper->addFresh(); }
     public function compared(): void { $this->helper->addCompared(); }
     public function shared(): void { $this->helper->addShared(true); }
     public function default(): void { $this->helper->addDefault(); }
+    public function paramCondition(): void { $this->helper->addParamCondition($this->item); }
+    public function paramBranch(): void { $this->helper->addParamBranch($this->item, true); }
 }`)
-	for method, want := range map[string]string{"fresh": "", "compared": "", "shared": "", "default": ""} {
+	for method, want := range map[string]string{"fresh": "", "compared": "", "shared": "", "default": "", "paramCondition": "", "paramBranch": callError} {
 		if got[method] != want {
 			t.Errorf("%s: got %q, want %q", method, got[method], want)
 		}
@@ -66,6 +71,7 @@ namespace App;
 trait Stores {
     public function remove(object $o): void { $this->getEntityManager()->remove($o); }
     public function removeLocal(object $o): void { $em = $this->getEntityManager(); $em->remove($o); }
+    public function resetNothing(int $id): void { $em = $this->getEntityManager(); $em->find(Item::class, $id); }
 }
 class Repository extends \Doctrine\ORM\EntityRepository { use Stores; }
 class Registry {
@@ -80,9 +86,10 @@ class Caller {
     public function doctrineLocal(object $o): void { $this->repository->removeLocal($o); }
     public function custom(object $o): void { $this->registry->remove($o); }
     public function customLocal(object $o): void { $this->registry->removeLocal($o); }
+    public function customReadOnly(): void { $this->registry->resetNothing(1); }
     public function unknown(object $o): void { $this->orphan->remove($o); }
 }`)
-	for method, want := range map[string]string{"doctrine": "", "doctrineLocal": "", "custom": callError, "customLocal": callError, "unknown": callError} {
+	for method, want := range map[string]string{"doctrine": "", "doctrineLocal": "", "custom": callError, "customLocal": callError, "customReadOnly": "", "unknown": callError} {
 		if got[method] != want {
 			t.Errorf("%s: got %q, want %q", method, got[method], want)
 		}

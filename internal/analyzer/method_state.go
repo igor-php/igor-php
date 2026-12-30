@@ -470,6 +470,8 @@ type stateSummarizer struct {
 	safeClasses map[string]string
 	// safeDoctrine notes locals that may hold a Doctrine manager: only UnitOfWork calls stay safe on them
 	safeDoctrine map[string]bool
+	// traitManager notes locals that may hold an inherited $this->getEntityManager() of a trait
+	traitManager map[string]bool
 	// walked are the closures array_walk() calls with the entries of a property, by byte offset,
 	// with the parameter that receives each entry by value.
 	walked map[int]string
@@ -483,7 +485,7 @@ func (v *PHPVisitor) summarizeMethodState(method *sitter.Node) MethodState {
 		v: v, tainted: map[string]bool{}, params: map[string]int{}, self: map[string]bool{},
 		aliases: map[string][]int{}, containers: map[string]bool{}, wrappers: map[string]bool{},
 		sources: map[string][]string{}, opaque: map[string]bool{}, arrayParams: map[string]bool{},
-		safeLocals: map[string]bool{}, safeClasses: map[string]string{}, safeDoctrine: map[string]bool{}, walked: map[int]string{},
+		safeLocals: map[string]bool{}, safeClasses: map[string]string{}, safeDoctrine: map[string]bool{}, traitManager: map[string]bool{}, walked: map[int]string{},
 	}
 	s.st.VariadicFrom = -1
 	s.st.Pass = v.pass
@@ -963,17 +965,19 @@ func (s *stateSummarizer) holdEach(list *sitter.Node, shared bool, params []int)
 // namespace once it is assigned right, and the class of that object while each assignment gives
 // the same one.
 func (s *stateSummarizer) holdSafeObject(assignment *sitter.Node, name string, right *sitter.Node) {
-	class, safe := "", false
+	class, safe, inherited := "", false, false
 	if right != nil {
-		class, safe = s.safeObject(right)
+		class, safe, inherited = s.safeObject(right)
 	}
 	if held, assigned := s.safeClasses[name]; assigned && held != class && !s.unconditional(assignment) {
 		class = ""
 	}
 	if s.unconditional(assignment) {
 		s.safeDoctrine[name] = isDoctrineManager(class)
-	} else if isDoctrineManager(class) {
-		s.safeDoctrine[name] = true
+		s.traitManager[name] = inherited
+	} else {
+		s.safeDoctrine[name] = s.safeDoctrine[name] || isDoctrineManager(class)
+		s.traitManager[name] = s.traitManager[name] || inherited
 	}
 	s.safeLocals[name] = s.keptThrough(assignment, s.safeLocals, name, safe)
 	s.safeClasses[name] = class
@@ -1077,9 +1081,9 @@ func (s *stateSummarizer) enterLoop(loop *sitter.Node) {
 				s.bindDestructured(n)
 			case left.Kind() == "variable_name":
 				name := s.v.getContent(left)
-				class, safe := "", false
+				class, safe, inherited := "", false, false
 				if right != nil {
-					class, safe = s.safeObject(right)
+					class, safe, inherited = s.safeObject(right)
 				}
 				if !safe {
 					s.safeLocals[name] = false
@@ -1087,9 +1091,8 @@ func (s *stateSummarizer) enterLoop(loop *sitter.Node) {
 				if held, assigned := s.safeClasses[name]; assigned && held != class {
 					s.safeClasses[name] = ""
 				}
-				if isDoctrineManager(class) {
-					s.safeDoctrine[name] = true
-				}
+				s.safeDoctrine[name] = s.safeDoctrine[name] || isDoctrineManager(class)
+				s.traitManager[name] = s.traitManager[name] || inherited
 				if !s.isContainerCreation(right) {
 					s.containers[name] = false
 				}
@@ -1125,11 +1128,17 @@ func (s *stateSummarizer) paramIndexes(n *sitter.Node) []int {
 	if n == nil {
 		return nil
 	}
+	if values, chooses := s.v.chosenValues(n); chooses {
+		var out []int
+		for _, value := range values {
+			out = append(out, s.paramIndexes(value)...)
+		}
+		return out
+	}
 	switch n.Kind() {
 	case "variadic_unpacking":
 		return s.paramIndexes(lastNamedChild(n))
-	case "array_creation_expression", "array_element_initializer", "pair", "parenthesized_expression",
-		"conditional_expression", "binary_expression":
+	case "array_creation_expression", "array_element_initializer", "pair", "parenthesized_expression":
 		var out []int
 		for i := uint(0); i < n.NamedChildCount(); i++ {
 			out = append(out, s.paramIndexes(n.NamedChild(i))...)
@@ -1379,66 +1388,74 @@ func (s *stateSummarizer) onImmutableDate(obj *sitter.Node) bool {
 // leading to it ($this->getEntityManager()->getConnection()), belongs to a safe namespace and does
 // not mutate persistent state of a shared framework singleton.
 func (s *stateSummarizer) onSafeNamespace(obj *sitter.Node, method string) bool {
-	class, safe := s.safeObject(obj)
+	class, safe, inherited := s.safeObject(obj)
 	if !safe {
 		return false
 	}
-	if class == "" {
-		return !s.safeDoctrine[s.v.getContent(obj)]
+	switch {
+	case class == "":
+		safe = !s.safeDoctrine[s.v.getContent(obj)]
+	case isDoctrineManager(class):
+		safe = isUnitOfWorkLifecycleMethod(method)
+	default:
+		safe = !IsPersistentFrameworkMutationCall(class, method)
 	}
-	if isDoctrineManager(class) {
-		return isUnitOfWorkLifecycleMethod(method)
+	if safe && inherited {
+		s.st.InheritsManager = true
 	}
-	return !IsPersistentFrameworkMutationCall(class, method)
+	return safe
 }
 
-// safeObject tells whether obj is an object of a safe namespace, and names its class when a
-// single one is known. Persistent framework state holders (FilterCollection, RequestContext,
-// Twig\Environment, EventDispatcher, Doctrine Configuration/EventManager) are excluded so their
-// mutators propagate through helper methods.
-func (s *stateSummarizer) safeObject(obj *sitter.Node) (class string, safe bool) {
+// safeObject tells whether obj is an object of a safe namespace, names its class when a single one
+// is known, and reports whether that rests on a trait's $this->getEntityManager(). Persistent
+// framework state holders (FilterCollection, RequestContext, Twig\Environment, EventDispatcher,
+// Doctrine Configuration/EventManager) are excluded so their mutators propagate through helper methods.
+func (s *stateSummarizer) safeObject(obj *sitter.Node) (class string, safe, inherited bool) {
 	v := s.v
 	if v.engine == nil {
-		return "", false
+		return "", false, false
 	}
 	switch obj.Kind() {
 	case "variable_name":
 		name := v.getContent(obj)
 		if _, param := s.params[name]; param || !s.safeLocals[name] {
-			return "", false
+			return "", false, false
 		}
-		return s.safeClasses[name], true
+		return s.safeClasses[name], true, s.traitManager[name]
 	case "member_access_expression", "nullsafe_member_access_expression":
 		if holder, prop, ok := v.memberTarget(obj); ok && !isThisVariable(v, holder) {
 			// $request->attributes, $this->requestStack->getCurrentRequest()?->cookies: the
 			// declared type of the property says what the object of a safe namespace holds there
-			holderClass, _ := s.safeObject(holder)
+			holderClass, _, inherited := s.safeObject(holder)
 			class = s.heldClass(holderClass, prop)
-			return class, class != "" && v.engine.IsSafeNamespace(class) && !isPersistentFrameworkStateType(class)
+			safe = class != "" && v.engine.IsSafeNamespace(class) && !isPersistentFrameworkStateType(class)
+			return class, safe, safe && inherited
 		}
 	case "member_call_expression", "nullsafe_member_call_expression":
 		if holder, method, ok := v.memberTarget(obj); ok {
-			if holderClass, _ := s.safeObject(holder); holderClass != "" {
-				return s.safeClass(v.engine.GetMethodReturnType(holderClass, method))
+			if holderClass, _, inherited := s.safeObject(holder); holderClass != "" {
+				class, safe = s.safeClass(v.engine.GetMethodReturnType(holderClass, method))
+				return class, safe, safe && inherited
 			}
 		}
 	}
 	if inferred := v.inferFrameworkGetterType(obj); inferred != "" && isPersistentFrameworkStateType(inferred) {
-		return "", false
+		return "", false, false
 	}
 	class = v.resolveReceiverType(obj)
 	if class == "" && v.isTraitEntityManager(obj) {
-		s.st.InheritsManager = true
-		class = `Doctrine\ORM\EntityManagerInterface`
+		class, safe = s.safeClass(`Doctrine\ORM\EntityManagerInterface`)
+		return class, safe, safe
 	}
-	return s.safeClass(class)
+	class, safe = s.safeClass(class)
+	return class, safe, false
 }
 
 // isTraitEntityManager reports $this->getEntityManager() in a trait that does not declare it: the
 // repository using the trait should inherit it from Doctrine (see MethodState.InheritsManager).
 func (v *PHPVisitor) isTraitEntityManager(obj *sitter.Node) bool {
 	holder, method, ok := v.memberTarget(obj)
-	if !ok || !strings.HasSuffix(obj.Kind(), "member_call_expression") || !isThisVariable(v, holder) || method != "getEntityManager" {
+	if !ok || !strings.HasSuffix(obj.Kind(), "member_call_expression") || !isThisVariable(v, holder) || !strings.EqualFold(method, "getEntityManager") {
 		return false
 	}
 	for n := obj.Parent(); n != nil; n = n.Parent() {

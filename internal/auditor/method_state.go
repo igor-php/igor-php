@@ -142,6 +142,7 @@ func (a *Auditor) ResolveDependencyMutations(results []symbol.AuditStatus) bool 
 	defer a.mu.Unlock()
 
 	sources := a.reportedSources(results)
+	unauditedSources := unaudited.mergeSources(sources)
 	changed := false
 	for i := range results {
 		kept := results[i].Findings[:0]
@@ -151,11 +152,7 @@ func (a *Auditor) ResolveDependencyMutations(results []symbol.AuditStatus) bool 
 		for _, f := range results[i].Findings {
 			if f.Callee != nil {
 				hint := ""
-				verdict := a.readCall(f.Callee, bound[bindingOf(f)], sources)
-				if verdict == callUnread && unaudited.settles(f.Callee, bound[bindingOf(f)], sources) {
-					verdict = callSettled
-				}
-				switch verdict {
+				switch a.callVerdict(f.Callee, bound[bindingOf(f)], sources, unauditedSources, unaudited) {
 				case callSettled:
 					changed = true
 					continue
@@ -195,6 +192,16 @@ func (a *Auditor) ResolveDependencyMutations(results []symbol.AuditStatus) bool 
 		results[i].Findings = kept
 	}
 	return changed
+}
+
+// callVerdict reads the called method in the audited classes, then with the classes the audit
+// leaves out when an unaudited parent or trait kept it from settling.
+func (a *Auditor) callVerdict(callee *symbol.CallRef, bound boundClass, sources, unauditedSources map[string]analyzer.SourceMarks, unaudited *unauditedReader) callVerdict {
+	verdict := a.readCall(callee, bound, sources)
+	if (verdict == callUnread || verdict == callChanges) && unaudited.settles(callee, bound, unauditedSources) {
+		return callSettled
+	}
+	return verdict
 }
 
 // mergeNotReset keeps the first of two findings on the same property, with the methods of both.
