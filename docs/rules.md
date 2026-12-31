@@ -186,7 +186,7 @@ public function reset() {
 
 **Impact:** 🔴 Critical
 
-*(Symfony)* A shared service whose class implements `ResetInterface`, or has a public `reset()` / `clear()` that rewrites properties its other methods mutate, but whose definition is not tagged `kernel.reset` (nor is the decorator that took over its tags): `services_resetter` never calls it. Reported once per class, on top of the mutations. The fix is the tag, with `on_invalid: ignore` so a decorator can replace the service.
+*(Symfony)* A shared service whose class implements `ResetInterface`, or has a public `reset()` / `clear()` that rewrites properties its other methods mutate, but whose definition is not tagged `kernel.reset` (nor is the decorator that took over its tags): `services_resetter` never calls it. A service that another one resets is not reported: igor reads the reset method of the tagged services and follows a plain `$this->stack->reset()` to the service they are given. Reported once per class, on top of the mutations. The fix is the tag, with `on_invalid: ignore` so a decorator can replace the service.
 
 ```php
 public function clear(): void { $this->logs = []; }
