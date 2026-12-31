@@ -10,7 +10,14 @@ import (
 
 // A \WeakMap drops an entry with its key: only a key that ends with the request makes it safe.
 func TestWeakMapFixture(t *testing.T) {
-	content, err := os.ReadFile("../../test/fixtures/weak_map.php")
+	for _, fixture := range []string{"weak_map.php", "weak_map_documented_keys.php"} {
+		t.Run(fixture, func(t *testing.T) { checkWeakMapFixture(t, fixture) })
+	}
+}
+
+func checkWeakMapFixture(t *testing.T, fixture string) {
+	t.Helper()
+	content, err := os.ReadFile("../../test/fixtures/" + fixture)
 	if err != nil {
 		t.Fatal(err)
 	}
