@@ -84,13 +84,14 @@ func (v *PHPVisitor) isSilent(n *sitter.Node, from, to uint) bool {
 func (v *PHPVisitor) isSilentNode(n *sitter.Node) bool {
 	switch n.Kind() {
 	case "function_call_expression":
-		return silentFunctions[v.builtinName(n)] || hasVariadicPlaceholder(n)
+		return silentFunctions[v.builtinName(n)] && !hasVariadicPlaceholder(n)
 	case "member_call_expression", "scoped_call_expression":
-		if hasVariadicPlaceholder(n) {
-			return true // $this->handleError(...) only creates a callable
-		}
+		return v.isOwnCallable(n)
+	case "variable_name":
+		return v.isDefinedVariable(n) || isDefaultedRead(n)
 	case "member_access_expression":
-		return v.isThisProperty(n)
+		name := n.ChildByFieldName("name")
+		return v.isThisProperty(n) && name != nil && v.declaredProps[v.getContent(name)]
 	case "binary_expression":
 		// The other operators convert their operands: an array gives a warning or an error
 		op := n.ChildByFieldName("operator")
@@ -109,7 +110,94 @@ func (v *PHPVisitor) isSilentNode(n *sitter.Node) bool {
 	return v.isQuietNode(n)
 }
 
-// isDefaultedRead reports an array entry read before ??, which raises no warning: $options['key'] ?? null.
+// isOwnCallable reports $this->handleError(...) or self::handleError(...) of a method the class declares:
+// it only creates a callable, where the name of a missing method throws an Error.
+func (v *PHPVisitor) isOwnCallable(call *sitter.Node) bool {
+	receiver, name := call.ChildByFieldName("object"), call.ChildByFieldName("name")
+	if receiver == nil {
+		receiver = call.ChildByFieldName("scope")
+	}
+	if receiver == nil || name == nil || name.Kind() != "name" || !hasVariadicPlaceholder(call) ||
+		!slices.Contains([]string{"$this", "self", "static"}, v.getContent(receiver)) {
+		return false
+	}
+	class := call.Parent()
+	for class != nil && class.Kind() != "declaration_list" {
+		class = class.Parent()
+	}
+	for i := uint(0); class != nil && i < class.NamedChildCount(); i++ {
+		member := class.NamedChild(i)
+		if n := member.ChildByFieldName("name"); member.Kind() == "method_declaration" && n != nil && strings.EqualFold(v.getContent(n), v.getContent(name)) {
+			return true
+		}
+	}
+	return false
+}
+
+// maxDefinitionStatements bounds the statements read to find where a variable gets its value.
+const maxDefinitionStatements = 200
+
+// isDefinedVariable reports a variable that is written, not read, or that surely has a value: reading
+// another one raises a warning. It is $this, a parameter, or a local that a statement before it, in
+// its block or in one around it, always assigns.
+func (v *PHPVisitor) isDefinedVariable(n *sitter.Node) bool {
+	name := v.getContent(n)
+	if p := n.Parent(); name == "$this" || (p != nil && p.Kind() == "assignment_expression" && sameNode(p.ChildByFieldName("left"), n)) {
+		return true
+	}
+	read := 0
+	for stmt, p := n, n.Parent(); p != nil; stmt, p = p, p.Parent() {
+		switch p.Kind() {
+		case "method_declaration", "function_definition", "anonymous_function", "arrow_function":
+			return v.hasParameter(p, name)
+		case "if_statement":
+			if cond := p.ChildByFieldName("condition"); cond != nil && !sameNode(cond, stmt) && v.surelyAssigns(cond, name) {
+				return true
+			}
+		case "compound_statement":
+			for prev := stmt.PrevNamedSibling(); prev != nil; prev = prev.PrevNamedSibling() {
+				if read++; read > maxDefinitionStatements || (prev.Kind() == "unset_statement" && strings.Contains(v.getContent(prev), name)) {
+					return false
+				}
+				if v.surelyAssigns(prev, name) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// surelyAssigns reports a statement, or a condition, that gives a local its value whatever its operands are worth.
+func (v *PHPVisitor) surelyAssigns(stmt *sitter.Node, name string) bool {
+	switch stmt.Kind() {
+	case "if_statement":
+		stmt = stmt.ChildByFieldName("condition")
+	case "expression_statement", "parenthesized_expression":
+	default:
+		return false
+	}
+	assigned := false
+	walkSameScope(stmt, func(c *sitter.Node) {
+		if left := c.ChildByFieldName("left"); !assigned && c.Kind() == "assignment_expression" && left != nil &&
+			left.Kind() == "variable_name" && v.getContent(left) == name {
+			assigned = alwaysRuns(c, stmt)
+		}
+	})
+	return assigned
+}
+
+func (v *PHPVisitor) hasParameter(fn *sitter.Node, name string) bool {
+	params := fn.ChildByFieldName("parameters")
+	for i := uint(0); params != nil && i < params.NamedChildCount(); i++ {
+		if v.parameterVarName(params.NamedChild(i)) == name {
+			return true
+		}
+	}
+	return false
+}
+
+// isDefaultedRead reports a variable or an array entry read before ??, which raises no warning: $options['key'] ?? null.
 func isDefaultedRead(n *sitter.Node) bool {
 	p := n.Parent()
 	for p != nil && p.Kind() == "subscript_expression" && sameNode(p.NamedChild(0), n) {

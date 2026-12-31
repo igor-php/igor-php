@@ -5,6 +5,13 @@ namespace App\Service;
 /** The lines marked "reported" leave the handler or the setting changed on some path, the others cannot. */
 class RestoredHandlers
 {
+    private array $filter = [];
+
+    private function handleError(): bool
+    {
+        return true;
+    }
+
     public function restored(string $file): mixed
     {
         set_error_handler(static fn () => true);
@@ -354,6 +361,82 @@ class RestoredHandlers
             $this->run(1);
         } finally {
             $value = $options['missing'];
+            restore_error_handler();
+        }
+    }
+
+    public function missingMethodAsACallable(): void
+    {
+        try {
+            set_error_handler($this->missing(...)); // reported: the class has no such method, and the restore removes another handler
+            $this->run(1);
+        } finally {
+            restore_error_handler();
+        }
+    }
+
+    public function callableOfAnotherObject($other): void
+    {
+        try {
+            set_error_handler($other->handle(...)); // reported
+            $this->run(1);
+        } finally {
+            restore_error_handler();
+        }
+    }
+
+    public function readsAnUndefinedVariable(bool $set): void
+    {
+        if ($set) {
+            $value = 1;
+        }
+        set_error_handler(static fn ($t, $m) => throw new \ErrorException($m)); // reported: $value may be undefined
+        $copy = $value;
+        try {
+            $this->run($copy);
+        } finally {
+            restore_error_handler();
+        }
+    }
+
+    public function readsAnUndefinedVariableBeforeTheRestore(): void
+    {
+        set_error_handler(static fn ($t, $m) => throw new \ErrorException($m)); // reported: run() may throw before $done is set
+        try {
+            $this->run(1);
+            $done = true;
+        } finally {
+            if ($done) {
+                $this->filter = [];
+            }
+            restore_error_handler();
+        }
+    }
+
+    public function readsAnUndeclaredProperty(): void
+    {
+        set_error_handler(static fn ($t, $m) => throw new \ErrorException($m)); // reported
+        $copy = $this->undeclared;
+        try {
+            $this->run($copy);
+        } finally {
+            restore_error_handler();
+        }
+    }
+
+    public function readsDefinedVariables(int $level, ?string $name): void
+    {
+        $done = false;
+        $handler = static fn () => true;
+        set_error_handler($handler, $level);
+        $copy = $name ?? $missing ?? $level;
+        try {
+            $this->run($copy);
+            $done = true;
+        } finally {
+            if (!$done) {
+                $level = 0;
+            }
             restore_error_handler();
         }
     }
