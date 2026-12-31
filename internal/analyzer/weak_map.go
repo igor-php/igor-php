@@ -1,6 +1,7 @@
 package analyzer
 
 import (
+	"regexp"
 	"strings"
 
 	sitter "github.com/tree-sitter/go-tree-sitter"
@@ -20,7 +21,18 @@ var requestBoundTypes = map[string]bool{
 	`illuminate\http\jsonresponse`:                      true,
 	`illuminate\http\redirectresponse`:                  true,
 	`psr\http\message\serverrequestinterface`:           true,
+	// What a request builds for itself: a form, a mounted component. Services build them, none keeps them
+	`symfony\component\form\forminterface`:      true,
+	`symfony\component\form\form`:               true,
+	`symfony\ux\twigcomponent\mountedcomponent`: true,
+	// The nodes of a template end with its compilation
+	`twig\node\node`:       true,
+	`twig\node\modulenode`: true,
+	`twig\node\bodynode`:   true,
 }
+
+// weakMapKeyType reads the class of the keys a docblock declares: @var \WeakMap<FormInterface, bool>.
+var weakMapKeyType = regexp.MustCompile(`@(?:phpstan-|psalm-)?var\s+\\?WeakMap<\s*([^,<>]+?)\s*,`)
 
 // maxKeyLookups bounds the locals followed to find the class of a key: two getters may read each other.
 const maxKeyLookups = 5
@@ -28,7 +40,7 @@ const maxKeyLookups = 5
 const kernelEventNamespace = `symfony\component\httpkernel\event\`
 
 // isWeakMapWrite reports a write that a \WeakMap property forgets with the request: an entry whose key
-// is a request, a response or a kernel event, or the map replaced by an empty one.
+// is of one of the requestBoundTypes or a kernel event, or the map replaced by an empty one.
 func (v *PHPVisitor) isWeakMapWrite(n, left, right *sitter.Node) bool {
 	if v.inResetMethod() {
 		return false // reset() owes the property a reset: see handleMutation
@@ -53,7 +65,11 @@ func (v *PHPVisitor) requestBoundKey(entry *sitter.Node) *sitter.Node {
 			return nil
 		}
 		key := entry.NamedChild(1)
-		class := strings.ToLower(strings.TrimPrefix(v.keyClass(key, 0), `\`))
+		class := v.keyClass(key, 0)
+		if class == "" {
+			class = v.documentedKeyClass(base)
+		}
+		class = strings.ToLower(strings.TrimPrefix(class, `\`))
 		if strings.ContainsAny(class, "|&") {
 			return nil // RequestEvent|EntityManagerInterface may be either
 		}
@@ -63,6 +79,39 @@ func (v *PHPVisitor) requestBoundKey(entry *sitter.Node) *sitter.Node {
 		return nil
 	}
 	return nil
+}
+
+// documentedKeyClass returns the class that the docblock of a \WeakMap property gives its keys, or ""
+// without one: the code often reads such a key from a getter igor does not know ($request->attributes).
+func (v *PHPVisitor) documentedKeyClass(property *sitter.Node) string {
+	name := property.ChildByFieldName("name")
+	class := property.Parent()
+	for class != nil && class.Kind() != "declaration_list" {
+		class = class.Parent()
+	}
+	if class == nil || name == nil {
+		return ""
+	}
+	want := strings.TrimPrefix(v.getContent(name), "$")
+	for i := uint(0); i < class.NamedChildCount(); i++ {
+		member := class.NamedChild(i)
+		if member.Kind() != "property_declaration" {
+			continue
+		}
+		for j := uint(0); j < member.NamedChildCount(); j++ {
+			declared := member.NamedChild(j).ChildByFieldName("name")
+			if member.NamedChild(j).Kind() != "property_element" || declared == nil || strings.TrimPrefix(v.getContent(declared), "$") != want {
+				continue
+			}
+			if doc := member.PrevSibling(); doc != nil && doc.Kind() == "comment" {
+				if m := weakMapKeyType.FindStringSubmatch(v.getContent(doc)); m != nil {
+					return v.typeClass(m[1])
+				}
+			}
+			return ""
+		}
+	}
+	return ""
 }
 
 // keyClass returns the class of a key, or "" when it is not known for sure: a parameter by its

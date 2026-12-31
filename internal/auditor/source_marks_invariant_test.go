@@ -47,6 +47,8 @@ var unmarkedChanges = map[string][]string{
 	"an object kept in a property, changed through the local that holds it": {
 		`keyed_cache.php App\Service\Caches::objectCounter`,
 		`keyed_cache.php App\Service\Caches::growingObject`,
+		// The entry is an array, which the summary cannot tell from an object
+		`weak_map_documented_keys.php App\DocumentedKeys::claim`,
 	},
 	"a first-class callable of a function that changes the process: nothing is called": {
 		`global_state.php App\Service\CallableEdgeCases::callables`,

@@ -392,7 +392,7 @@ public function clear() { $this->instances = []; }
 
 ### Request-keyed WeakMap
 
-PHP drops an entry of a `\WeakMap` together with its key. An entry whose key ends with the request is therefore not reported: a Symfony, Laravel or PSR-7 request, a response, or an event of the HttpKernel component, when igor knows its class from the declared type of a parameter or the return type of a getter. Nor is the `unset()` of such an entry, or `$this->map = new \WeakMap()`.
+PHP drops an entry of a `\WeakMap` together with its key. An entry whose key ends with the request is therefore not reported: a Symfony, Laravel or PSR-7 request, a response, an event of the HttpKernel component, a Symfony form, a mounted Twig component or a Twig node, when igor knows its class from the declared type of a parameter, the return type of a getter, or else the docblock of the property (`@var \WeakMap<FormInterface, bool>`). Nor is the `unset()` of such an entry, or `$this->map = new \WeakMap()`.
 
 ```php
 private \WeakMap $contexts;
