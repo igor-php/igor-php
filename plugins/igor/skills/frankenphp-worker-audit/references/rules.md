@@ -223,7 +223,7 @@ or in configuration (`php.ini`, FrankenPHP `php_ini`), or clean up / restore the
 - `libxml_use_internal_errors`: `$prev = libxml_use_internal_errors(true); try { ... } finally { libxml_clear_errors(); libxml_use_internal_errors($prev); }` (exempted automatically; 0-arg getter `libxml_use_internal_errors()` is also safe);
 - `ob_start`: close the buffer with `ob_end_clean()`, `ob_get_clean()`, `ob_end_flush()`, or `ob_get_flush()` inside `finally` so an exception cannot leave an open buffer on the worker (exempted automatically, as is a buffer closed in the same block after nothing but `echo` and builtin output functions);
 - `Carbon::setTestNow`: reset with `Carbon::setTestNow()` or `Carbon::setTestNow(null)` in `finally` (exempted automatically);
-- `restore_error_handler()` after `set_error_handler()`, and for `ini_set()` the value it returned (`$previous = ini_set('x', $v); try { ... } finally { if ($previous !== false) { ini_set('x', $previous); } }`).
+- `restore_error_handler()` in `finally`, one per `set_error_handler()` (exempted automatically), and for `ini_set()` the value it returned (`$previous = ini_set('x', $v); try { ... } finally { if ($previous !== false) { ini_set('x', $previous); } }`, exempted automatically).
 Not `ini_restore()`: it goes back to the startup value, not to the value set before.
 
 **False positive**: the call runs only at boot (kernel boot, service provider `register()`) with a

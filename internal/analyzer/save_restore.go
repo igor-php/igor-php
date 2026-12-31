@@ -849,11 +849,13 @@ type localCallSave struct {
 }
 
 // scanProcessStateRestores finds balanced finally cleanups for libxml_use_internal_errors,
-// Carbon::setTestNow / CarbonImmutable::setTestNow, and ob_start.
+// Carbon::setTestNow / CarbonImmutable::setTestNow, ob_start, set_error_handler and ini_set.
 func (v *PHPVisitor) scanProcessStateRestores(body *sitter.Node, sr *saveRestore) {
 	v.scanLibxmlRestores(body, sr)
 	v.scanTestNowRestores(body, sr)
 	v.scanOutputBufferCleanups(body, sr)
+	v.scanErrorHandlerRestores(body, sr)
+	v.scanIniRestores(body, sr)
 }
 
 // walkFinallyRestores calls fn on the nodes of the finally clauses that may restore a state, up to
