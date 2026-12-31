@@ -62,7 +62,10 @@ type Auditor struct {
 	userFunctions map[string]bool
 	// auditedFunctions are the namespaced functions declared by the audited files.
 	auditedFunctions map[string]bool
-	mu               sync.Mutex
+	// ownerResets caches what resetByOwner finds.
+	ownerResets     map[string][]string
+	resetOwnersOnce sync.Once
+	mu              sync.Mutex
 }
 
 // NewAuditor creates a new instance of the Auditor.
@@ -693,7 +696,7 @@ func (a *Auditor) IsResettable(className string) bool {
 
 		for _, id := range possibleIDs {
 			if normDefID == id || normDefClass == id {
-				if def.IsResettable() {
+				if a.isReset(defID, def) {
 					return true
 				}
 			}
@@ -703,7 +706,8 @@ func (a *Auditor) IsResettable(className string) bool {
 }
 
 // ResetMethods returns, for each resettable shared service of this class, the methods its
-// kernel.reset tags name: none for Laravel, or for a map that predates their export. Services with
+// kernel.reset tags name, and those its owner calls: none for Laravel, or for a map that predates their
+// export. Services with
 // the same methods are listed once, in a stable order.
 func (a *Auditor) ResetMethods(className string) [][]string {
 	if a.Container() == nil {
@@ -711,9 +715,9 @@ func (a *Auditor) ResetMethods(className string) [][]string {
 	}
 	normClass := normalizeClassName(className)
 	var services [][]string
-	for _, def := range a.Container().Definitions {
-		if normalizeClassName(def.Class) == normClass && def.Shared && def.IsResettable() {
-			methods := def.ResetMethods()
+	for id, def := range a.Container().Definitions {
+		if normalizeClassName(def.Class) == normClass && def.Shared && a.isReset(id, def) {
+			methods := append(def.ResetMethods(), a.resetByOwner()[id]...)
 			slices.Sort(methods)
 			services = append(services, slices.Compact(methods))
 		}
@@ -739,7 +743,8 @@ func (a *Auditor) HasServiceDefinition(className string) bool {
 
 // MissingResetTag reports whether the Symfony container defines shared services of this class and
 // resets none of them: no definition is tagged kernel.reset, and neither is the decorator that took
-// over the tags of a decorated one (DecoratorServicePass moves them to the outermost decorator).
+// over the tags of a decorated one (DecoratorServicePass moves them to the outermost decorator), nor
+// the service that resets it with itself (see resetByOwner).
 func (a *Auditor) MissingResetTag(className string) bool {
 	if a.Container() == nil || a.Bridge.FrameworkName() != FrameworkSymfony {
 		return false
@@ -750,7 +755,7 @@ func (a *Auditor) MissingResetTag(className string) bool {
 		if normalizeClassName(def.Class) != normClass || !def.Shared || def.IsExcluded() {
 			continue
 		}
-		if def.IsResettable() || a.isResetByDecorator(id) {
+		if a.isReset(id, def) || a.isResetByDecorator(id) {
 			return false
 		}
 		found = true

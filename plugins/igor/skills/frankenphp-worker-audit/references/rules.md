@@ -156,6 +156,9 @@ called method, and reports a `readonly` dependency as `DetectSingletonMutation`:
 `->tag('kernel.reset', ['method' => 'reset', 'on_invalid' => 'ignore'])` or, with autoconfigure,
 implement `Symfony\Contracts\Service\ResetInterface`.
 
+**False positive**: another tagged service resets it in a way igor does not follow. It follows only a plain
+`$this->stack->reset()` statement in the reset method of the service that receives it.
+
 ## UnsafeStateRestore
 
 **Messages**: `Property '<prop>' is restored without finally: an exception thrown after line N leaves it set for the next requests.`,
