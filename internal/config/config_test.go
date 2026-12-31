@@ -254,6 +254,7 @@ func TestConfig_NormalizePath(t *testing.T) {
 	cfgWithMap := Config{
 		SymlinkMap: map[string]string{
 			realPath: symlinkedPath,
+			filepath.Join(realPath, "src/Bridge/Google"): filepath.Clean("vendor/acme/my-google-bridge"),
 		},
 	}
 
@@ -271,6 +272,16 @@ func TestConfig_NormalizePath(t *testing.T) {
 			name:     "Exact match of root symlink target",
 			path:     realPath,
 			expected: symlinkedPath,
+		},
+		{
+			name:     "Belongs to a package inside another one",
+			path:     filepath.Join(realPath, "src/Bridge/Google/src/Renderer.php"),
+			expected: filepath.Clean("vendor/acme/my-google-bridge/src/Renderer.php"),
+		},
+		{
+			name:     "Directory whose name only starts like the package",
+			path:     realPath + "-other/src/Service.php",
+			expected: realPath + "-other/src/Service.php",
 		},
 		{
 			name:     "Does not belong to symlink package",
@@ -307,7 +318,6 @@ func TestDefaultConfig(t *testing.T) {
 		t.Error("Expected 'ApiPlatform\\' in default safe namespaces")
 	}
 }
-
 
 // captureWarnings returns what LoadConfig writes to WarningOutput.
 func captureWarnings(t *testing.T) *strings.Builder {
