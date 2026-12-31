@@ -7,6 +7,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/igor-php/igor-php/internal/config"
+	"github.com/igor-php/igor-php/pkg/symbol"
 )
 
 // setupTestEnv prepares a temporary directory with a resolved symlink path.
@@ -184,5 +187,46 @@ class LeakyService {
 	relPath := "LeakyService.php"
 	if len(parsedPrunedBaseline.Files[relPath]) > 0 {
 		t.Errorf("Expected %s to be pruned from baseline, but entries remain: %v", relPath, parsedPrunedBaseline.Files[relPath])
+	}
+}
+
+// A package installed through a Composer path repository is a symlink: the baseline must name its files
+// as the next audit does.
+func TestGenerateBaseline_SymlinkedPackage(t *testing.T) {
+	root := setupTestEnv(t)
+	defer func() { _ = os.RemoveAll(root) }()
+	app, pkg := filepath.Join(root, "app"), filepath.Join(root, "packages", "bundle")
+	for _, dir := range []string{filepath.Join(app, "vendor", "acme"), filepath.Join(pkg, "src")} {
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(pkg, filepath.Join(app, "vendor", "acme", "bundle")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+
+	// The container map gives the real path of the class, as PHP reflection does
+	service := filepath.Join(pkg, "src", "Service.php")
+	results := func(cfg config.Config) []symbol.AuditStatus {
+		return []symbol.AuditStatus{{FilePath: cfg.NormalizePath(service), Findings: []symbol.Finding{{Message: "leak"}}}}
+	}
+
+	// An external baseline of the package must not hide its findings from the generated one
+	if err := os.WriteFile(filepath.Join(pkg, "igor-baseline.json"), []byte(`{"files":{"src/Service.php":[{"message":"leak"}]}}`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Config{BaselinePath: "igor-baseline.json", GenerateBaseline: true, ShowAll: true}
+	if b := loadAuditBaseline(app, &cfg); len(b.Files) != 0 {
+		t.Errorf("expected no baseline while generating one, got %v", b.Files)
+	}
+	if err := generateBaselineFile(app, cfg, results(cfg)); err != nil {
+		t.Fatal(err)
+	}
+
+	next := config.Config{BaselinePath: "igor-baseline.json", IgnoreExternalBaseline: true}
+	baseline := loadAuditBaseline(app, &next)
+	res := results(next)[0]
+	if left := config.FilterFindings(baseline, res.FilePath, res.Findings, app); len(left) != 0 {
+		t.Errorf("the generated baseline does not apply to %s: %v", res.FilePath, baseline.Files)
 	}
 }

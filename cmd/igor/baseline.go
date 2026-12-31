@@ -11,11 +11,13 @@ import (
 )
 
 func loadAuditBaseline(rootPath string, cfg *config.Config) config.Baseline {
+	var baseline config.Baseline
 	if cfg.GenerateBaseline {
+		// Only for the paths of the symlinked packages: the baseline must name them as the next audits do
+		discoverAndMergeExternalBaselines(rootPath, cfg, &baseline)
 		return config.Baseline{}
 	}
 
-	var baseline config.Baseline
 	baseline.Files = make(map[string][]config.BaselineEntry)
 
 	baselineFile := cfg.BaselinePath
@@ -132,7 +134,7 @@ func discoverVendorPackages(vendorDir, vName string, cfg *config.Config, baselin
 			}
 		}
 
-		if !cfg.IgnoreExternalBaseline && !cfg.CheckBaseline && !cfg.PruneBaseline {
+		if !cfg.IgnoreExternalBaseline && !cfg.GenerateBaseline && !cfg.CheckBaseline && !cfg.PruneBaseline {
 			count += loadAndMergePackageBaseline(packagePath, vName, pName, isSymlink, *cfg, baseline)
 		}
 	}

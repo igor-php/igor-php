@@ -41,14 +41,15 @@ func (c Config) NormalizePath(filePath string) string {
 	if c.SymlinkMap == nil {
 		return filePath
 	}
-	cleaned := filepath.Clean(filePath)
-	for realPath, symlinkedPath := range c.SymlinkMap {
-		if strings.HasPrefix(cleaned, realPath) {
-			rel, err := filepath.Rel(realPath, cleaned)
-			if err == nil {
-				return filepath.Join(symlinkedPath, rel)
-			}
+	// A package may hold another one (src/Map/src/Bridge/Google in a monorepo): the innermost wins
+	cleaned, innermost := filepath.Clean(filePath), ""
+	for realPath := range c.SymlinkMap {
+		if len(realPath) > len(innermost) && (cleaned == realPath || strings.HasPrefix(cleaned, realPath+string(filepath.Separator))) {
+			innermost = realPath
 		}
+	}
+	if innermost != "" {
+		return filepath.Join(c.SymlinkMap[innermost], strings.TrimPrefix(cleaned, innermost))
 	}
 	return filePath
 }
